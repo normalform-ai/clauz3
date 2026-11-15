@@ -8,6 +8,7 @@
     selected = [],
     active = [],
     mockDeclarations = {},
+    credentials = {},
     state = {},
     busy = false,
     filter = "all",
@@ -62,18 +63,87 @@
     $("libraries-continue").hidden = !state.librariesChanged;
     $("libraries-continue").disabled = busy || running();
   }
+  function credentialRow(name) {
+    const info = credentials[name] || { configured: false, source: "none" };
+    const row = text("div", "", "library-credential");
+    const header = text("div", "", "library-credential-header");
+    header.append(text("code", name));
+    const statusText = info.configured
+      ? info.source === "environment"
+        ? "Configured in environment"
+        : "Saved in Clauz3 store"
+      : "Not configured";
+    header.append(
+      text(
+        "span",
+        statusText,
+        info.configured ? "profile-badge" : "library-meta",
+      ),
+    );
+    row.append(header);
+    const controlsRow = text("div", "", "library-credential-controls");
+    const input = document.createElement("input");
+    input.type = "password";
+    input.placeholder = info.configured ? "Replace secret value…" : "Paste secret value…";
+    input.setAttribute("aria-label", `Value for ${name}`);
+    input.setAttribute("autocomplete", "off");
+    const save = text("button", info.configured ? "Update" : "Save");
+    save.setAttribute("aria-label", `Save ${name}`);
+    save.addEventListener("click", async () => {
+      if (busy || !input.value.trim()) return;
+      busy = true;
+      controls();
+      try {
+        const result = await post("credential", { name, value: input.value });
+        credentials[name] = result.status;
+        input.value = "";
+        $("libraries-status").textContent = `Saved credential ${name}.`;
+        render();
+      } catch (error) {
+        $("libraries-status").textContent = error.message;
+      } finally {
+        busy = false;
+        controls();
+      }
+    });
+    controlsRow.append(input, save);
+    if (info.source === "store") {
+      const clear = text("button", "Remove");
+      clear.setAttribute("aria-label", `Remove ${name}`);
+      clear.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        controls();
+        try {
+          const result = await post("credential", { name, unset: true });
+          credentials[name] = result.status;
+          $("libraries-status").textContent = `Removed credential ${name}.`;
+          render();
+        } catch (error) {
+          $("libraries-status").textContent = error.message;
+        } finally {
+          busy = false;
+          controls();
+        }
+      });
+      controlsRow.append(clear);
+    }
+    row.append(controlsRow);
+    return row;
+  }
   function requirements(container, values, manifests = []) {
     const structured = manifests.filter(m => m.requirements);
     if (!values.length && !structured.length) return;
     const detail = text("details", "", "library-requirements");
     detail.append(text("summary", "Setup requirements"));
     detail.append(text("p", "These are setup instructions, not a verification that this environment is ready."));
-    const step = (title, description, instructions, url, permissions = [], appliesTo = []) => {
+    const step = (title, description, instructions, url, permissions = [], appliesTo = [], creds = []) => {
       const section = text("section", "", "library-setup-step");
       section.append(text("h4", title), text("p", description));
       if (instructions) section.append(text("p", instructions, "library-setup-instructions"));
       if (appliesTo.length) section.append(text("p", `Used by: ${appliesTo.join(", ")}`));
       if (permissions.length) section.append(text("p", `Permissions: ${permissions.join("; ")}`));
+      for (const cred of creds) section.append(credentialRow(cred));
       if (url && /^https?:\/\//.test(url)) {
         const link = text("a", "Setup documentation ↗");
         link.href = url;
@@ -88,7 +158,7 @@
       if (req.python?.length) step("Python packages", req.python.join(", "),
         "Install these in the Python environment that runs Clauz3. Library installation does not install Python packages.");
       for (const tool of req.tools || []) step(`External tool: ${tool.name}`, tool.description, tool.instructions, tool.documentation);
-      for (const setup of req.setup || []) step(`${setup.kind[0].toUpperCase() + setup.kind.slice(1)}: ${setup.title}`, setup.description, setup.instructions, setup.documentation, setup.permissions, setup.applies_to);
+      for (const setup of req.setup || []) step(`${setup.kind[0].toUpperCase() + setup.kind.slice(1)}: ${setup.title}`, setup.description, setup.instructions, setup.documentation, setup.permissions, setup.applies_to, setup.credentials || []);
     }
     if (!structured.length) for (const requirement of values) detail.append(text("p", requirement));
     container.append(detail);
@@ -367,6 +437,7 @@
       $("library-count").textContent = installed.length ? String(installed.length) : "";
       active = result.active;
       mockDeclarations = result.mockDeclarations || {};
+      credentials = result.credentials || {};
       selected = result.selected;
       renderChips();
       render();

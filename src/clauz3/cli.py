@@ -36,6 +36,14 @@ from clauz3.approvals.receipts import (
 )
 from clauz3.approvals.service import serve_approval_service
 from clauz3.config import ConfigError, configure_repo
+from clauz3.credentials import (
+    CredentialError,
+    credential_statuses,
+    credentials_path,
+    delete_credential,
+    set_credential,
+    validate_credential_name,
+)
 from clauz3.diagnostics.proof import ProofDeadlineExceeded
 from clauz3.libraries.discovery import (
     format_libraries,
@@ -488,6 +496,56 @@ def _build_parser() -> argparse.ArgumentParser:
         help="overwrite an existing .claude/settings.json with the defaults",
     )
     config.set_defaults(handler=_config)
+
+    credentials = subparsers.add_parser(
+        "credentials",
+        help="manage user-wide credentials for trusted tool libraries",
+        description=(
+            "Manage API tokens and secrets in the user-wide Clauz3 credential "
+            "store (credentials.json under $CLAUZ3_HOME or ~/.local/share/clauz3). "
+            "Trusted libraries read these at runtime without exposing values in "
+            "the agent environment or shell history."
+        ),
+    )
+    credentials_sub = credentials.add_subparsers(
+        dest="credentials_command", required=True
+    )
+    cred_set = credentials_sub.add_parser(
+        "set",
+        help="save a credential in the user-wide Clauz3 credential store",
+        description=(
+            "Save a credential in the user-wide Clauz3 store. Omit VALUE to "
+            "enter the secret interactively without recording it in shell history, "
+            "or pipe it on standard input."
+        ),
+    )
+    cred_set.add_argument(
+        "name",
+        help="credential name in uppercase (for example SLACK_BOT_TOKEN)",
+    )
+    cred_set.add_argument(
+        "value",
+        nargs="?",
+        default=None,
+        help="credential value (omit to prompt interactively or read from stdin)",
+    )
+    cred_set.set_defaults(handler=_credentials_set)
+
+    cred_list = credentials_sub.add_parser(
+        "list",
+        help="list configured and library-declared credentials (never shows values)",
+    )
+    cred_list.add_argument(
+        "--json", action="store_true", help="output JSON status metadata"
+    )
+    cred_list.set_defaults(handler=_credentials_list)
+
+    cred_unset = credentials_sub.add_parser(
+        "unset",
+        help="remove a credential from the user-wide Clauz3 credential store",
+    )
+    cred_unset.add_argument("name", help="credential name to remove")
+    cred_unset.set_defaults(handler=_credentials_unset)
     return parser
 
 
@@ -838,6 +896,72 @@ def _config(args: argparse.Namespace) -> int:
         print(f"updated claude config: {result.path} (added: {added})")
     else:
         print(f"claude config already up to date: {result.path}")
+    return 0
+
+
+def _credentials_set(args: argparse.Namespace) -> int:
+    try:
+        validate_credential_name(args.name)
+        value = args.value
+        if value is None:
+            if sys.stdin.isatty():
+                # Imported lazily: a module-level import would pull getpass and
+                # termios into the CLI's cold-start stdlib closure, which must
+                # match the prover's (tests/test_layer_engine_bootstrap.py).
+                import getpass
+
+                value = getpass.getpass(f"Enter value for {args.name}: ")
+            else:
+                value = sys.stdin.read()
+        path = set_credential(args.name, value)
+    except (CredentialError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (EOFError, KeyboardInterrupt):
+        print("\ncancelled", file=sys.stderr)
+        return 130
+    print(f"saved credential {args.name} in {path}")
+    return 0
+
+
+def _credentials_list(args: argparse.Namespace) -> int:
+    try:
+        records = library_records(Path.cwd())
+        declared = [
+            cred
+            for record in records
+            for manifest in record.get("manifests", [])
+            for step in manifest.get("requirements", {}).get("setup", [])
+            for cred in step.get("credentials", [])
+        ]
+        statuses = credential_statuses(declared)
+    except (CredentialError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(statuses, indent=2))
+        return 0
+    if not statuses:
+        print(f"no credentials configured ({credentials_path()})")
+        return 0
+    for name, info in statuses.items():
+        state = (
+            f"configured ({info['source']})" if info["configured"] else "not configured"
+        )
+        print(f"{name}: {state}")
+    return 0
+
+
+def _credentials_unset(args: argparse.Namespace) -> int:
+    try:
+        removed = delete_credential(args.name)
+    except (CredentialError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if removed:
+        print(f"removed credential {args.name}")
+    else:
+        print(f"credential {args.name} was not stored")
     return 0
 
 

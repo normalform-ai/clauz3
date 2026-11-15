@@ -29,6 +29,12 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from starlette.websockets import WebSocketState
 
+from clauz3.credentials import (
+    CredentialError,
+    credential_status,
+    delete_credential,
+    set_credential,
+)
 from clauz3.libraries.install import InstallError
 from clauz3.libraries.workspace import WorkspaceLibraries
 from clauz3.sessions import providers
@@ -1135,10 +1141,20 @@ def install_chat(
             elif action == "discard":
                 manager.discard()
                 result = {"ok": True}
+            elif action == "credential":
+                name = str(payload.get("name", ""))
+                if payload.get("unset") is True:
+                    delete_credential(name)
+                else:
+                    value = payload.get("value")
+                    if not isinstance(value, str):
+                        raise CredentialError("Enter a credential value to save")
+                    set_credential(name, value)
+                result = {"name": name, "status": credential_status(name)}
             else:
                 raise HTTPException(404)
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
-        except (InstallError, SourceError, OSError, ValueError) as exc:
+        except (CredentialError, InstallError, SourceError, OSError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
         finally:
             manager.busy = False

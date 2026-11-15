@@ -23,6 +23,7 @@ from urllib.request import Request, urlopen
 import deal
 
 import clauz3
+from clauz3.credentials import get_credential
 
 DEFAULT_USER_AGENT = "clauz3-web-search/0.1"
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -34,18 +35,20 @@ DEFAULT_TIMEOUT_SECONDS = 30
 def web_search(query: str) -> list[str]:
     """Search for ``query`` and return a list of result URLs as strings.
 
-    The backend is configured by the ``CLAUZ3_SEARCH_URL`` env var; an
-    optional API key in ``CLAUZ3_SEARCH_API_KEY`` is forwarded in the JSON
-    payload. The backend must return a JSON array of URL strings.
+    The backend is configured by ``CLAUZ3_SEARCH_URL``; an optional API key in
+    ``CLAUZ3_SEARCH_API_KEY`` is forwarded in the JSON payload. The backend
+    must return a JSON array of URL strings.
     """
-    endpoint = os.environ.get("CLAUZ3_SEARCH_URL")
+    endpoint = get_credential("CLAUZ3_SEARCH_URL") or os.environ.get(
+        "CLAUZ3_SEARCH_URL"
+    )
     if not endpoint:
         raise RuntimeError(
             "CLAUZ3_SEARCH_URL is not set; cannot perform a real web search. "
             'Set it to a JSON endpoint that accepts {"query": str, ...} and '
             "returns a JSON array of result URL strings."
         )
-    api_key = os.environ.get("CLAUZ3_SEARCH_API_KEY", "")
+    api_key = get_credential("CLAUZ3_SEARCH_API_KEY") or ""
     payload = json.dumps({"query": query, "key": api_key}).encode("utf-8")
     req = Request(
         endpoint,

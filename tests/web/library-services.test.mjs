@@ -98,3 +98,61 @@ test("composer and picker distinguish mock, mixed and unmarked libraries", async
   assert.equal(rows[0].children[0].children[0].children[0].textContent, "🧪 Mock");
   assert.equal(rows[1].children[0].children[0].children[0].textContent, "🧪 Mixed");
 });
+
+test("setup requirements render write-only credential inputs and save/remove actions", async () => {
+  const nodes = new Map();
+  const document = new Element("document");
+  document.getElementById = id => {
+    if (!nodes.has(id)) nodes.set(id, new Element("div"));
+    return nodes.get(id);
+  };
+  document.createElement = tag => new Element(tag);
+  const requests = [];
+  const payload = {
+    catalog: [{
+      source: "project:slack", title: "Slack",
+      domains: ["slack"], dependencies: [], requirements: ["Slack Bot Token"],
+      manifests: [{
+        name: "slack", title: "Slack", description: "Slack API",
+        requirements: {
+          setup: [{
+            id: "bot-token", kind: "authentication", title: "Slack Bot Token",
+            description: "Bot token", instructions: "Set SLACK_BOT_TOKEN.",
+            credentials: ["SLACK_BOT_TOKEN"],
+          }],
+        },
+      }],
+      description: "Slack tools", visibility: "project", installed: true,
+    }],
+    installed: ["slack"], active: [], selected: ["slack"],
+    credentials: { SLACK_BOT_TOKEN: { configured: false, source: "none" } },
+  };
+  const context = vm.createContext({
+    document,
+    fetch: async (url, options) => {
+      if (options.method === "POST") {
+        assert.equal(url, "/api/workspace/libraries/credential");
+        const body = JSON.parse(options.body);
+        requests.push(body);
+        const status = body.unset
+          ? { configured: false, source: "none" }
+          : { configured: true, source: "store" };
+        return { ok: true, json: async () => ({ name: body.name, status }) };
+      }
+      return { ok: true, json: async () => payload };
+    },
+  });
+  vm.runInContext(readFileSync(new URL("../../src/clauz3/sessions/web/libraries.js", import.meta.url), "utf8"), context);
+  await document.listeners["clauz3:libraries"]();
+  const descendants = node => [node, ...node.children.flatMap(descendants)];
+  const findByLabel = label => descendants(nodes.get("library-list")).find(n => n.attributes?.["aria-label"] === label);
+  const input = findByLabel("Value for SLACK_BOT_TOKEN");
+  assert.equal(input.type, "password");
+  assert.equal(findByLabel("Remove SLACK_BOT_TOKEN"), undefined);
+  input.value = "xoxb-secret-token";
+  await findByLabel("Save SLACK_BOT_TOKEN").listeners.click();
+  assert.deepEqual(requests[0], { name: "SLACK_BOT_TOKEN", value: "xoxb-secret-token" });
+  assert.ok(findByLabel("Remove SLACK_BOT_TOKEN"));
+  await findByLabel("Remove SLACK_BOT_TOKEN").listeners.click();
+  assert.deepEqual(requests[1], { name: "SLACK_BOT_TOKEN", unset: true });
+});

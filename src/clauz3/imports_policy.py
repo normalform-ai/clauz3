@@ -24,6 +24,10 @@ from clauz3.libraries.layout import alternate_tools_module
 #: ``__future__`` pragma module.
 ALWAYS_ALLOWED_ROOTS: frozenset[str] = frozenset({"clauz3", "deal", "__future__"})
 
+#: Internal ``clauz3`` submodules that must never be imported by untrusted source,
+#: even as inert namespace objects.
+DISALLOWED_CLAUZ3_MODULES: frozenset[str] = frozenset({"clauz3.credentials"})
+
 #: Pure / functional stdlib modules with no I/O, no time access, and no
 #: non-determinism. Adding to this list is a security decision — keep it
 #: tight and prefer per-project opt-in via ``extra_allowed_imports``.
@@ -77,6 +81,11 @@ class ImportPolicy:
     trusted_roots: tuple[Path, ...] = ()
 
     def is_allowed(self, module: str) -> bool:
+        if any(
+            module == forbidden or module.startswith(forbidden + ".")
+            for forbidden in DISALLOWED_CLAUZ3_MODULES
+        ):
+            return False
         root = module.partition(".")[0]
         if root in self.allowed_roots:
             return True

@@ -1,5 +1,5 @@
 {
-  "$comment": "LinkML source SHA256: be2649fcdd591a1efbf517539ad7bebcd46e94e344451489a56b9bab7cd8570c",
+  "$comment": "LinkML source SHA256: 910e2234f71a27cf203f51626dfbe83305a8bc66a25cfa8ec27974f6e3db42de",
   "$defs": {
     "LibraryManifest": {
       "additionalProperties": false,
@@ -172,6 +172,17 @@
         "applies_to": {
           "description": "Public effect names that require this setup. Omit when it applies to the whole library.",
           "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "credentials": {
+          "description": "Credential names (such as SLACK_BOT_TOKEN) managed in Clauz3's credential store or environment; never secret values.",
+          "items": {
+            "pattern": "^[A-Z][A-Z0-9_]*$",
             "type": "string"
           },
           "type": [
