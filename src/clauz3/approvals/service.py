@@ -277,6 +277,56 @@ def create_approval_app(
     # started; automatic rejections still apply.
     approvals_paused = False
     workspace_generation = 0
+
+    def _list_requests_internal() -> list[dict[str, object]]:
+        with condition:
+            return [dict(records[request_id]) for request_id in order]
+
+    def _apply_decision(
+        request_id: str,
+        decision: Decision,
+        *,
+        feedback: str | None = None,
+        receipt: str | None = None,
+        remember: bool = False,
+    ) -> dict[str, object]:
+        with condition:
+            try:
+                record = records[request_id]
+            except KeyError as exc:
+                raise HTTPException(
+                    status_code=404,
+                    detail="request not found",
+                ) from exc
+            response = _approval_response(
+                request_id=request_id,
+                decision=decision,
+                feedback=feedback,
+                receipt=receipt,
+                record=record,
+            )
+            should_remember = remember or (
+                profile is not None and decision is Decision.APPROVED_REMEMBER
+            )
+            if should_remember and (
+                profile is None or not record.get("profile_eligible")
+            ):
+                raise HTTPException(400, "this request cannot be remembered")
+            if profile is not None:
+                if "approval" in record:
+                    raise HTTPException(409, "this request has already been decided")
+                if should_remember and decision not in REMEMBERABLE_DECISIONS:
+                    raise HTTPException(
+                        400, "only approval or rejection can be remembered"
+                    )
+                profile.decide(
+                    str(record["history_id"]), decision, remember=should_remember
+                )
+            record["approval"] = response
+            record["status"] = _status_for_decision(response)
+            condition.notify_all()
+            return dict(response)
+
     if chat_config is not None:
         from clauz3.libraries.layout import LayoutError, expand_import_roots
         from clauz3.sessions.chat import install_chat
@@ -339,6 +389,8 @@ def create_approval_app(
             activate_workspace_libraries,
             activate_workspace,
             allowed_hosts=allowed_hosts,
+            list_approval_requests=_list_requests_internal,
+            decide_approval_request=_apply_decision,
         )
 
     @app.get("/health")
@@ -684,8 +736,7 @@ def create_approval_app(
     @app.get("/requests")
     @app.get("/api/requests")
     def list_requests() -> list[dict[str, object]]:
-        with condition:
-            return [dict(records[request_id]) for request_id in order]
+        return _list_requests_internal()
 
     @app.get("/requests/{request_id}")
     @app.get("/api/requests/{request_id}")
@@ -720,39 +771,13 @@ def create_approval_app(
 
         feedback = _optional_text(payload.get("feedback"))
         receipt = _optional_text(payload.get("receipt"))
-
-        with condition:
-            try:
-                record = records[request_id]
-            except KeyError as exc:
-                raise HTTPException(
-                    status_code=404,
-                    detail="request not found",
-                ) from exc
-            response = _approval_response(
-                request_id=request_id,
-                decision=decision,
-                feedback=feedback,
-                receipt=receipt,
-                record=record,
-            )
-            remember = payload.get("remember") is True or (
-                profile is not None and decision is Decision.APPROVED_REMEMBER
-            )
-            if remember and (profile is None or not record.get("profile_eligible")):
-                raise HTTPException(400, "this request cannot be remembered")
-            if profile is not None:
-                if "approval" in record:
-                    raise HTTPException(409, "this request has already been decided")
-                if remember and decision not in REMEMBERABLE_DECISIONS:
-                    raise HTTPException(
-                        400, "only approval or rejection can be remembered"
-                    )
-                profile.decide(str(record["history_id"]), decision, remember=remember)
-            record["approval"] = response
-            record["status"] = _status_for_decision(response)
-            condition.notify_all()
-            return dict(response)
+        return _apply_decision(
+            request_id,
+            decision,
+            feedback=feedback,
+            receipt=receipt,
+            remember=payload.get("remember") is True,
+        )
 
     @app.get("/ui/rows", response_class=HTMLResponse)
     def index_rows(

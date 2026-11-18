@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from starlette.websockets import WebSocketState
 
+from clauz3.approvals.decisions import Decision
 from clauz3.credentials import (
     CredentialError,
     credential_status,
@@ -41,6 +42,7 @@ from clauz3.sessions import providers
 from clauz3.sessions.files import browse
 from clauz3.sessions.history import ConversationStore
 from clauz3.sessions.runs import STATUS_FILE_ENV
+from clauz3.sessions.slack_bridge import SlackSocketBridge, resolve_slack_bridge_config
 from clauz3.sessions.workspaces import Workspaces
 from clauz3.source import SourceError
 
@@ -236,6 +238,7 @@ class Conversation:
             list(saved["state"].get("libraryChanges", [])) if saved else []
         )
         self.subscriber: asyncio.Queue[dict[str, Any]] | None = None
+        self.observers: set[asyncio.Queue[dict[str, Any]]] = set()
         self.next_id = 0
         self.session_id: str | None = None
         self.turn = 0
@@ -377,6 +380,11 @@ class Conversation:
                 )
             else:
                 self.subscriber.put_nowait(message)
+        for obs in tuple(self.observers):
+            if obs.full():
+                with suppress(asyncio.QueueEmpty):
+                    obs.get_nowait()
+            obs.put_nowait(message)
 
     def changed(self) -> None:
         self.publish({"method": "clauz3/state", "params": self.state()}, retain=False)
@@ -839,6 +847,8 @@ def install_chat(
     activate_workspace: Callable[[Path, bool], dict[str, str]] | None = None,
     *,
     allowed_hosts: Sequence[str] | None = None,
+    list_approval_requests: Callable[[], list[dict[str, Any]]] | None = None,
+    decide_approval_request: Callable[[str, Decision], dict[str, Any]] | None = None,
 ) -> None:
     from clauz3.approvals.service import APPROVER_SESSION_COOKIE
 
@@ -1213,10 +1223,35 @@ def install_chat(
         )
 
     previous_lifespan = app.router.lifespan_context
+    slack_observer: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+
+    async def start_new_conversation_from_bridge() -> None:
+        nonlocal conversation
+        await conversation.close()
+        Path(config.status_file).unlink(missing_ok=True)
+        conversation = Conversation(
+            selected_config(None).model_copy(update={"prompt": None}), store, None
+        )
+        conversation.observers.add(slack_observer)
+        app.state.conversation = conversation
+        if attached_tab is not None:
+            with suppress(Exception):
+                await attached_tab.send_json(
+                    {
+                        "method": "clauz3/restore",
+                        "params": {
+                            "history": conversation.history,
+                            **conversation.state(),
+                        },
+                    }
+                )
+        await conversation.start()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[Any]:
         nonlocal conversation, config, store, manager
+        slack_bridge: SlackSocketBridge | None = None
+        slack_tasks: list[asyncio.Task[None]] = []
         async with previous_lifespan(app) as state:
             try:
                 workspaces.remember(Path(config.cwd))
@@ -1261,9 +1296,47 @@ def install_chat(
                 )
                 Path(config.status_file).unlink(missing_ok=True)
                 conversation = Conversation(selected_config(saved), store, saved)
+                conversation.observers.add(slack_observer)
                 app.state.conversation = conversation
+                slack_flag = os.environ.get("CLAUZ3_SLACK_BRIDGE", "").strip()
+                enable_slack = slack_flag == "1" or (
+                    slack_flag != "0" and "PYTEST_CURRENT_TEST" not in os.environ
+                )
+                if enable_slack:
+                    slack_cfg = await asyncio.to_thread(resolve_slack_bridge_config)
+                    if slack_cfg is not None:
+                        app_tok, bot_tok, op_uid = slack_cfg
+                        slack_bridge = SlackSocketBridge(
+                            app_token=app_tok,
+                            bot_token=bot_tok,
+                            operator_user_id=op_uid,
+                            get_conversation=lambda: conversation,
+                            start_conversation=lambda: conversation.start(),
+                            new_conversation=start_new_conversation_from_bridge,
+                            list_requests=list_approval_requests or (lambda: []),
+                            decide_request=decide_approval_request
+                            or (lambda _req_id, _dec: {}),
+                        )
+
+                        async def forward_slack_events(
+                            bridge: SlackSocketBridge,
+                        ) -> None:
+                            while True:
+                                msg = await slack_observer.get()
+                                await bridge.handle_conversation_event(msg)
+
+                        slack_tasks = [
+                            asyncio.create_task(slack_bridge.run_forever()),
+                            asyncio.create_task(forward_slack_events(slack_bridge)),
+                        ]
                 yield state
             finally:
+                if slack_bridge is not None:
+                    await slack_bridge.close()
+                for t in slack_tasks:
+                    t.cancel()
+                if slack_tasks:
+                    await asyncio.gather(*slack_tasks, return_exceptions=True)
                 await conversation.close()
                 if manager and not manager.busy:
                     manager.discard()
@@ -1357,6 +1430,7 @@ def install_chat(
                 conversation = Conversation(
                     configure(saved).model_copy(update={"prompt": None}), store, saved
                 )
+                conversation.observers.add(slack_observer)
                 app.state.conversation = conversation
                 if attached_tab is websocket:
                     conversation.subscriber = queue
@@ -1503,6 +1577,7 @@ def install_chat(
                             conversation = Conversation(
                                 selected_config(saved), store, saved
                             )
+                            conversation.observers.add(slack_observer)
                             app.state.conversation = conversation
                             if attached_tab is websocket:
                                 conversation.subscriber = queue
