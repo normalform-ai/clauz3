@@ -45,6 +45,11 @@ import websockets
 from fastapi import HTTPException
 
 from clauz3.approvals.decisions import Decision
+from clauz3.approvals.descriptions import (
+    COVERAGE_LABEL,
+    coverage_detail,
+    coverage_severity,
+)
 from clauz3.credentials import get_credential
 
 DEFAULT_SLACK_API_BASE = "https://slack.com/api"
@@ -184,6 +189,71 @@ def split_message(text: str, limit: int = MAX_MESSAGE_TEXT) -> list[str]:
     return pieces
 
 
+MAX_PROGRAM_SNIPPET = 1800
+
+
+def _guarantee_lines(record: dict[str, Any]) -> list[str]:
+    guarantees = record.get("guarantees")
+    descriptions = record.get("contract_descriptions")
+    desc_map = descriptions if isinstance(descriptions, dict) else {}
+    lines: list[str] = []
+    for expr in guarantees if isinstance(guarantees, list) else []:
+        # Same shape the web UI reads: {"text": ..., "symbol": ..., ...}.
+        details = desc_map.get(str(expr))
+        human = details.get("text") if isinstance(details, dict) else None
+        if isinstance(human, str) and human.strip():
+            lines.append(f"• *{human.strip()}*\n  `{expr}`")
+        else:
+            lines.append(f"• `{expr}`")
+    return lines or ["• _(no guarantees declared)_"]
+
+
+def _warning_lines(record: dict[str, Any]) -> list[str]:
+    """What the web UI flags before a decision: coverage gaps, mocks, profile."""
+    coverage = record.get("coverage")
+    entries = (
+        [e for e in coverage if isinstance(e, dict)]
+        if isinstance(coverage, list)
+        else []
+    )
+    lines = [
+        f"⚠️ *{entry.get('domain', '?')}* — "
+        f"{COVERAGE_LABEL.get(str(entry.get('status')), entry.get('status'))}"
+        f"{coverage_detail(entry)}"
+        for entry in sorted(entries, key=coverage_severity, reverse=True)
+        if entry.get("status") != "covered"
+    ]
+    mocks = record.get("library_mock_declarations")
+    declared = mocks.get("declared_mock") if isinstance(mocks, dict) else None
+    if isinstance(declared, list) and declared:
+        names = ", ".join(f"`{name}`" for name in declared)
+        lines.append(f"🧪 Includes simulated tools: {names}")
+    if record.get("approvals_paused"):
+        lines.append("⏸️ Automatic approvals are paused in this conversation.")
+    if isinstance(record.get("profile_error"), str):
+        lines.append(f"⚠️ {record['profile_error']}")
+    return lines
+
+
+def _truncated(record: dict[str, Any]) -> bool:
+    summary = "\n".join(_guarantee_lines(record))
+    return (
+        len(str(record.get("program", "")).strip()) > MAX_PROGRAM_SNIPPET
+        or len(summary) > MAX_BLOCK_TEXT - 200
+    )
+
+
+def can_remember_from_slack(record: dict[str, Any]) -> bool:
+    """Offer "Always" only when the card shows the whole request.
+
+    >>> can_remember_from_slack({"profile_eligible": True, "program": "pass"})
+    True
+    >>> can_remember_from_slack({"profile_eligible": True, "program": "x" * 5000})
+    False
+    """
+    return record.get("profile_eligible") is True and not _truncated(record)
+
+
 def build_approval_blocks(
     record: dict[str, Any],
     *,
@@ -193,48 +263,46 @@ def build_approval_blocks(
     """Build Slack Block Kit blocks for a pending or decided approval request."""
     request_id = str(record.get("request_id", ""))
     target = str(record.get("target", "main"))
-    guarantees = record.get("guarantees")
-    guarantee_list = (
-        [str(g) for g in guarantees] if isinstance(guarantees, list) else []
-    )
-    descriptions = record.get("contract_descriptions")
-    desc_map = descriptions if isinstance(descriptions, dict) else {}
-
-    bullet_lines: list[str] = []
-    for expr in guarantee_list:
-        human = desc_map.get(expr)
-        if isinstance(human, str) and human.strip():
-            bullet_lines.append(f"• *{human.strip()}*\n  `{expr}`")
-        else:
-            bullet_lines.append(f"• `{expr}`")
-    if not bullet_lines:
-        bullet_lines.append("• _(no guarantees declared)_")
-
     summary_text = f"*🔒 Clauz3 Proof Awaiting Approval* (`{target}`)\n" + "\n".join(
-        bullet_lines
+        _guarantee_lines(record)
     )
-    if len(summary_text) > MAX_BLOCK_TEXT:
-        summary_text = summary_text[: MAX_BLOCK_TEXT - 20] + "\n…"
-
+    if len(summary_text) > MAX_BLOCK_TEXT - 200:
+        summary_text = summary_text[: MAX_BLOCK_TEXT - 220] + "\n…"
     blocks: list[dict[str, Any]] = [
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": summary_text},
-        }
+        {"type": "section", "text": {"type": "mrkdwn", "text": summary_text}}
     ]
-
-    program = str(record.get("program", "")).strip()
-    if program:
-        snippet = program
-        if len(snippet) > 1800:
-            snippet = snippet[:1780] + "\n# ..."
+    warnings = _warning_lines(record)
+    if warnings:
         blocks.append(
             {
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"```python\n{snippet}\n```",
+                    "text": "\n".join(warnings)[:MAX_BLOCK_TEXT],
                 },
+            }
+        )
+
+    program = str(record.get("program", "")).strip()
+    if program:
+        snippet = program[:MAX_PROGRAM_SNIPPET]
+        blocks.append(
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": f"```python\n{snippet}\n```"},
+            }
+        )
+    if _truncated(record):
+        blocks.append(
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": "✂️ *Truncated.* Review the full request in the "
+                        "web UI; it can only be remembered from there.",
+                    }
+                ],
             }
         )
 
@@ -257,7 +325,7 @@ def build_approval_blocks(
                 "value": request_id,
             }
         ]
-        if record.get("profile_eligible") is True:
+        if can_remember_from_slack(record):
             elements.append(
                 {
                     "type": "button",
@@ -283,20 +351,13 @@ def build_approval_blocks(
             }
         )
 
-    always_hint = (
-        ", `always` (always allow this contract)"
-        if record.get("profile_eligible") is True
-        else ""
-    )
     blocks.append(
         {
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": (
-                    "👉 *Reply in this thread:* "
-                    f"`approve` (allow once){always_hint}, or `reject`"
-                ),
+                "text": "👉 *Or reply in this thread:* `approve` (allow once) "
+                "or `reject`. Remembering needs the button or the web UI.",
             },
         }
     )
@@ -341,6 +402,9 @@ class SlackSocketBridge:
         self.posted_cards: dict[str, tuple[str, str, dict[str, Any]]] = {}
         # Pending requests the operator was told about without a card.
         self.uncarded_notices: set[str] = set()
+        # (channel, card ts) -> request_id for every card ever posted, so a
+        # late reply in a decided card's thread is never taken as a prompt.
+        self.card_threads: dict[tuple[str, str], str] = {}
         self._cards_lock = asyncio.Lock()
         self._dm_channel: str | None = None
         self._tasks: list[asyncio.Task[None]] = []
@@ -497,6 +561,7 @@ class SlackSocketBridge:
         if isinstance(ts, str) and ts:
             # Text decisions count only as replies in this card's own thread.
             self.posted_cards[request_id] = (channel, ts, record)
+            self.card_threads[(channel, ts)] = request_id
             self.active_threads.add((channel, ts))
 
     async def _update_card(
@@ -512,30 +577,60 @@ class SlackSocketBridge:
             },
         )
 
-    def _card_for_thread(self, channel: str, thread_ts: str) -> str | None:
-        for request_id, (card_channel, card_ts, _) in self.posted_cards.items():
-            if (card_channel, card_ts) == (channel, thread_ts):
-                return request_id
-        return None
-
     async def _decide(self, request_id: str, decision: Decision, label: str) -> None:
         """Record ``decision`` for ``request_id`` and mark its card decided."""
         async with self._cards_lock:
             card = self.posted_cards.get(request_id)
+            if card is None:
+                return
+            channel, ts, saved_record = card
+            thread = SlackThreadTarget(channel=channel, thread_ts=ts)
+            if decision is Decision.APPROVED_REMEMBER and not can_remember_from_slack(
+                saved_record
+            ):
+                await self._post_message(
+                    thread, "⚠️ This request cannot be remembered from Slack."
+                )
+                return
             try:
                 self.decide_request(request_id, decision)
             except HTTPException as exc:
-                if card is not None:
-                    channel, ts, _ = card
-                    await self._post_message(
-                        SlackThreadTarget(channel=channel, thread_ts=ts),
-                        f"⚠️ Could not record the decision: {exc.detail}",
-                    )
+                await self._post_message(
+                    thread, f"⚠️ Could not record the decision: {exc.detail}"
+                )
                 return
-            if card is not None:
-                del self.posted_cards[request_id]
-                channel, ts, saved_record = card
-                await self._update_card(channel, ts, saved_record, label)
+            del self.posted_cards[request_id]
+            await self._update_card(channel, ts, saved_record, label)
+
+    async def _handle_card_reply(
+        self, request_id: str, text: str, event: dict[str, Any], thread_ts: str
+    ) -> None:
+        thread = SlackThreadTarget(channel=str(event["channel"]), thread_ts=thread_ts)
+        if request_id not in self.posted_cards:
+            await self._post_message(thread, "This proof has already been decided.")
+            return
+        parsed = parse_text_approval_decision(text)
+        if parsed is None:
+            await self._post_message(
+                thread, "Reply `approve` or `reject` to decide this proof."
+            )
+            return
+        # Slack sets client_msg_id only on messages typed in a Slack client.
+        # A program posting through the Web API with the operator's user
+        # token has none, so it cannot decide its own approval.
+        if not event.get("client_msg_id"):
+            logger.warning("Ignoring a text decision posted through the Slack API")
+            return
+        decision, base_label = parsed
+        if decision is Decision.APPROVED_REMEMBER:
+            await self._post_message(
+                thread,
+                "Remembering a decision needs the *Always Allow* button or the "
+                "web UI; reply `approve` to allow it once.",
+            )
+            return
+        user = str(event.get("user", ""))
+        await self._decide(request_id, decision, f"{base_label} by <@{user}>")
 
     async def handle_socket_envelope(self, envelope: dict[str, Any]) -> None:
         """Handle one decoded Socket Mode envelope after acknowledging it."""
@@ -578,22 +673,14 @@ class SlackSocketBridge:
             else raw_text
         )
 
-        # A reply in a card's thread decides that card's request and is
-        # never sent to the agent.
+        # A reply in a card's thread can only decide that card's request; it
+        # is never sent to the agent, even after the card is decided.
         card_request = (
-            self._card_for_thread(channel, thread_ts) if thread_ts != ts else None
+            self.card_threads.get((channel, thread_ts)) if thread_ts != ts else None
         )
         if card_request is not None:
             self.seen_events.add((channel, ts))
-            parsed = parse_text_approval_decision(prompt)
-            if parsed is None:
-                await self._post_message(
-                    SlackThreadTarget(channel=channel, thread_ts=thread_ts),
-                    "Reply `approve`, `always`, or `reject` to decide this proof.",
-                )
-                return
-            decision, base_label = parsed
-            await self._decide(card_request, decision, f"{base_label} by <@{user}>")
+            await self._handle_card_reply(card_request, prompt, event, thread_ts)
             return
 
         is_mention = event_type == "app_mention" or (
@@ -721,7 +808,9 @@ class SlackSocketBridge:
             return
         await self._refresh_member_channels()
         now_epoch = time.time()
-        for cid in self.member_channels:
+        # Without Socket Mode, DM prompts are only seen by polling the DM.
+        dm = await self._approval_channel()
+        for cid in [*self.member_channels, *([dm] if dm else [])]:
             try:
                 hist = await self._api_get(
                     "conversations.history", {"channel": cid, "limit": 6}
@@ -846,9 +935,13 @@ class SlackSocketBridge:
                                 logger.exception("Slack event handling failed")
                 except asyncio.CancelledError:
                     raise
-                except Exception:
+                except Exception as exc:
                     if not self._closed:
-                        logger.exception("Slack Socket Mode connection failed")
+                        # The type only: the message can carry the wss:// ticket.
+                        logger.warning(
+                            "Slack Socket Mode connection failed (%s); reconnecting",
+                            type(exc).__name__,
+                        )
                         await asyncio.sleep(3.0)
         finally:
             poll_task.cancel()

@@ -12,7 +12,7 @@ server, and its tokens never reach the agent.
    `chat:write`, `channels:read`, `groups:read` and `im:write` scopes.
    Optionally, enable Socket Mode and create an app-level token (`xapp-…`)
    with `connections:write`. Without one, the bridge polls the bot's channels
-   once a second.
+   and your direct message with it once a second.
 2. Save the tokens and your own Slack member ID:
 
     ```
@@ -42,9 +42,15 @@ server, and its tokens never reach the agent.
 - `status` shows the workspace, whether the agent is busy, and the active
   libraries. `stop` ends the current conversation. `new` starts a fresh one,
   unless a browser tab has the workspace open; in that case use the tab.
-- Approval requests arrive as cards in your direct message with the bot. Use
-  the card's buttons, or reply in that card's own thread with `approve`,
-  `always`, or `reject`. Words posted anywhere else never count as decisions.
+- Approval requests arrive as cards in your direct message with the bot. Like
+  the web UI, a card lists the guarantees and the program, and flags coverage
+  gaps, simulated tools and profile problems. Use the card's buttons, or reply
+  in that card's own thread with `approve` or `reject`. Words posted anywhere
+  else never count as decisions, and replies in a card's thread never reach
+  the agent.
+- Remembering a decision (*Always Allow*) needs the button or the web UI. A
+  card that had to be truncated offers no *Always Allow*; review it in the web
+  UI.
 
 ## Security
 
@@ -54,8 +60,7 @@ server, and its tokens never reach the agent.
   with the bot. If the bot cannot open that conversation, it says so in your
   thread and you decide in the web UI.
 - Nothing the bridge posts contains a token or the web UI sign-in link.
-- Text decisions are ordinary Slack messages from your account. A program that
-  can post as you, for example through a Slack library using
-  `SLACK_USER_TOKEN`, could also reply in a card thread. Keep such programs'
-  contracts limited to the channels they need, and use the card buttons when
-  Interactivity is enabled.
+- A text decision counts only if a Slack client sent it, which means it has a
+  `client_msg_id`. A program posting as you through the Web API, for example
+  with `SLACK_USER_TOKEN`, therefore cannot approve its own request. Text can
+  never create a remembered rule.

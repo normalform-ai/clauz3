@@ -64,10 +64,11 @@ def test_build_approval_blocks_pending_and_decided() -> None:
         "target": "main",
         "guarantees": ["slack.only_channels(['#new-channel'])"],
         "contract_descriptions": {
-            "slack.only_channels(['#new-channel'])": (
-                "Slack channel reads, messages, and thread replies access only "
-                "['#new-channel']."
-            )
+            "slack.only_channels(['#new-channel'])": {
+                "symbol": "slack.only_channels",
+                "text": "Slack channel reads, messages, and thread replies "
+                "access only ['#new-channel'].",
+            }
         },
         "program": "def main():\n    pass\n",
         "profile_eligible": True,
@@ -80,6 +81,9 @@ def test_build_approval_blocks_pending_and_decided() -> None:
         ACTION_APPROVE_REMEMBER,
         ACTION_REJECT,
     ]
+
+    summary = pending_blocks[0]["text"]["text"]
+    assert "*Slack channel reads, messages, and thread replies access only" in summary
 
     decided_blocks = build_approval_blocks(
         record, decided_label="✅ *Approved once* by <@UOP>"
@@ -246,7 +250,9 @@ def test_bridge_posts_approval_card_and_handles_operator_button_decision() -> No
                 "target": "main",
                 "guarantees": ["slack.only_channels(['#new-channel'])"],
                 "contract_descriptions": {
-                    "slack.only_channels(['#new-channel'])": "Only #new-channel"
+                    "slack.only_channels(['#new-channel'])": {
+                        "text": "Only #new-channel"
+                    }
                 },
                 "program": "def main():\n    pass\n",
                 "profile_eligible": True,
@@ -394,7 +400,7 @@ class _FakeSlack:
                 ],
             }
         if method == "conversations.history":
-            return {"ok": True, "messages": self.history[params["channel"]]}
+            return {"ok": True, "messages": self.history.get(params["channel"], [])}
         if method == "conversations.replies":
             key = (params["channel"], params["ts"])
             return {"ok": True, "messages": self.replies.get(key, [])}
@@ -430,7 +436,15 @@ def _bridge(
 
 
 def _message(text: str, ts: str, **extra: Any) -> dict[str, Any]:
-    return {"type": "message", "user": "U_OP", "ts": ts, "text": text, **extra}
+    """A message as the operator's Slack client sends it."""
+    return {
+        "type": "message",
+        "user": "U_OP",
+        "ts": ts,
+        "text": text,
+        "client_msg_id": f"client-{ts}",
+        **extra,
+    }
 
 
 def test_text_decision_counts_only_in_its_own_cards_thread() -> None:
@@ -527,7 +541,7 @@ def test_refused_decision_is_reported_in_the_card_thread() -> None:
         channel, card_ts, _ = bridge.posted_cards["req-a"]
 
         await bridge._handle_slack_event(
-            _message("always", "1731629000.000001", channel=channel, thread_ts=card_ts)
+            _message("approve", "1731629000.000001", channel=channel, thread_ts=card_ts)
         )
 
         last = slack.posts()[-1]
@@ -669,7 +683,14 @@ def _chat_config(tmp_path: Path) -> ChatConfig:
     return ChatConfig(
         command=[sys.executable, str(ROOT / "tests/fixtures/workspace_agent.py")],
         cwd=str(EMAIL),
-        bridge=[sys.executable, "-P", "-m", "clauz3.sessions.tools", str(EMAIL)],
+        bridge=[
+            sys.executable,
+            "-P",
+            "-m",
+            "clauz3.sessions.tools",
+            str(EMAIL),
+            str(EMAIL / "cz3tools/email/trusted"),
+        ],
         runner_env={},
         status_file=str(tmp_path / "runs.json"),
         libraries=["email"],
@@ -729,3 +750,157 @@ def test_session_server_runs_the_bridge_only_when_opted_in(
             bridge.kwargs["decide_request"]("missing", Decision.APPROVED_ONCE)
         assert refused.value.status_code == 404
     assert bridge.closed
+
+
+def test_card_threads_never_reach_the_agent_and_refuse_forged_or_remembered_text() -> (
+    None
+):
+    async def run() -> None:
+        slack = _FakeSlack()
+        records = [_pending("req-a")]
+        decisions: list[tuple[str, Decision]] = []
+
+        def decide(request_id: str, decision: Decision) -> dict[str, Any]:
+            decisions.append((request_id, decision))
+            return {}
+
+        conv = _DummyConversation()
+        bridge = _bridge(slack, records, decide, conv)
+        await bridge.sync_approval_cards()
+        channel, card_ts, _ = bridge.posted_cards["req-a"]
+
+        def reply(text: str, ts: str) -> dict[str, Any]:
+            return _message(
+                text, ts, channel=channel, channel_type="im", thread_ts=card_ts
+            )
+
+        # Posted through the Web API (no client_msg_id): ignored.
+        forged = reply("approve", "1731629000.000001")
+        del forged["client_msg_id"]
+        await bridge._handle_slack_event(forged)
+        # `always` by text would create a lasting rule: refused.
+        await bridge._handle_slack_event(reply("always", "1731629000.000002"))
+        assert decisions == []
+        assert "Always Allow" in slack.posts()[-1]["text"]
+
+        await bridge._handle_slack_event(reply("approve", "1731629000.000003"))
+        assert decisions == [("req-a", Decision.APPROVED_ONCE)]
+
+        # A late reply in the decided card's thread is answered, not prompted.
+        await bridge._handle_slack_event(reply("reject", "1731629000.000004"))
+        await bridge._handle_slack_event(reply("thanks!", "1731629000.000005"))
+        assert decisions == [("req-a", Decision.APPROVED_ONCE)]
+        assert conv.submitted == []
+        assert bridge.active_target is None
+        assert "already been decided" in slack.posts()[-1]["text"]
+
+    asyncio.run(run())
+
+
+def test_card_shows_what_the_web_ui_flags_and_hides_always_when_truncated() -> None:
+    record = {
+        **_pending("req-gap"),
+        "coverage": [
+            {"domain": "email", "status": "covered"},
+            {"domain": "fs", "status": "required_gap", "missing_required": ["fs.x"]},
+            {"domain": "net", "status": "silent_gap"},
+        ],
+        "library_mock_declarations": {"declared_mock": ["email.send"]},
+        "profile_error": "Profile store is read-only",
+    }
+    blocks = build_approval_blocks(record)
+    text = str(blocks)
+    assert "*fs* — required missing: fs.x not proved" in text
+    assert "*net* — no guarantees: used, but the agent stated no guarantee" in text
+    assert "*email*" not in text
+    assert "simulated tools: `email.send`" in text
+    assert "Profile store is read-only" in text
+    actions = next(b for b in blocks if b["type"] == "actions")
+    assert ACTION_APPROVE_REMEMBER in [e["action_id"] for e in actions["elements"]]
+
+    long_record = {**record, "program": "x = 1\n" * 1000}
+    long_blocks = build_approval_blocks(long_record)
+    assert "Truncated" in str(long_blocks)
+    actions = next(b for b in long_blocks if b["type"] == "actions")
+    assert ACTION_APPROVE_REMEMBER not in [e["action_id"] for e in actions["elements"]]
+
+    async def run() -> None:
+        slack = _FakeSlack()
+        decisions: list[tuple[str, Decision]] = []
+
+        def decide(request_id: str, decision: Decision) -> dict[str, Any]:
+            decisions.append((request_id, decision))
+            return {}
+
+        bridge = _bridge(slack, [long_record], decide)
+        await bridge.sync_approval_cards()
+        await bridge._handle_interactive(
+            {
+                "type": "block_actions",
+                "user": {"id": "U_OP"},
+                "actions": [{"action_id": ACTION_APPROVE_REMEMBER, "value": "req-gap"}],
+            }
+        )
+        assert decisions == []
+        assert "cannot be remembered" in slack.posts()[-1]["text"]
+
+    asyncio.run(run())
+
+
+def test_poll_reads_the_operator_dm_for_prompts() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        conv = _DummyConversation()
+        bridge = _bridge(slack, [], lambda _r, _d: {}, conv)
+        slack.history["D_OP"] = [
+            _message("list my files", f"{time.time() - 1.0:.6f}", channel_type="im")
+        ]
+        bridge.initialized_channels.add("D_OP")
+        await bridge.poll_channels_once()
+        assert conv.submitted == ["list my files"]
+
+    asyncio.run(run())
+
+
+def test_slack_new_uses_the_browser_guards_and_keeps_forwarding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_SLACK_BRIDGE", "1")
+    monkeypatch.setattr(
+        "clauz3.sessions.chat.resolve_slack_bridge_config",
+        lambda: (None, "xoxb-test", "U_OP"),
+    )
+    monkeypatch.setattr("clauz3.sessions.chat.SlackSocketBridge", _RecordingBridge)
+    _RecordingBridge.instances.clear()
+    app = create_approval_app(
+        auth_token="submit", decision_token="decide", chat_config=_chat_config(tmp_path)
+    )
+    with TestClient(
+        app, base_url="http://127.0.0.1", client=("127.0.0.1", 1)
+    ) as client:
+        for _ in range(200):
+            if (
+                _RecordingBridge.instances
+                and _RecordingBridge.instances[0].running.is_set()
+            ):
+                break
+            time.sleep(0.01)
+        (bridge,) = _RecordingBridge.instances
+        new_conversation = bridge.kwargs["new_conversation"]
+        portal = client.portal
+        assert portal is not None
+        first = app.state.conversation
+        assert len(first.observers) == 1
+
+        assert client.get("/ui/login?key=decide").status_code == 200
+        with client.websocket_connect(
+            "ws://127.0.0.1/api/chat/acp", headers={"Origin": "http://127.0.0.1"}
+        ):
+            with pytest.raises(ValueError, match="open in a browser tab"):
+                portal.call(new_conversation)
+            assert app.state.conversation is first
+
+        portal.call(new_conversation)
+        second = app.state.conversation
+        assert second is not first
+        assert second.observers == first.observers

@@ -38,7 +38,12 @@ from clauz3.approvals.decisions import (
     is_approved,
     parse_decision,
 )
-from clauz3.approvals.descriptions import render_guarantees
+from clauz3.approvals.descriptions import (
+    COVERAGE_LABEL,
+    coverage_detail,
+    coverage_severity,
+    render_guarantees,
+)
 from clauz3.approvals.login_links import forget_link, http_origin, keep_link
 from clauz3.approvals.policy import (
     ApprovalPolicy,
@@ -1192,58 +1197,22 @@ def _page(title: str, body: str) -> str:
 
 
 # Severity rank: gaps sort above covered; silent/required are loudest.
-_COVERAGE_SEVERITY = {
-    "required_gap": 3,
-    "silent_gap": 2,
-    "recommended_gap": 1,
-    "covered": 0,
-}
-_COVERAGE_LABEL = {
-    "covered": "covered",
-    "recommended_gap": "recommended gap",
-    "silent_gap": "no guarantees",
-    "required_gap": "required missing",
-}
-
-
 def _render_coverage(value: object) -> str:
     entries = [_mapping(item) for item in _list(value)]
     if not entries:
         return ""
-    entries.sort(
-        key=lambda entry: _COVERAGE_SEVERITY.get(str(entry.get("status")), 0),
-        reverse=True,
-    )
+    entries.sort(key=coverage_severity, reverse=True)
     items = []
     for entry in entries:
         status = str(entry.get("status", "covered"))
         domain = str(entry.get("domain", "?"))
-        label = _COVERAGE_LABEL.get(status, status)
+        label = COVERAGE_LABEL.get(status, status)
         items.append(
             f"<li class='cov cov-{escape(status)}'>"
             f"<strong>{escape(domain)}</strong> — {escape(label)}"
-            f"{_coverage_detail(entry)}</li>"
+            f"{escape(coverage_detail(entry))}</li>"
         )
     return f"<ul class='coverage'>{''.join(items)}</ul>"
-
-
-def _coverage_detail(entry: Mapping[str, object]) -> str:
-    status = str(entry.get("status"))
-    if status == "silent_gap":
-        return escape(": used, but the agent stated no guarantee about it")
-    if status == "required_gap":
-        missing = _str_list(entry.get("missing_required"))
-        return escape(": " + ", ".join(missing) + " not proved") if missing else ""
-    if status == "recommended_gap":
-        missing = _str_list(entry.get("missing_recommended"))
-        return escape(": " + ", ".join(missing) + " not stated") if missing else ""
-    return ""
-
-
-def _str_list(value: object) -> list[str]:
-    if isinstance(value, list):
-        return [str(item) for item in value]
-    return []
 
 
 def _mapping(value: object) -> Mapping[str, object]:
