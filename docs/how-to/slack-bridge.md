@@ -63,7 +63,10 @@ server, and its tokens never reach the agent.
   with the bot. If the bot cannot open that conversation, it says so in your
   thread and you decide in the web UI.
 - Nothing the bridge posts contains a token or the web UI sign-in link.
-- The bridge acts only on messages a Slack client sent, which carry a
-  `client_msg_id`. A program posting as you through the Web API, for example
-  with `SLACK_USER_TOKEN`, therefore cannot prompt the agent or approve its own
-  request. Text can never create a remembered rule.
+- The bridge ignores operator messages that carry an `app_id`, or that lack
+  the `client_msg_id` Slack clients set. This makes it hard for a program
+  posting as you through the Web API (for example with `SLACK_USER_TOKEN`) to
+  prompt the agent or approve its own request. Slack does not document
+  `client_msg_id` as client-only, so treat this as defense in depth: with
+  Socket Mode, prefer the card buttons, which only a person can click. Text
+  can never create a remembered rule.

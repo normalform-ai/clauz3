@@ -1264,6 +1264,8 @@ def install_chat(
         finally:
             replacing = False
         await conversation.start()
+        if conversation.error:
+            raise ValueError(conversation.error)
 
     def log_bridge_failure(task: asyncio.Task[None]) -> None:
         if not task.cancelled() and task.exception() is not None:

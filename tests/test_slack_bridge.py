@@ -39,9 +39,14 @@ class _DummyConversation:
     def __init__(self) -> None:
         self.submitted: list[str] = []
         self.closed_count = 0
+        self.turn = 0
+        self.busy = False
 
     def submit(self, text: str) -> None:
+        if self.busy:
+            raise ValueError("An action is still running; wait or stop it")
         self.submitted.append(text)
+        self.turn += 1
 
     async def close(self) -> None:
         self.closed_count += 1
@@ -1056,3 +1061,137 @@ def test_truncation_flag_matches_the_rendered_card() -> None:
     assert "Truncated" in str(blocks)
     assert not can_remember_from_slack(record)
     assert can_remember_from_slack(_pending("req-short"))
+
+
+def _chunk(text: str) -> dict[str, Any]:
+    return {
+        "method": "session/update",
+        "params": {
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            }
+        },
+    }
+
+
+def test_a_refused_slack_prompt_does_not_capture_the_browser_turn() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        conv = _DummyConversation()
+        bridge = _bridge(slack, [], lambda _r, _d: {}, conv)
+        conv.busy = True
+        await bridge._handle_slack_event(
+            _message("<@U_BOT> how is it going?", "1731620001.000100", channel="C")
+        )
+        assert "still running" in slack.posts()[-1]["text"]
+        assert bridge.active_target is None
+        # The browser turn that was running finishes.
+        await bridge.handle_conversation_event(_chunk("private"))
+        await bridge.handle_conversation_event({"method": "clauz3/turn_end"})
+        assert len(slack.posts()) == 1
+
+    asyncio.run(run())
+
+
+def test_an_interrupted_slack_turn_does_not_capture_the_next_browser_turn() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        conv = _DummyConversation()
+        bridge = _bridge(slack, [], lambda _r, _d: {}, conv)
+        await bridge._handle_slack_event(
+            _message("<@U_BOT> hi", "1731620001.000100", channel="C")
+        )
+        await bridge.handle_conversation_event(
+            {"method": "clauz3/user", "params": {"text": "hi", "turn": 1}}
+        )
+        await bridge.handle_conversation_event(_chunk("partial"))
+        # Stopped in the browser: no turn_end. Then a private browser turn.
+        await bridge.handle_conversation_event(
+            {"method": "clauz3/user", "params": {"text": "secret", "turn": 2}}
+        )
+        await bridge.handle_conversation_event(_chunk("private"))
+        await bridge.handle_conversation_event({"method": "clauz3/turn_end"})
+        assert slack.posts() == []
+
+    asyncio.run(run())
+
+
+def test_decisions_need_the_live_record_and_the_current_cards_thread() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        records = [_pending("req-a")]
+        decisions: list[tuple[str, Decision]] = []
+
+        def decide(request_id: str, decision: Decision) -> dict[str, Any]:
+            decisions.append((request_id, decision))
+            records[0] = {**records[0], "status": "approved"}
+            return {}
+
+        bridge = _bridge(slack, records, decide)
+        await bridge.sync_approval_cards()
+        old_channel, old_ts, _ = bridge.posted_cards["req-a"]
+
+        # The submitter replaced the program under the same id.
+        records[0] = {**records[0], "program": "import os\nos.remove('x')\n"}
+        await bridge._decide("req-a", Decision.APPROVED_ONCE, "✅")
+        assert decisions == []
+        assert "changed after the card was posted" in slack.posts()[-1]["text"]
+
+        # Decided, then the id is reused and a new card is posted.
+        records[0] = _pending("req-a")
+        await bridge.sync_approval_cards()
+        await bridge._decide("req-a", Decision.APPROVED_ONCE, "✅")
+        records[0] = _pending("req-a")
+        await bridge.sync_approval_cards()
+        assert bridge.posted_cards["req-a"][1] != old_ts
+        decisions.clear()
+        await bridge._handle_slack_event(
+            _message(
+                "approve",
+                "1731629000.000009",
+                channel=old_channel,
+                thread_ts=old_ts,
+            )
+        )
+        assert decisions == []
+
+    asyncio.run(run())
+
+
+def test_decision_words_outside_a_card_thread_get_a_hint() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        conv = _DummyConversation()
+        bridge = _bridge(slack, [_pending("req-a")], lambda _r, _d: {}, conv)
+        await bridge.sync_approval_cards()
+        await bridge._handle_slack_event(
+            _message("approve", "1731629000.000001", channel="D_OP", channel_type="im")
+        )
+        assert conv.submitted == []
+        assert "card's thread" in slack.posts()[-1]["text"]
+
+        await bridge._handle_interactive(
+            {
+                "type": "block_actions",
+                "user": {"id": "U_OP"},
+                "channel": {"id": "D_OP"},
+                "message": {"ts": "1731620000.000001"},
+                "actions": [{"action_id": ACTION_REJECT, "value": "req-gone"}],
+            }
+        )
+        assert "already been decided" in slack.posts()[-1]["text"]
+
+    asyncio.run(run())
+
+
+def test_api_posts_with_an_app_id_are_ignored() -> None:
+    async def run() -> None:
+        conv = _DummyConversation()
+        bridge = _bridge(_FakeSlack(), [], lambda _r, _d: {}, conv)
+        await bridge._handle_slack_event(
+            _message("<@U_BOT> go", "1731620001.000100", channel="C", app_id="A1")
+        )
+        assert conv.submitted == []
+
+    asyncio.run(run())

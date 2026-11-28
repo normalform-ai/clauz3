@@ -417,6 +417,9 @@ class SlackSocketBridge:
         # Threads polled for replies -> when they were last active (monotonic).
         self.active_threads: dict[tuple[str, str], float] = {}
         self._socket_connected = False
+        # (turn, text) of the prompt the bridge submitted; only that turn's
+        # output is mirrored to ``active_target``.
+        self._slack_turn: tuple[int, str] | None = None
         self.seen_events: set[tuple[str, str]] = set()
         self.initialized_channels: set[str] = set()
         self.member_channels: list[str] = []
@@ -514,6 +517,19 @@ class SlackSocketBridge:
                 content = update.get("content")
                 if isinstance(content, dict) and isinstance(content.get("text"), str):
                     self.turn_chunks.append(content["text"])
+        elif method == "clauz3/user":
+            params = message.get("params")
+            started = (
+                (params.get("turn"), params.get("text"))
+                if isinstance(params, dict)
+                else None
+            )
+            self.turn_chunks.clear()
+            if started != self._slack_turn:
+                # A browser turn, or a Slack turn that was interrupted: stop
+                # mirroring until the next Slack prompt.
+                self.active_target = None
+            self._slack_turn = None
         elif method == "clauz3/turn_end":
             text = "".join(self.turn_chunks).strip()
             self.turn_chunks.clear()
@@ -621,6 +637,22 @@ class SlackSocketBridge:
                 return
             channel, ts, saved_record = card
             thread = SlackThreadTarget(channel=channel, thread_ts=ts)
+            live = next(
+                (r for r in self.list_requests() if r.get("request_id") == request_id),
+                None,
+            )
+            if live is None or any(
+                live.get(key) != saved_record.get(key)
+                for key in ("program", "guarantees", "target")
+            ):
+                # The receipt is signed over the live record, so never decide
+                # a request whose content differs from the card shown.
+                await self._post_message(
+                    thread,
+                    "⚠️ This request changed after the card was posted; "
+                    "review it in the web UI.",
+                )
+                return
             if decision is Decision.APPROVED_REMEMBER and not can_remember_from_slack(
                 saved_record
             ):
@@ -637,13 +669,20 @@ class SlackSocketBridge:
                 return
             del self.posted_cards[request_id]
             self.active_threads.pop((channel, ts), None)
-            await self._update_card(channel, ts, saved_record, label)
+            try:
+                await self._update_card(channel, ts, saved_record, label)
+            except SlackBridgeError:
+                logger.warning("Decision recorded but the Slack card was not updated")
 
     async def _handle_card_reply(
         self, request_id: str, text: str, event: dict[str, Any], thread_ts: str
     ) -> None:
-        thread = SlackThreadTarget(channel=str(event["channel"]), thread_ts=thread_ts)
-        if request_id not in self.posted_cards:
+        channel = str(event["channel"])
+        thread = SlackThreadTarget(channel=channel, thread_ts=thread_ts)
+        card = self.posted_cards.get(request_id)
+        # Only the thread of the card currently posted for this request counts,
+        # not an older card for a request that reused the id.
+        if card is None or card[:2] != (channel, thread_ts):
             await self._post_message(thread, "This proof has already been decided.")
             return
         parsed = parse_text_approval_decision(text)
@@ -677,7 +716,7 @@ class SlackSocketBridge:
             await self._handle_interactive(payload)
 
     async def _handle_slack_event(self, event: dict[str, Any]) -> None:
-        if event.get("bot_id") or event.get("subtype"):
+        if event.get("bot_id") or event.get("app_id") or event.get("subtype"):
             return
         user = str(event.get("user", ""))
         if not user or user == self.bot_user_id:
@@ -685,9 +724,10 @@ class SlackSocketBridge:
         # Fail closed: only the configured operator can drive the Clauz3 session.
         if user != self.operator_user_id:
             return
-        # Slack sets client_msg_id only on messages typed in a Slack client. A
-        # program posting through the Web API with the operator's user token
-        # has none, so it can neither prompt the agent nor decide an approval.
+        # Defense in depth against a program posting as the operator with a
+        # user token: Web API posts carry app_id and, in practice, no
+        # client_msg_id, which Slack clients set. Slack does not document
+        # client_msg_id as client-only, so buttons remain the stronger path.
         if not event.get("client_msg_id"):
             return
 
@@ -734,6 +774,12 @@ class SlackSocketBridge:
         target = SlackThreadTarget(channel=channel, thread_ts=thread_ts)
         self.active_threads[(channel, thread_ts)] = time.monotonic()
 
+        if parse_text_approval_decision(prompt) is not None and self.posted_cards:
+            await self._post_message(
+                target, "To decide a proof, reply in its card's thread."
+            )
+            return
+
         lowered = prompt.lower().strip().rstrip("?.!")
         conv = self.get_conversation()
         if lowered in {"stop", "cancel"}:
@@ -748,7 +794,7 @@ class SlackSocketBridge:
             except ValueError as exc:
                 await self._post_message(target, f"⚠️ {exc}")
                 return
-            self.active_target = target
+            self.active_target = None
             self.turn_chunks.clear()
             await self._post_message(target, "✨ Started a new Clauz3 conversation.")
             return
@@ -767,11 +813,14 @@ class SlackSocketBridge:
         try:
             await self.start_conversation()
             conv = self.get_conversation()
-            self.active_target = target
-            self.turn_chunks.clear()
+            turn = conv.turn + 1
             conv.submit(prompt)
         except ValueError as exc:
             await self._post_message(target, f"⚠️ {exc}")
+            return
+        # Bound only after submit succeeds, to the turn it started.
+        self.active_target = target
+        self._slack_turn = (turn, prompt)
 
     async def _handle_interactive(self, payload: dict[str, Any]) -> None:
         if payload.get("type") != "block_actions":
@@ -809,6 +858,15 @@ class SlackSocketBridge:
         if action_id not in decision_map:
             return
         decision, label = decision_map[action_id]
+        if request_id not in self.posted_cards:
+            channel = payload.get("channel")
+            message = payload.get("message")
+            if isinstance(channel, dict) and isinstance(message, dict):
+                await self._post_message(
+                    SlackThreadTarget(str(channel.get("id")), str(message.get("ts"))),
+                    "This proof has already been decided.",
+                )
+            return
         await self._decide(request_id, decision, label)
 
     async def _refresh_member_channels(self) -> None:
