@@ -2,10 +2,11 @@
 
 Connects outbound to Slack's Socket Mode WebSocket using ``SLACK_APP_TOKEN``
 (``xapp-...``) and ``SLACK_BOT_TOKEN`` (``xoxb-...``) when configured in the
-Clauz3 credential store or environment, and also polls joined channels via
-``conversations.history`` / ``conversations.replies`` so ``@clauz3`` mentions
-and thread replies work even if Slack Event Subscriptions or Interactivity have
-not been enabled in the Slack App manifest yet.
+Clauz3 credential store or environment. Socket Mode delivers only the events
+the app subscribes to (``app_mention``, ``message.im``, ``message.channels``,
+``message.groups``). Without an app token, or while the socket is down, the
+bridge polls card threads, the operator DM and joined channels with
+``conversations.history`` / ``conversations.replies`` instead.
 
 Security invariants:
 - Fail-closed operator identity: only the Slack user matching
@@ -198,7 +199,8 @@ def split_message(text: str, limit: int = MAX_MESSAGE_TEXT) -> list[str]:
     while len(text) > limit:
         cut = text.rfind("\n", 0, limit + 1)
         if cut <= 0:
-            cut = limit
+            # A hard cut must not split an escaped entity such as &amp;.
+            cut = len(_cut(text, limit)) or limit
         pieces.append(text[:cut])
         text = text[cut:].lstrip("\n")
     if text:
@@ -207,6 +209,37 @@ def split_message(text: str, limit: int = MAX_MESSAGE_TEXT) -> list[str]:
 
 
 MAX_PROGRAM_SNIPPET = 1800
+
+
+def mrkdwn_escape(text: object) -> str:
+    """Escape the characters Slack mrkdwn treats as control sequences.
+
+    Untrusted text (programs, guarantees, agent output) must not be able to
+    write ``<!channel>``, a mention, or a link into the operator's view.
+
+    >>> mrkdwn_escape("<!channel> & <@U1>")
+    '&lt;!channel&gt; &amp; &lt;@U1&gt;'
+    """
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def inline_code(text: object) -> str:
+    """Untrusted text as inline code that a backtick cannot close.
+
+    >>> inline_code("a`b")
+    '`aˋb`'
+    """
+    return f"`{mrkdwn_escape(text).replace('`', 'ˋ')}`"
+
+
+def _code_block(text: str) -> str:
+    """Escaped text for a ``` fence, with any fence inside it broken up."""
+    return mrkdwn_escape(text).replace("```", "``\u200b`")
+
+
+def _cut(text: str, limit: int) -> str:
+    """Cut escaped text to ``limit`` without leaving half an entity."""
+    return re.sub(r"&[a-z]*$", "", text[:limit])
 
 
 def _guarantee_lines(record: dict[str, Any]) -> list[str]:
@@ -219,9 +252,9 @@ def _guarantee_lines(record: dict[str, Any]) -> list[str]:
         details = desc_map.get(str(expr))
         human = details.get("text") if isinstance(details, dict) else None
         if isinstance(human, str) and human.strip():
-            lines.append(f"• *{human.strip()}*\n  `{expr}`")
+            lines.append(f"• *{mrkdwn_escape(human.strip())}*\n  {inline_code(expr)}")
         else:
-            lines.append(f"• `{expr}`")
+            lines.append(f"• {inline_code(expr)}")
     return lines or ["• _(no guarantees declared)_"]
 
 
@@ -234,21 +267,23 @@ def _warning_lines(record: dict[str, Any]) -> list[str]:
         else []
     )
     lines = [
-        f"⚠️ *{entry.get('domain', '?')}* — "
-        f"{COVERAGE_LABEL.get(str(entry.get('status')), entry.get('status'))}"
-        f"{coverage_detail(entry)}"
+        f"⚠️ *{mrkdwn_escape(entry.get('domain', '?'))}* — "
+        + mrkdwn_escape(
+            f"{COVERAGE_LABEL.get(str(entry.get('status')), entry.get('status'))}"
+            f"{coverage_detail(entry)}"
+        )
         for entry in sorted(entries, key=coverage_severity, reverse=True)
         if entry.get("status") != "covered"
     ]
     mocks = record.get("library_mock_declarations")
     declared = mocks.get("declared_mock") if isinstance(mocks, dict) else None
     if isinstance(declared, list) and declared:
-        names = ", ".join(f"`{name}`" for name in declared)
+        names = ", ".join(inline_code(name) for name in declared)
         lines.append(f"🧪 Includes simulated tools: {names}")
     if record.get("approvals_paused"):
         lines.append("⏸️ Automatic approvals are paused in this conversation.")
     if isinstance(record.get("profile_error"), str):
-        lines.append(f"⚠️ {record['profile_error']}")
+        lines.append(f"⚠️ {mrkdwn_escape(record['profile_error'])}")
     return lines
 
 
@@ -256,22 +291,22 @@ def _card_texts(record: dict[str, Any]) -> tuple[str, str, str, bool]:
     """The card's summary, warnings and program, each cut to fit, and whether
     anything was cut. The truncation flag is measured on exactly what is shown.
     """
-    target = str(record.get("target", "main"))
-    summary = f"*🔒 Clauz3 Proof Awaiting Approval* (`{target}`)\n" + "\n".join(
+    target = inline_code(record.get("target", "main"))
+    summary = f"*🔒 Clauz3 Proof Awaiting Approval* ({target})\n" + "\n".join(
         _guarantee_lines(record)
     )
     warnings = "\n".join(_warning_lines(record))
-    program = str(record.get("program", "")).strip()
+    program = _code_block(str(record.get("program", "")).strip())
     truncated = (
         len(summary) > MAX_BLOCK_TEXT
         or len(warnings) > MAX_BLOCK_TEXT
         or len(program) > MAX_PROGRAM_SNIPPET
     )
     if len(summary) > MAX_BLOCK_TEXT:
-        summary = summary[: MAX_BLOCK_TEXT - 2] + "\n…"
+        summary = _cut(summary, MAX_BLOCK_TEXT - 2) + "\n…"
     if len(warnings) > MAX_BLOCK_TEXT:
-        warnings = warnings[: MAX_BLOCK_TEXT - 2] + "\n…"
-    return summary, warnings, program[:MAX_PROGRAM_SNIPPET], truncated
+        warnings = _cut(warnings, MAX_BLOCK_TEXT - 2) + "\n…"
+    return summary, warnings, _cut(program, MAX_PROGRAM_SNIPPET), truncated
 
 
 def can_remember_from_slack(record: dict[str, Any]) -> bool:
@@ -417,6 +452,7 @@ class SlackSocketBridge:
         # Threads polled for replies -> when they were last active (monotonic).
         self.active_threads: dict[tuple[str, str], float] = {}
         self._socket_connected = False
+        self._backoff_until: dict[tuple[str, str, str], float] = {}
         # (turn, text) of the prompt the bridge submitted; only that turn's
         # output is mirrored to ``active_target``.
         self._slack_turn: tuple[int, str] | None = None
@@ -537,13 +573,13 @@ class SlackSocketBridge:
             # the browser stay out of Slack.
             target, self.active_target = self.active_target, None
             if target is not None and text:
-                await self._post_text(target, text)
+                await self._post_text(target, mrkdwn_escape(text))
         elif method == "clauz3/notice":
             params = message.get("params")
             notice = params.get("text") if isinstance(params, dict) else None
             target = self.active_target
             if target is not None and isinstance(notice, str) and notice.strip():
-                await self._post_text(target, f"ℹ️ {notice.strip()}")
+                await self._post_text(target, f"ℹ️ {mrkdwn_escape(notice.strip())}")
         elif method == "clauz3/state":
             params = message.get("params")
             if isinstance(params, dict):
@@ -556,7 +592,7 @@ class SlackSocketBridge:
                     target = self.active_target
                     self.active_target = None
                     self.turn_chunks.clear()
-                    await self._post_text(target, f"⚠️ {err.strip()}")
+                    await self._post_text(target, f"⚠️ {mrkdwn_escape(err.strip())}")
             await self.sync_approval_cards()
 
     async def sync_approval_cards(self) -> None:
@@ -566,7 +602,9 @@ class SlackSocketBridge:
         lock keeps one request from being carded twice.
         """
         async with self._cards_lock:
-            records = self.list_requests()
+            # The hooks take the approval service's lock and may do SQLite and
+            # signing work, so they run off the event loop.
+            records = await asyncio.to_thread(self.list_requests)
             listed = {str(record.get("request_id", "")) for record in records}
             # A workspace switch drops its requests; close their cards.
             for request_id in [r for r in self.posted_cards if r not in listed]:
@@ -638,12 +676,22 @@ class SlackSocketBridge:
             channel, ts, saved_record = card
             thread = SlackThreadTarget(channel=channel, thread_ts=ts)
             live = next(
-                (r for r in self.list_requests() if r.get("request_id") == request_id),
+                (
+                    r
+                    for r in await asyncio.to_thread(self.list_requests)
+                    if r.get("request_id") == request_id
+                ),
                 None,
             )
             if live is None or any(
                 live.get(key) != saved_record.get(key)
-                for key in ("program", "guarantees", "target")
+                for key in (
+                    "program",
+                    "program_sha256",
+                    "guarantees",
+                    "target",
+                    "coverage",
+                )
             ):
                 # The receipt is signed over the live record, so never decide
                 # a request whose content differs from the card shown.
@@ -661,10 +709,11 @@ class SlackSocketBridge:
                 )
                 return
             try:
-                self.decide_request(request_id, decision)
+                await asyncio.to_thread(self.decide_request, request_id, decision)
             except HTTPException as exc:
                 await self._post_message(
-                    thread, f"⚠️ Could not record the decision: {exc.detail}"
+                    thread,
+                    f"⚠️ Could not record the decision: {mrkdwn_escape(exc.detail)}",
                 )
                 return
             del self.posted_cards[request_id]
@@ -742,6 +791,12 @@ class SlackSocketBridge:
 
         if (channel, ts) in self.seen_events:
             return
+        # Every operator message is evaluated once. Polling returns edited text
+        # under the original ts, so a later chat.update by a program holding
+        # the operator's token must not turn an old message into a prompt.
+        self.seen_events.add((channel, ts))
+        if event.get("edited"):
+            return
 
         prompt = (
             strip_bot_mention(raw_text, self.bot_user_id)
@@ -755,7 +810,6 @@ class SlackSocketBridge:
             self.card_threads.get((channel, thread_ts)) if thread_ts != ts else None
         )
         if card_request is not None:
-            self.seen_events.add((channel, ts))
             await self._handle_card_reply(card_request, prompt, event, thread_ts)
             return
 
@@ -766,8 +820,6 @@ class SlackSocketBridge:
         is_tracked_thread = (channel, thread_ts) in self.active_threads
         if not (is_mention or is_dm or is_tracked_thread):
             return
-
-        self.seen_events.add((channel, ts))
         if not prompt:
             return
 
@@ -792,7 +844,7 @@ class SlackSocketBridge:
             try:
                 await self.new_conversation()
             except ValueError as exc:
-                await self._post_message(target, f"⚠️ {exc}")
+                await self._post_message(target, f"⚠️ {mrkdwn_escape(exc)}")
                 return
             self.active_target = None
             self.turn_chunks.clear()
@@ -803,9 +855,9 @@ class SlackSocketBridge:
             libs = ", ".join(state.get("libraries", [])) or "none"
             busy = "busy" if state.get("busy") else "idle"
             lines = [
-                f"*Workspace:* `{state.get('cwd')}`",
+                f"*Workspace:* {inline_code(state.get('cwd'))}",
                 f"*Status:* `{busy}` (turn {state.get('turn', 0)})",
-                f"*Libraries:* `{libs}`",
+                f"*Libraries:* {inline_code(libs)}",
             ]
             await self._post_message(target, "\n".join(lines))
             return
@@ -816,7 +868,7 @@ class SlackSocketBridge:
             turn = conv.turn + 1
             conv.submit(prompt)
         except ValueError as exc:
-            await self._post_message(target, f"⚠️ {exc}")
+            await self._post_message(target, f"⚠️ {mrkdwn_escape(exc)}")
             return
         # Bound only after submit succeeds, to the turn it started.
         self.active_target = target
@@ -896,84 +948,102 @@ class SlackSocketBridge:
                     joined.append(cid)
         self.member_channels = joined
 
+    async def _poll_get(
+        self, method: str, params: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Fetch for polling, backing off one conversation at a time.
+
+        A 429 on one conversation must not starve the others, so it only
+        delays that conversation until Slack's ``Retry-After`` has passed.
+        """
+        key = (method, str(params.get("channel")), str(params.get("ts", "")))
+        if self._backoff_until.get(key, 0.0) > time.monotonic():
+            return None
+        try:
+            return await self._api_get(method, params)
+        except SlackRateLimited as exc:
+            logger.warning("%s", exc)
+            self._backoff_until[key] = time.monotonic() + exc.retry_after
+        except SlackBridgeError as exc:
+            logger.warning("%s", exc)
+        return None
+
     async def poll_channels_once(self) -> None:
-        """Poll joined channels and active threads for new mentions or replies."""
+        """Poll card threads, the operator DM, other threads, then channels."""
         if not self.bot_user_id:
             return
         await self._refresh_member_channels()
-        now_epoch = time.time()
-        # Without Socket Mode, DM prompts are only seen by polling the DM.
-        dm = await self._approval_channel()
-        for cid in [*self.member_channels, *([dm] if dm else [])]:
-            try:
-                hist = await self._api_get(
-                    "conversations.history", {"channel": cid, "limit": 6}
-                )
-            except SlackRateLimited:
-                raise
-            except SlackBridgeError:
-                continue
-            raw_msgs = hist.get("messages")
-            if not isinstance(raw_msgs, list):
-                continue
-            msgs = [m for m in reversed(raw_msgs) if isinstance(m, dict)]
-            if cid not in self.initialized_channels:
-                self.initialized_channels.add(cid)
-                # Mark historical messages as seen, except the latest unanswered
-                # operator @mention sent within the recent window.
-                unanswered_idx: int | None = None
-                for idx, m in enumerate(msgs):
-                    text = str(m.get("text", ""))
-                    user = str(m.get("user", ""))
-                    ts_str = str(m.get("ts", "0"))
-                    try:
-                        ts_val = float(ts_str)
-                    except ValueError:
-                        ts_val = 0.0
-                    if (
-                        user == self.operator_user_id
-                        and f"<@{self.bot_user_id}>" in text
-                        and now_epoch - ts_val <= RECENT_UNANSWERED_WINDOW_SECONDS
-                        and int(m.get("reply_count", 0) or 0) == 0
-                    ):
-                        unanswered_idx = idx
-                    elif user == self.bot_user_id:
-                        unanswered_idx = None
-                for idx, m in enumerate(msgs):
-                    ts_str = str(m.get("ts", ""))
-                    if ts_str and idx != unanswered_idx:
-                        self.seen_events.add((cid, ts_str))
-
-            for m in msgs:
-                ts_str = str(m.get("ts", ""))
-                if not ts_str or (cid, ts_str) in self.seen_events:
-                    continue
-                await self._handle_slack_event({**m, "channel": cid})
-
         now = time.monotonic()
-        pending_cards = {(c, t) for c, t, _ in self.posted_cards.values()}
+        pending_cards = [(c, t) for c, t, _ in self.posted_cards.values()]
         for key, last_active in tuple(self.active_threads.items()):
             if key not in pending_cards and now - last_active > THREAD_IDLE_SECONDS:
                 del self.active_threads[key]
-        for cid, thread_ts in tuple(self.active_threads):
-            try:
-                rep = await self._api_get(
-                    "conversations.replies",
-                    {"channel": cid, "ts": thread_ts, "limit": 10},
-                )
-            except SlackRateLimited:
-                raise
-            except SlackBridgeError:
-                continue
-            raw_replies = rep.get("messages")
-            if not isinstance(raw_replies, list):
-                continue
-            for m in raw_replies:
-                if not isinstance(m, dict):
-                    continue
+        threads = [
+            *pending_cards,
+            *(key for key in self.active_threads if key not in pending_cards),
+        ]
+        # Approvals first: card threads, then DM prompts, then the rest.
+        for cid, thread_ts in threads[: len(pending_cards)]:
+            await self._poll_thread(cid, thread_ts)
+        dm = await self._approval_channel()
+        channels = [*([dm] if dm else []), *self.member_channels]
+        for cid in dict.fromkeys(channels):
+            await self._poll_history(cid)
+        for cid, thread_ts in threads[len(pending_cards) :]:
+            await self._poll_thread(cid, thread_ts)
+
+    async def _poll_history(self, cid: str) -> None:
+        hist = await self._poll_get(
+            "conversations.history", {"channel": cid, "limit": 6}
+        )
+        raw_msgs = hist.get("messages") if hist else None
+        if not isinstance(raw_msgs, list):
+            return
+        msgs = [m for m in reversed(raw_msgs) if isinstance(m, dict)]
+        if cid not in self.initialized_channels:
+            self.initialized_channels.add(cid)
+            # Mark historical messages as seen, except the latest unanswered
+            # operator @mention sent within the recent window.
+            now_epoch = time.time()
+            unanswered_idx: int | None = None
+            for idx, m in enumerate(msgs):
+                text = str(m.get("text", ""))
+                user = str(m.get("user", ""))
+                ts_str = str(m.get("ts", "0"))
+                try:
+                    ts_val = float(ts_str)
+                except ValueError:
+                    ts_val = 0.0
+                if (
+                    user == self.operator_user_id
+                    and f"<@{self.bot_user_id}>" in text
+                    and now_epoch - ts_val <= RECENT_UNANSWERED_WINDOW_SECONDS
+                    and int(m.get("reply_count", 0) or 0) == 0
+                ):
+                    unanswered_idx = idx
+                elif user == self.bot_user_id:
+                    unanswered_idx = None
+            for idx, m in enumerate(msgs):
                 ts_str = str(m.get("ts", ""))
-                if not ts_str or (cid, ts_str) in self.seen_events:
-                    continue
+                if ts_str and idx != unanswered_idx:
+                    self.seen_events.add((cid, ts_str))
+        for m in msgs:
+            ts_str = str(m.get("ts", ""))
+            if ts_str and (cid, ts_str) not in self.seen_events:
+                await self._handle_slack_event({**m, "channel": cid})
+
+    async def _poll_thread(self, cid: str, thread_ts: str) -> None:
+        rep = await self._poll_get(
+            "conversations.replies", {"channel": cid, "ts": thread_ts, "limit": 10}
+        )
+        raw_replies = rep.get("messages") if rep else None
+        if not isinstance(raw_replies, list):
+            return
+        for m in raw_replies:
+            if not isinstance(m, dict):
+                continue
+            ts_str = str(m.get("ts", ""))
+            if ts_str and (cid, ts_str) not in self.seen_events:
                 await self._handle_slack_event(
                     {**m, "channel": cid, "thread_ts": thread_ts}
                 )

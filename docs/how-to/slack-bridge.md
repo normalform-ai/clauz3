@@ -10,11 +10,15 @@ server, and its tokens never reach the agent.
 1. Create a Slack app with a bot token (`xoxb-…`). It needs the
    `app_mentions:read`, `channels:history`, `groups:history`, `im:history`,
    `chat:write`, `channels:read`, `groups:read` and `im:write` scopes.
-   Enabling Socket Mode is recommended: create an app-level token (`xapp-…`)
-   with `connections:write` and turn on Interactivity. Without it the bridge
-   polls the bot's channels and your direct message with it every few seconds,
-   and Slack's rate limits on history methods can then delay replies by a
-   minute or more. Card buttons also need Socket Mode.
+   Enabling Socket Mode is recommended. Create an app-level token (`xapp-…`)
+   with `connections:write`, turn on Interactivity, and under Event
+   Subscriptions subscribe the bot to `app_mention`, `message.im`,
+   `message.channels` and `message.groups`. While Socket Mode is connected the
+   bridge does not poll, so it sees only the events you subscribed to.
+   Without Socket Mode the bridge polls your card threads, your direct
+   message with the bot, and the bot's channels every few seconds. Slack's
+   rate limits on history methods can then delay replies by a minute or more,
+   and card buttons do not work.
 2. Save the tokens and your own Slack member ID:
 
     ```
@@ -58,6 +62,9 @@ server, and its tokens never reach the agent.
 ## Security
 
 - Only the operator's Slack user can prompt the agent or record a decision.
+- The agent's replies are posted to the thread you prompted from, and they can
+  contain workspace data. Prompt from your direct message with the bot, not a
+  shared channel, when that matters.
   Messages and clicks from anyone else are ignored.
 - Cards contain the program source, so they go only to your direct message
   with the bot. If the bot cannot open that conversation, it says so in your
