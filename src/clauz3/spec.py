@@ -1421,7 +1421,7 @@ class _ExpressionCompiler:
         raise UnsupportedError("unsupported call in effect lambda")
 
     def _eval_contains_ignoring_ascii_case(self, node: ast.Call) -> ProxySort:
-        """Encode the search as membership in ``.*[Nn][Ee]...[Ll][Ee].*``.
+        """Decide a literal text directly; otherwise match ``.*[Nn]...[Ee].*``.
 
         Z3 has no case mapping for strings, so the needle has to be concrete:
         each of its ASCII letters becomes a two-way choice and every other
@@ -1440,6 +1440,17 @@ class _ExpressionCompiler:
             raise UnsupportedError(
                 f"{name} needs a fixed needle: a literal or a contract argument"
             ) from exc
+        try:
+            known = string_value(text.expr)
+        except UnsupportedError:
+            pass
+        else:
+            # A literal text needs no solver: decide it here, with the same
+            # function the program-side check uses. Left as a regex
+            # membership, several long literals in one goal can keep Z3's
+            # sequence solver busy without an answer.
+            found = contains_ignoring_ascii_case(known, fixed)
+            return cast(ProxySort, types.bool.val(found, ctx=self.ctx))
         z3_ctx = text.expr.ctx
         any_text = z3.Full(z3.ReSort(string_sort(z3_ctx)))
         letters = []
@@ -1449,7 +1460,13 @@ class _ExpressionCompiler:
                 letter = z3.Union(letter, z3.Re(string_val(char.upper(), z3_ctx)))
             letters.append(letter)
         pattern = z3.Concat(any_text, *letters, any_text)
-        return cast(ProxySort, types.bool(expr=z3.InRe(text.expr, pattern)))
+        # The length bound is implied by the pattern; stating it lets the
+        # solver discard short texts without unfolding the expression.
+        long_enough = z3.Length(text.expr) >= len(fixed)
+        return cast(
+            ProxySort,
+            types.bool(expr=z3.And(long_enough, z3.InRe(text.expr, pattern))),
+        )
 
     def _eval_str_method(self, node: ast.Call, func: ast.Attribute) -> ProxySort:
         if node.keywords or len(node.args) != 1:

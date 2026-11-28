@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import doctest
 import inspect
+import subprocess
+import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -95,6 +98,75 @@ def test_proof_encoding_agrees_on_concrete_text(
         seq=types.str.val(text, ctx=ctx),
     )
     assert z3.is_true(result) if expected else z3.is_false(result)
+
+
+@pytest.mark.parametrize(("text", "needle", "expected"), CASES)
+def test_literal_text_is_decided_without_the_solver(
+    text: str, needle: str, expected: bool, ctx_factory: Callable[[], Context]
+) -> None:
+    # No simplification: the predicate itself must already be a constant, so a
+    # goal over several literal facts never hands Z3 a regular expression.
+    ctx = ctx_factory()
+    spec = LambdaSpec.from_callable(
+        lambda e: contains_ignoring_ascii_case(e.seq, needle)
+    )
+    result = spec.evaluate(row={"seq": types.str.val(text, ctx=ctx)}, ctx=ctx).expr
+    assert z3.is_true(result) if expected else z3.is_false(result)
+
+
+LONG_MOTIF = "GATTACAGATTACA"
+CLEAN = "ATGGCTAGCTTGACCTAGGA"
+HAZARD = "ATGCCGTAGATTACAGATTACATTGGC"
+LIMS_EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "lims"
+PROVE_TIMEOUT_SECONDS = 60
+
+
+@pytest.mark.parametrize(
+    ("orders", "expected"),
+    [
+        ([CLEAN, HAZARD], "main: failed guarantee"),
+        ([HAZARD, CLEAN], "main: failed guarantee"),
+        ([CLEAN, LONG_MOTIF], "main: failed guarantee"),
+        ([CLEAN, HAZARD.lower()], "main: failed guarantee"),
+        ([HAZARD], "main: failed guarantee"),
+        ([CLEAN, CLEAN.lower()], "main: proved!"),
+        ([CLEAN, HAZARD, CLEAN, HAZARD, CLEAN, HAZARD], "main: failed guarantee"),
+    ],
+)
+def test_several_literal_orders_are_decided_in_time(
+    orders: list[str], expected: str, tmp_path: Path
+) -> None:
+    """A long motif over more than one order must return, not search forever.
+
+    One clean and one hazardous order under a 14-letter motif ran for minutes
+    without a result when each literal became a regex membership.
+    """
+    calls = "".join(f"    order_oligo({seq!r}, 5)\n" for seq in orders)
+    program = tmp_path / "plan.py"
+    program.write_text(
+        "from tools.lims.trusted import contracts as lims\n"
+        "from tools.lims.trusted.effects import order_oligo\n"
+        "import clauz3\n\n\n"
+        f"@clauz3.guarantee(lims.no_hazard_sequence_any_case({LONG_MOTIF!r}))\n"
+        f"def main() -> None:\n{calls}"
+    )
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "clauz3",
+            "prove",
+            "--trusted-root",
+            str(LIMS_EXAMPLE / "tools/lims/trusted"),
+            "--import-root",
+            str(LIMS_EXAMPLE),
+            str(program),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=PROVE_TIMEOUT_SECONDS,
+    )
+    assert completed.stdout.startswith(expected), completed.stdout + completed.stderr
 
 
 def test_plain_in_is_still_case_sensitive(ctx_factory: Callable[[], Context]) -> None:

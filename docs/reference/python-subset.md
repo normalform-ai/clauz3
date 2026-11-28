@@ -1374,11 +1374,12 @@ def no_hazard_sequence_any_case(motif: str) -> ContractSpec:
   it was imported under; `clauz3.contains_ignoring_ascii_case(...)` is an
   attribute of something other than the row and is refused.
 - An empty needle is contained in every text, as with `in`.
-- The prover encodes the test as a regular-expression match. When `text` is a
-  literal the answer is immediate. When it is unknown the usual outcome is a
-  counterexample, so a "never contains" guarantee fails. A program that
-  constrains an unknown text in some other way may leave Z3 undecided, which
-  is also not a proof.
+- When `text` is a literal, the contract compiler decides the test itself
+  and the solver sees only `True` or `False`, however many effects and
+  however long the needle. When `text` is unknown, the test is encoded as a
+  regular-expression match; the usual outcome is a counterexample, so a
+  "never contains" guarantee fails. A program that constrains an unknown
+  text in some other way may leave Z3 undecided, which is also not a proof.
 
 `in`, `not in`, `==`, `startswith` and `endswith` keep their exact,
 case-sensitive meaning.

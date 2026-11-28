@@ -222,6 +222,18 @@ CASES = [
         Conclusion.OK,
         "assertion, guarantee",
     ),
+    (
+        "lims",
+        "no_hazard_sequence_any_case_two_orders_fail.py",
+        Conclusion.FAIL,
+        "guarantee",
+    ),
+    (
+        "lims",
+        "no_hazard_sequence_any_case_two_orders_pass.py",
+        Conclusion.OK,
+        "assertion, assertion, guarantee",
+    ),
     ("lims", "no_hazard_sequence_fail.py", Conclusion.FAIL, "guarantee"),
     (
         "lims",
