@@ -945,9 +945,12 @@ def _credentials_list(args: argparse.Namespace) -> int:
         print(f"no credentials configured ({credentials_path()})")
         return 0
     for name, info in statuses.items():
-        state = (
-            f"configured ({info['source']})" if info["configured"] else "not configured"
-        )
+        if info["configured"]:
+            state = f"configured ({info['source']})"
+        elif info["source"] == "error":
+            state = f"unknown: {info.get('error', 'credential store unreadable')}"
+        else:
+            state = "not configured"
         print(f"{name}: {state}")
     return 0
 

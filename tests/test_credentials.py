@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from clauz3.approvals.service import create_approval_app
 from clauz3.cli import main as cli_main
 from clauz3.credentials import (
+    MAX_CREDENTIAL_VALUE_BYTES,
     CredentialError,
     credential_status,
     credential_statuses,
@@ -300,3 +301,31 @@ def test_workspace_libraries_api_manages_credentials_without_leaking_values(
         assert WorkspaceLibraries(project, tmp_path / "state", []).snapshot()[
             "credentials"
         ]["SLACK_BOT_TOKEN"] == {"configured": False, "source": "none"}
+
+
+def test_oversized_value_is_refused_and_store_stays_usable() -> None:
+    set_credential("SLACK_BOT_TOKEN", "xoxb-small")
+    with pytest.raises(CredentialError, match="longer than"):
+        set_credential("HUGE_TOKEN", "x" * (MAX_CREDENTIAL_VALUE_BYTES + 1))
+    assert get_credential("SLACK_BOT_TOKEN") == "xoxb-small"
+    assert "HUGE_TOKEN" not in credential_statuses([])
+
+
+@pytest.mark.parametrize(
+    "contents",
+    ["not json", '{"credentials": {"lower": "x"}}', '["a list"]'],
+)
+def test_unreadable_store_reports_error_status_instead_of_unconfigured(
+    contents: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    path = credentials_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    status = credential_status("SLACK_BOT_TOKEN")
+    assert status["configured"] is False
+    assert status["source"] == "error"
+    assert str(path) in status["error"]
+    assert credential_statuses(["SLACK_BOT_TOKEN"]) == {"SLACK_BOT_TOKEN": status}
+    with pytest.raises(CredentialError):
+        get_credential("SLACK_BOT_TOKEN")

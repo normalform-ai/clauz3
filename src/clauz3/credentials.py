@@ -18,7 +18,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 from uuid import uuid4
 
 from clauz3.libraries.discovery import global_library_root
@@ -26,6 +26,7 @@ from clauz3.libraries.discovery import global_library_root
 CREDENTIALS_FILE = "credentials.json"
 CREDENTIAL_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 MAX_CREDENTIALS_BYTES = 128_000
+MAX_CREDENTIAL_VALUE_BYTES = 16_000
 
 
 class CredentialError(ValueError):
@@ -36,7 +37,8 @@ class CredentialStatus(TypedDict):
     """Non-secret metadata safe for CLI listings and browser UI."""
 
     configured: bool
-    source: str  # "environment", "store", or "none"
+    source: str  # "environment", "store", "none", or "error"
+    error: NotRequired[str]  # why the store could not be read
 
 
 def validate_credential_name(name: str) -> str:
@@ -67,16 +69,18 @@ def _ensure_not_symlink(path: Path) -> None:
 
 def _read_store() -> dict[str, str]:
     path = credentials_path()
-    _ensure_not_symlink(path)
-    if not path.exists():
-        return {}
-    if not path.is_file():
-        raise CredentialError(f"credential store is not a regular file: {path}")
-    if path.stat().st_size > MAX_CREDENTIALS_BYTES:
-        raise CredentialError(f"credential store is too large: {path}")
     try:
+        _ensure_not_symlink(path)
+        if not path.exists():
+            return {}
+        if not path.is_file():
+            raise CredentialError(f"credential store is not a regular file: {path}")
+        if path.stat().st_size > MAX_CREDENTIALS_BYTES:
+            raise CredentialError(f"credential store is too large: {path}")
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
+        if isinstance(exc, CredentialError):
+            raise
         raise CredentialError(f"cannot read credential store {path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise CredentialError(f"credential store {path} must be a JSON object")
@@ -85,7 +89,8 @@ def _read_store() -> dict[str, str]:
         raise CredentialError(f"credential store {path} has invalid credentials field")
     result: dict[str, str] = {}
     for key, value in entries.items():
-        validate_credential_name(str(key))
+        if not CREDENTIAL_NAME_PATTERN.fullmatch(str(key)):
+            raise CredentialError(f"credential store {path} has invalid name {key!r}")
         if not isinstance(value, str) or not value.strip():
             raise CredentialError(
                 f"credential {key!r} in {path} must be a non-empty string"
@@ -99,6 +104,18 @@ def _write_store(entries: dict[str, str]) -> Path:
     _ensure_not_symlink(path)
     parent = path.parent
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    payload = (
+        json.dumps(
+            {"version": 1, "credentials": dict(sorted(entries.items()))},
+            indent=2,
+        )
+        + "\n"
+    )
+    if len(payload.encode("utf-8")) > MAX_CREDENTIALS_BYTES:
+        raise CredentialError(
+            f"credential store would exceed {MAX_CREDENTIALS_BYTES} bytes; "
+            "remove unused credentials first"
+        )
     temporary = path.with_suffix(f".{uuid4().hex}.tmp")
     fd = os.open(
         temporary,
@@ -106,13 +123,6 @@ def _write_store(entries: dict[str, str]) -> Path:
         0o600,
     )
     try:
-        payload = (
-            json.dumps(
-                {"version": 1, "credentials": dict(sorted(entries.items()))},
-                indent=2,
-            )
-            + "\n"
-        )
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
         temporary.chmod(0o600)
@@ -160,6 +170,10 @@ def set_credential(name: str, value: str) -> Path:
         raise CredentialError(f"credential {name} value must not be empty")
     if "\n" in cleaned or "\r" in cleaned or "\0" in cleaned:
         raise CredentialError(f"credential {name} must be a single-line value")
+    if len(cleaned.encode("utf-8")) > MAX_CREDENTIAL_VALUE_BYTES:
+        raise CredentialError(
+            f"credential {name} is longer than {MAX_CREDENTIAL_VALUE_BYTES} bytes"
+        )
     entries = _read_store()
     entries[name] = cleaned
     return _write_store(entries)
@@ -179,44 +193,43 @@ def delete_credential(name: str) -> bool:
     return True
 
 
+def _status(name: str, stored: set[str], error: str | None) -> CredentialStatus:
+    if os.environ.get(name, "").strip():
+        return {"configured": True, "source": "environment"}
+    if name in stored:
+        return {"configured": True, "source": "store"}
+    if error is not None:
+        return {"configured": False, "source": "error", "error": error}
+    return {"configured": False, "source": "none"}
+
+
+def _stored_names() -> tuple[set[str], str | None]:
+    """Stored names, or the reason the store is unreadable.
+
+    Status views must not present a broken store as merely unconfigured, nor
+    fail outright, so the read error is returned rather than raised.
+    """
+    try:
+        return set(_read_store()), None
+    except CredentialError as exc:
+        return set(), str(exc)
+
+
 def credential_status(name: str) -> CredentialStatus:
     """Return non-secret status for ``name``."""
     validate_credential_name(name)
-    in_env = bool(os.environ.get(name, "").strip())
-    in_store = False
-    try:
-        in_store = name in _read_store()
-    except CredentialError:
-        in_store = False
-    if in_env:
-        return {"configured": True, "source": "environment"}
-    if in_store:
-        return {"configured": True, "source": "store"}
-    return {"configured": False, "source": "none"}
+    stored, error = _stored_names()
+    return _status(name, stored, error)
 
 
 def credential_statuses(
     names: list[str] | set[str] | tuple[str, ...],
 ) -> dict[str, CredentialStatus]:
     """Return non-secret statuses for all stored and requested credential names."""
-    try:
-        stored = set(_read_store())
-    except CredentialError:
-        stored = set()
+    stored, error = _stored_names()
     requested = {
         name
         for name in names
         if isinstance(name, str) and CREDENTIAL_NAME_PATTERN.fullmatch(name)
     }
-    all_names = sorted(stored | requested)
-    result: dict[str, CredentialStatus] = {}
-    for name in all_names:
-        in_env = bool(os.environ.get(name, "").strip())
-        in_store = name in stored
-        if in_env:
-            result[name] = {"configured": True, "source": "environment"}
-        elif in_store:
-            result[name] = {"configured": True, "source": "store"}
-        else:
-            result[name] = {"configured": False, "source": "none"}
-    return result
+    return {name: _status(name, stored, error) for name in sorted(stored | requested)}

@@ -157,6 +157,11 @@ Operators can save them with `clauz3 credentials set <NAME>` or in the
 **Setup requirements** section on the Libraries page without putting secret
 values in manifests or shell history.
 
+Read a credential inside the trusted effect's body, at call time. Never assign
+one to a module-level name such as `TOKEN = get_credential("SLACK_BOT_TOKEN")`.
+Agent programs can see a trusted module's module-level constants, so the
+secret would reach the agent.
+
 Setup kinds are:
 
 - `authentication`: login, OAuth consent, or external credential configuration.

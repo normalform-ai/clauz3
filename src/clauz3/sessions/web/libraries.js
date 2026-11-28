@@ -72,7 +72,9 @@
       ? info.source === "environment"
         ? "Configured in environment"
         : "Saved in Clauz3 store"
-      : "Not configured";
+      : info.source === "error"
+        ? `Credential store unreadable: ${info.error}`
+        : "Not configured";
     header.append(
       text(
         "span",

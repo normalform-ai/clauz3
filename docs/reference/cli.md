@@ -804,6 +804,32 @@ static: the prover records each trusted-effect call as a fact and never runs
 the function body, so no real side effects fire. A library whose tests instead
 drive `clauz3 run` would execute real effects and should mock them first.
 
+## `clauz3 credentials`
+
+Manage API tokens and other secrets that trusted libraries read at runtime.
+They are kept in `credentials.json` under `$CLAUZ3_HOME` (default
+`~/.local/share/clauz3`), which is written with mode `0600`. Values never
+enter the agent's environment, and no command prints them.
+
+```
+clauz3 credentials set NAME [VALUE]
+clauz3 credentials list [--json]
+clauz3 credentials unset NAME
+```
+
+| Subcommand | Description |
+| --- | --- |
+| `set` | Save `NAME` (uppercase, such as `SLACK_BOT_TOKEN`). Without `VALUE` it prompts without echo, or reads standard input when piped, so the secret stays out of shell history. |
+| `list` | Show every stored credential and every credential declared by the libraries visible from the current directory, with its source: `environment`, `store`, `none`, or `error` when the store cannot be read. |
+| `unset` | Remove `NAME` from the store. Variables set in the environment are left alone. |
+
+A library reads a credential with `clauz3.credentials.get_credential(NAME)`,
+which checks the environment first and then the store. Agent programs cannot
+import `clauz3.credentials`. Libraries list the credentials they need under
+`credentials:` in a setup step (see
+[Library manifests](library-manifests.md)), and the Libraries page offers the
+same set and remove controls.
+
 ## `clauz3 config`
 
 Configure a repository for clauz3-mediated agent access by writing the default

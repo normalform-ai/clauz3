@@ -35,13 +35,12 @@ DEFAULT_TIMEOUT_SECONDS = 30
 def web_search(query: str) -> list[str]:
     """Search for ``query`` and return a list of result URLs as strings.
 
-    The backend is configured by ``CLAUZ3_SEARCH_URL``; an optional API key in
-    ``CLAUZ3_SEARCH_API_KEY`` is forwarded in the JSON payload. The backend
-    must return a JSON array of URL strings.
+    The backend is configured by the ``CLAUZ3_SEARCH_URL`` env var; an
+    optional API key, ``CLAUZ3_SEARCH_API_KEY``, is read from the environment
+    or the Clauz3 credential store and forwarded in the JSON payload. The
+    backend must return a JSON array of URL strings.
     """
-    endpoint = get_credential("CLAUZ3_SEARCH_URL") or os.environ.get(
-        "CLAUZ3_SEARCH_URL"
-    )
+    endpoint = os.environ.get("CLAUZ3_SEARCH_URL")
     if not endpoint:
         raise RuntimeError(
             "CLAUZ3_SEARCH_URL is not set; cannot perform a real web search. "
