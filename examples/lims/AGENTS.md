@@ -33,7 +33,8 @@ lims.total_runtime_at_most(hours)            # total instrument hours bounded
 lims.no_protocols()                          # no protocol submitted
 lims.no_oligos()                             # no oligo ordered
 lims.oligo_length_at_most(n)                 # every oligo at most n bases
-lims.no_hazard_sequence(motif)               # no oligo contains motif substring
+lims.no_hazard_sequence(motif)               # no oligo contains motif, exact case
+lims.no_hazard_sequence_any_case(motif)      # no oligo contains motif in any case
 lims.no_guarantees()                         # explicit null contract
 ```
 
@@ -61,7 +62,12 @@ ordered oligo *before* the trusted submission runs. In a production trusted
 layer the motif would come from a policy-supplied hazard list rather than a
 single inline argument; this toy version shows the static-screening shape.
 
-Always include the strongest hazard guarantee available for any oligo flow.
+`no_hazard_sequence` compares characters exactly, so `gattaca` passes a screen
+for `GATTACA`. `lims.no_hazard_sequence_any_case(motif)` ignores the case of
+ASCII letters and catches upper, lower and mixed spellings.
+
+Always include the strongest hazard guarantee available for any oligo flow:
+prefer `no_hazard_sequence_any_case`.
 
 ## Notes
 
