@@ -215,7 +215,20 @@ CASES = [
         Conclusion.OK,
         "assertion, assertion, assertion, guarantee",
     ),
+    ("lims", "no_hazard_sequence_any_case_fail.py", Conclusion.FAIL, "guarantee"),
+    (
+        "lims",
+        "no_hazard_sequence_any_case_pass.py",
+        Conclusion.OK,
+        "assertion, guarantee",
+    ),
     ("lims", "no_hazard_sequence_fail.py", Conclusion.FAIL, "guarantee"),
+    (
+        "lims",
+        "no_hazard_sequence_lowercase_pass.py",
+        Conclusion.OK,
+        "assertion, guarantee",
+    ),
     (
         "lims",
         "no_hazard_sequence_pass.py",

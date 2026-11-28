@@ -35,7 +35,9 @@ from clauz3._vendor.deal_solver._proxies import (
     or_expr,
     types,
 )
+from clauz3._vendor.deal_solver._strings import string_sort, string_val, string_value
 from clauz3.contract_literals import ContractLiteralArgument
+from clauz3.text import contains_ignoring_ascii_case, fold_ascii_case
 
 F = TypeVar("F", bound=Callable[..., object])
 
@@ -1410,7 +1412,44 @@ class _ExpressionCompiler:
             return self.eval(node.args[0]).m_len(ctx=self.ctx)
         if isinstance(node.func, ast.Attribute) and node.func.attr in _STR_METHODS:
             return self._eval_str_method(node, node.func)
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id != self.arg_name
+            and self.env.get(node.func.id) is contains_ignoring_ascii_case
+        ):
+            return self._eval_contains_ignoring_ascii_case(node)
         raise UnsupportedError("unsupported call in effect lambda")
+
+    def _eval_contains_ignoring_ascii_case(self, node: ast.Call) -> ProxySort:
+        """Encode the search as membership in ``.*[Nn][Ee]...[Ll][Ee].*``.
+
+        Z3 has no case mapping for strings, so the needle has to be concrete:
+        each of its ASCII letters becomes a two-way choice and every other
+        character stands for itself.
+        """
+        name = contains_ignoring_ascii_case.__name__
+        if node.keywords or len(node.args) != 2:
+            raise UnsupportedError(f"{name} takes two positional arguments")
+        text = self.eval(node.args[0])
+        needle = self.eval(node.args[1])
+        if not isinstance(text, types.str) or not isinstance(needle, types.str):
+            raise UnsupportedError(f"{name} compares two strings")
+        try:
+            fixed = string_value(needle.expr)
+        except UnsupportedError as exc:
+            raise UnsupportedError(
+                f"{name} needs a fixed needle: a literal or a contract argument"
+            ) from exc
+        z3_ctx = text.expr.ctx
+        any_text = z3.Full(z3.ReSort(string_sort(z3_ctx)))
+        letters = []
+        for char in fold_ascii_case(fixed):
+            letter = z3.Re(string_val(char, z3_ctx))
+            if "a" <= char <= "z":
+                letter = z3.Union(letter, z3.Re(string_val(char.upper(), z3_ctx)))
+            letters.append(letter)
+        pattern = z3.Concat(any_text, *letters, any_text)
+        return cast(ProxySort, types.bool(expr=z3.InRe(text.expr, pattern)))
 
     def _eval_str_method(self, node: ast.Call, func: ast.Attribute) -> ProxySort:
         if node.keywords or len(node.args) != 1:

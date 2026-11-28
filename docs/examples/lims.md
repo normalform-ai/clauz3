@@ -52,6 +52,19 @@ A sequence containing the hazard motif is rejected:
 
 {{ include_file("examples/lims/cases/no_hazard_sequence_fail.py") }}
 
+### Ignoring case
+
+`no_hazard_sequence` compares characters exactly. A lowercase spelling of
+the motif is a different string, so this order proves:
+
+{{ include_file("examples/lims/cases/no_hazard_sequence_lowercase_pass.py") }}
+
+`no_hazard_sequence_any_case(motif)` uses
+[`contains_ignoring_ascii_case`](../reference/python-subset.md#case-insensitive-substring-tests)
+instead of `in`, and refuses the same order:
+
+{{ include_file("examples/lims/cases/no_hazard_sequence_any_case_fail.py") }}
+
 ## All cases
 
 Browse the full set on the [all-cases page](lims-all-cases.md).

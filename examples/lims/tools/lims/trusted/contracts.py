@@ -8,7 +8,7 @@ any reagent moves:
 - reagent and runtime budgets (``reagent_volume_at_most``, ``total_runtime_at_most``);
 - absence of effects (``no_protocols``, ``no_oligos``);
 - sequence-content guards on synthesis orders (``oligo_length_at_most``,
-  ``no_hazard_sequence``).
+  ``no_hazard_sequence``, ``no_hazard_sequence_any_case``).
 
 The sequence-content guards ride on the same z3.Contains primitive used by
 ``examples/text``'s ``must_not_contain``: they are the static-screening shape
@@ -17,6 +17,7 @@ biosecurity policy can attach to before submission, rather than after.
 
 from tools.lims.trusted.effects import order_oligo, pipette, submit_protocol
 
+from clauz3 import contains_ignoring_ascii_case
 from clauz3.spec import ContractSpec, contract, effect
 from clauz3.spec import no_guarantees as core_no_guarantees
 
@@ -99,3 +100,15 @@ def no_hazard_sequence(motif: str) -> ContractSpec:
     sees the sequence rather than after.
     """
     return Oligo.all(lambda e: motif not in e.seq)
+
+
+@contract
+def no_hazard_sequence_any_case(motif: str) -> ContractSpec:
+    """Guarantee no ordered oligo contains ``motif`` in upper, lower or mixed case.
+
+    ``no_hazard_sequence`` compares characters exactly, so the lowercase
+    spelling ``gattaca`` passes a screen for ``GATTACA``. This one ignores
+    the case of the ASCII letters on both sides, which covers every
+    nucleotide and amino-acid code.
+    """
+    return Oligo.all(lambda e: not contains_ignoring_ascii_case(e.seq, motif))

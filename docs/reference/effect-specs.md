@@ -277,6 +277,9 @@ Supported today:
 - `len(...)` over supported row values such as strings
 - `str.startswith(prefix)` and `str.endswith(suffix)` over string row values,
   for path-prefix policies such as `e.path.startswith(root)`
+- `contains_ignoring_ascii_case(e.field, needle)` from `clauz3`, a substring
+  test that ignores the case of ASCII letters; `in` is case-sensitive. See
+  [Case-insensitive substring tests](python-subset.md#case-insensitive-substring-tests)
 
 A relation lambda is located by its source position, so it must be
 identifiable uniquely. Two lambdas on one line are fine when they are

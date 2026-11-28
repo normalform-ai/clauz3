@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 import z3
 
+from clauz3 import contains_ignoring_ascii_case
 from clauz3._vendor.deal_solver._context import Context
 from clauz3._vendor.deal_solver._exceptions import UnsupportedError
 from clauz3._vendor.deal_solver._proxies import types
@@ -70,6 +71,11 @@ def _evaluate(predicate: Callable[[Any], Any], ctx: Context) -> Any:
         ("len", lambda e: len(e.addr) <= 10, False),
         ("startswith", lambda e: e.addr.startswith("bob"), True),
         ("endswith", lambda e: e.addr.endswith(".com"), True),
+        (
+            "contains_ignoring_ascii_case",
+            lambda e: contains_ignoring_ascii_case(e.addr, "BOB@Example"),
+            True,
+        ),
         ("float literal", lambda e: e.n < 1.5, False),
         ("captured float", lambda e: e.n < CAPTURED_FLOAT, False),
         ("captured tuple", lambda e: e.addr in CAPTURED_TUPLE, False),
