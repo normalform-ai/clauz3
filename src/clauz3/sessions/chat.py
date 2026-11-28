@@ -30,7 +30,6 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from starlette.websockets import WebSocketState
 
-from clauz3.approvals.decisions import Decision
 from clauz3.credentials import (
     CredentialError,
     credential_status,
@@ -43,7 +42,11 @@ from clauz3.sessions import providers
 from clauz3.sessions.files import browse
 from clauz3.sessions.history import ConversationStore
 from clauz3.sessions.runs import STATUS_FILE_ENV
-from clauz3.sessions.slack_bridge import SlackSocketBridge, resolve_slack_bridge_config
+from clauz3.sessions.slack_bridge import (
+    DecideRequest,
+    SlackSocketBridge,
+    resolve_slack_bridge_config,
+)
 from clauz3.sessions.workspaces import Workspaces
 from clauz3.source import SourceError
 
@@ -851,7 +854,7 @@ def install_chat(
     *,
     allowed_hosts: Sequence[str] | None = None,
     list_approval_requests: Callable[[], list[dict[str, Any]]] | None = None,
-    decide_approval_request: Callable[[str, Decision], dict[str, Any]] | None = None,
+    decide_approval_request: DecideRequest | None = None,
 ) -> None:
     from clauz3.approvals.service import APPROVER_SESSION_COOKIE
 
@@ -1273,7 +1276,7 @@ def install_chat(
 
     async def run_slack_bridge(
         list_requests: Callable[[], list[dict[str, Any]]],
-        decide_request: Callable[[str, Decision], dict[str, Any]],
+        decide_request: DecideRequest,
     ) -> None:
         # Resolved here, not in the lifespan, so Slack's auth.test never delays
         # UI startup.
@@ -1406,6 +1409,12 @@ def install_chat(
             await websocket.close(code=1008)
             return
         previous = attached_tab
+        if previous is None and (switching or replacing):
+            # Mid-replace (a Slack `new`, say): attaching now would subscribe
+            # the tab to the conversation being closed.
+            await websocket.accept()
+            await websocket.close(code=1013, reason="Workspace is switching")
+            return
         if previous is not None:
             # A switch in flight rebinds the attached tab, so a takeover waits.
             if websocket.query_params.get("takeover") != "1" or switching or replacing:

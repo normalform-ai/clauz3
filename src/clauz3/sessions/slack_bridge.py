@@ -33,11 +33,12 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from http.client import HTTPException as HTTPClientError
-from typing import Any
+from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -65,6 +66,22 @@ POLL_INTERVAL_SECONDS = 5.0
 THREAD_IDLE_SECONDS = 900.0
 
 logger = logging.getLogger(__name__)
+
+
+#: Card fields a Slack decision is bound to; the service refuses the decision
+#: if any differs from the live record.
+SHOWN_FIELDS = ("program", "program_sha256", "guarantees", "target", "coverage")
+
+
+class DecideRequest(Protocol):
+    def __call__(
+        self,
+        request_id: str,
+        decision: Decision,
+        /,
+        *,
+        shown: Mapping[str, object],
+    ) -> dict[str, Any]: ...
 
 
 class SlackBridgeError(RuntimeError):
@@ -460,7 +477,7 @@ class SlackSocketBridge:
         start_conversation: Callable[[], Awaitable[None]],
         new_conversation: Callable[[], Awaitable[None]],
         list_requests: Callable[[], list[dict[str, Any]]],
-        decide_request: Callable[[str, Decision], dict[str, Any]],
+        decide_request: DecideRequest,
         api_base: str = DEFAULT_SLACK_API_BASE,
     ) -> None:
         self.app_token = app_token
@@ -707,36 +724,12 @@ class SlackSocketBridge:
                 return
             channel, ts, saved_record = card
             thread = SlackThreadTarget(channel=channel, thread_ts=ts)
-            live = next(
-                (
-                    r
-                    for r in await asyncio.to_thread(self.list_requests)
-                    if r.get("request_id") == request_id
-                ),
-                None,
-            )
-            if live is None or live.get("status") != "pending" or "approval" in live:
-                # Decided elsewhere (the web UI, say): never overwrite it.
-                del self.posted_cards[request_id]
-                self.active_threads.pop((channel, ts), None)
-                await self._post_message(thread, "This proof has already been decided.")
-                return
-            if any(
-                live.get(key) != saved_record.get(key)
-                for key in (
-                    "program",
-                    "program_sha256",
-                    "guarantees",
-                    "target",
-                    "coverage",
-                )
-            ):
-                # The receipt is signed over the live record, so never decide
-                # a request whose content differs from the card shown.
+            truncated = _card_texts(saved_record)[3]
+            if decision is not Decision.REJECTED and truncated:
+                # The receipt attests the approver saw the whole request.
                 await self._post_message(
                     thread,
-                    "⚠️ This request changed after the card was posted; "
-                    "review it in the web UI.",
+                    "⚠️ This card is truncated; approve it in the web UI.",
                 )
                 return
             if decision is Decision.APPROVED_REMEMBER and not can_remember_from_slack(
@@ -746,9 +739,17 @@ class SlackSocketBridge:
                     thread, "⚠️ This request cannot be remembered from Slack."
                 )
                 return
+            # The service checks, under the lock that signs the receipt, that
+            # the request is undecided and still matches this card.
+            shown = {key: saved_record.get(key) for key in SHOWN_FIELDS}
             try:
-                await asyncio.to_thread(self.decide_request, request_id, decision)
+                await asyncio.to_thread(
+                    partial(self.decide_request, request_id, decision, shown=shown)
+                )
             except HTTPException as exc:
+                if exc.status_code == 409:
+                    del self.posted_cards[request_id]
+                    self.active_threads.pop((channel, ts), None)
                 await self._post_message(
                     thread,
                     f"⚠️ Could not record the decision: {mrkdwn_escape(exc.detail)}",
@@ -834,6 +835,10 @@ class SlackSocketBridge:
         # the operator's token must not turn an old message into a prompt.
         self.seen_events.add((channel, ts))
         if event.get("edited"):
+            await self._post_message(
+                SlackThreadTarget(channel=channel, thread_ts=thread_ts),
+                "Edited messages are ignored; send a new message instead.",
+            )
             return
 
         prompt = (
@@ -952,13 +957,18 @@ class SlackSocketBridge:
         if action_id not in decision_map:
             return
         decision, label = decision_map[action_id]
-        if request_id not in self.posted_cards:
-            channel = payload.get("channel")
-            message = payload.get("message")
-            if isinstance(channel, dict) and isinstance(message, dict):
+        channel = payload.get("channel")
+        message = payload.get("message")
+        if not isinstance(channel, dict) or not isinstance(message, dict):
+            return
+        clicked = (str(channel.get("id")), str(message.get("ts")))
+        card = self.posted_cards.get(request_id)
+        if card is None or card[:2] != clicked:
+            # Only the card the bridge posted for this request can decide it,
+            # not a look-alike message carrying the same request id.
+            if clicked in self.card_threads:
                 await self._post_message(
-                    SlackThreadTarget(str(channel.get("id")), str(message.get("ts"))),
-                    "This proof has already been decided.",
+                    SlackThreadTarget(*clicked), "This proof has already been decided."
                 )
             return
         await self._decide(request_id, decision, label)
@@ -1194,14 +1204,21 @@ def resolve_slack_bridge_config(
 ) -> tuple[str | None, str, str] | None:
     """Return ``(app_token, bot_token, operator_user_id)`` when configured.
 
-    Requires ``SLACK_BOT_TOKEN`` (``xoxb-...``) and either
+    Requires ``SLACK_BRIDGE_BOT_TOKEN`` or ``SLACK_BOT_TOKEN`` (``xoxb-...``),
+    and either
     ``SLACK_OPERATOR_USER_ID`` or ``SLACK_USER_TOKEN`` (``xoxp-...``).
     ``SLACK_APP_TOKEN`` (``xapp-...``) enables Socket Mode push when present.
     """
-    bot_token = get_credential("SLACK_BOT_TOKEN")
+    # A bridge-only Slack app keeps agent programs that use SLACK_BOT_TOKEN
+    # through a Slack tools library from posting or editing approval cards.
+    bot_token = get_credential("SLACK_BRIDGE_BOT_TOKEN") or get_credential(
+        "SLACK_BOT_TOKEN"
+    )
     if not bot_token or not bot_token.startswith("xoxb-"):
         return None
-    app_token = get_credential("SLACK_APP_TOKEN")
+    app_token = get_credential("SLACK_BRIDGE_APP_TOKEN") or get_credential(
+        "SLACK_APP_TOKEN"
+    )
     if app_token and not app_token.startswith("xapp-"):
         app_token = None
     operator_id = get_credential("SLACK_OPERATOR_USER_ID")

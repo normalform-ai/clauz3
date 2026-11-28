@@ -294,7 +294,14 @@ def create_approval_app(
         feedback: str | None = None,
         receipt: str | None = None,
         remember: bool = False,
+        shown: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
+        """Record ``decision``; ``shown`` binds it to what the approver saw.
+
+        With ``shown``, the decision applies only while the request is still
+        undecided and its fields equal ``shown``, checked under the same lock
+        that signs the receipt.
+        """
         with condition:
             try:
                 record = records[request_id]
@@ -303,6 +310,15 @@ def create_approval_app(
                     status_code=404,
                     detail="request not found",
                 ) from exc
+            if shown is not None:
+                if "approval" in record:
+                    raise HTTPException(409, "this request has already been decided")
+                if any(record.get(key) != value for key, value in shown.items()):
+                    raise HTTPException(
+                        409,
+                        "this request changed after it was shown; "
+                        "review it in the web UI",
+                    )
             response = _approval_response(
                 request_id=request_id,
                 decision=decision,

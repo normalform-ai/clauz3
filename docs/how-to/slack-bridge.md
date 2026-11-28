@@ -27,6 +27,12 @@ server, and its tokens never reach the agent.
     clauz3 credentials set SLACK_OPERATOR_USER_ID
     ```
 
+    If a Slack tools library also uses `SLACK_BOT_TOKEN`, give the bridge its
+    own Slack app and save its tokens as `SLACK_BRIDGE_BOT_TOKEN` and
+    `SLACK_BRIDGE_APP_TOKEN` instead; they take precedence. With a shared bot
+    token, an agent program could post or edit messages as the bridge,
+    including rewriting a card after it is posted.
+
     If you leave out `SLACK_OPERATOR_USER_ID`, the bridge falls back to the
     owner of `SLACK_USER_TOKEN`, found with `auth.test`. Setting the ID
     explicitly is better: it does not depend on a token that Slack tools
@@ -67,6 +73,10 @@ server, and its tokens never reach the agent.
   contain workspace data. Prompt from your direct message with the bot, not a
   shared channel, when that matters.
   Messages and clicks from anyone else are ignored.
+- Buttons decide only on the card message the bridge posted for that
+  request, and the approval service refuses a decision if the request was
+  already decided or no longer matches the card. Cards that had to be
+  truncated can only be rejected from Slack.
 - Cards contain the program source, so they go only to your direct message
   with the bot. If the bot cannot open that conversation, it says so in your
   thread and you decide in the web UI.
