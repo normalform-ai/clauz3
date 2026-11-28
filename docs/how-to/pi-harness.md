@@ -35,7 +35,7 @@ The extension registers these Pi tools:
 
 | Tool | Purpose |
 | --- | --- |
-| `clauz3_tools` | Discover trusted effects and contract helpers under `tools/*/trusted`. |
+| `clauz3_tools` | Discover trusted effects and contract helpers under `cz3tools/*/trusted` (or legacy `tools/*/trusted`). |
 | `clauz3_prove` | Prove a complete inline ClauZ3 program without executing it. |
 | `clauz3_run` | Prove, request approval for, and run a complete inline ClauZ3 program. |
 
@@ -181,8 +181,8 @@ cd examples/email
 CLAUZ3_APPROVAL_SERVICE=http://127.0.0.1:8891 \
 uv run --project ../.. clauz3 run <<'PY'
 import clauz3
-from tools.email.trusted import contracts as emails
-from tools.email.trusted.effects import send_email
+from cz3tools.email.trusted import contracts as emails
+from cz3tools.email.trusted.effects import send_email
 
 
 @clauz3.guarantee(emails.only(["bob@example.com"]))
@@ -199,7 +199,7 @@ main: proved! assertion, guarantee, guarantee
 approval: approved_once receipt=...
 executed: main
 effects: 1
-  tools.email.trusted.effects.send_email('bob@example.com', 'Report is ready')
+  cz3tools.email.trusted.effects.send_email('bob@example.com', 'Report is ready')
 ```
 
 The `effects:` block lists every trusted call the program made, in order. A
@@ -211,8 +211,8 @@ already happened.
 A ClauZ3-enabled user repo should have trusted roots like:
 
 ```text
-tools/email/trusted/effects.py
-tools/email/trusted/contracts.py
+cz3tools/email/trusted/effects.py
+cz3tools/email/trusted/contracts.py
 ```
 
 Then run Pi from the user repo with a command pointing at ClauZ3:
@@ -226,7 +226,7 @@ pi \
   --skill /Users/cjm/repos/clauz3/skills/clauz3/SKILL.md
 ```
 
-The extension discovers trusted roots as `tools/*/trusted` below the current working directory. Import roots default to the current working directory.
+The extension discovers trusted roots as `cz3tools/*/trusted`, and legacy `tools/*/trusted`, below the current working directory. Import roots default to the current working directory.
 
 ## Future Package Installation
 
@@ -299,7 +299,8 @@ export CLAUZ3_PI_COMMAND='uv run --project /path/to/clauz3-checkout clauz3'
 Run Pi from the user repo root, or pass explicit trusted/import roots through the `clauz3_*` tools. The default discovery pattern is:
 
 ```text
-tools/*/trusted
+cz3tools/*/trusted
+tools/*/trusted   (legacy)
 ```
 
 ### No approval service configured
