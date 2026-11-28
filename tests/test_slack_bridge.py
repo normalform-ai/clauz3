@@ -224,6 +224,66 @@ def test_bridge_routes_operator_mention_and_streams_reply() -> None:
     asyncio.run(run())
 
 
+def test_status_reply_never_posts_the_web_ui_sign_in_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sign-in URL carries the approver key, so it must stay out of Slack."""
+    monkeypatch.setattr(
+        "clauz3.approvals.login_links.login_url",
+        lambda port=None: "http://127.0.0.1:8765/ui/login?key=approver-secret",
+    )
+
+    async def run() -> None:
+        conv = _DummyConversation()
+        posted: list[dict[str, Any]] = []
+
+        async def noop() -> None:
+            pass
+
+        bridge = SlackSocketBridge(
+            app_token=None,
+            bot_token="xoxb-test",
+            operator_user_id="U_OP",
+            get_conversation=lambda: conv,
+            start_conversation=noop,
+            new_conversation=noop,
+            list_requests=lambda: [],
+            decide_request=lambda _req, _dec: {},
+        )
+        bridge.bot_user_id = "U_BOT"
+
+        async def fake_api(
+            method: str,
+            payload: dict[str, Any] | None = None,
+            *,
+            token: str | None = None,
+        ) -> dict[str, Any]:
+            posted.append(payload or {})
+            return {"ok": True, "ts": "1731620099.000200", "channel": "C_CHAN"}
+
+        bridge._api = fake_api  # type: ignore[method-assign]
+        await bridge.handle_socket_envelope(
+            {
+                "type": "events_api",
+                "payload": {
+                    "event": {
+                        "type": "app_mention",
+                        "user": "U_OP",
+                        "channel": "C_CHAN",
+                        "ts": "1731620001.000100",
+                        "text": "<@U_BOT> status",
+                    }
+                },
+            }
+        )
+        assert len(posted) == 1
+        assert "*Workspace:*" in posted[0]["text"]
+        assert "approver-secret" not in str(posted)
+        assert "xoxb-test" not in str(posted)
+
+    asyncio.run(run())
+
+
 def test_bridge_posts_approval_card_and_handles_operator_button_decision() -> None:
     async def run() -> None:
         conv = _DummyConversation()

@@ -99,6 +99,12 @@ def dependent_library(
 
 
 @pytest.fixture(autouse=True)
+def _no_slack_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never connect a real Slack bridge from tests, whatever the user configured."""
+    monkeypatch.setenv("CLAUZ3_SLACK_BRIDGE", "0")
+
+
+@pytest.fixture(autouse=True)
 def _evict_trusted_layers() -> Iterator[None]:
     with _trusted_layer_cache_scope():
         yield

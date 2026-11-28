@@ -1298,11 +1298,7 @@ def install_chat(
                 conversation = Conversation(selected_config(saved), store, saved)
                 conversation.observers.add(slack_observer)
                 app.state.conversation = conversation
-                slack_flag = os.environ.get("CLAUZ3_SLACK_BRIDGE", "").strip()
-                enable_slack = slack_flag == "1" or (
-                    slack_flag != "0" and "PYTEST_CURRENT_TEST" not in os.environ
-                )
-                if enable_slack:
+                if os.environ.get("CLAUZ3_SLACK_BRIDGE", "").strip() != "0":
                     slack_cfg = await asyncio.to_thread(resolve_slack_bridge_config)
                     if slack_cfg is not None:
                         app_tok, bot_tok, op_uid = slack_cfg

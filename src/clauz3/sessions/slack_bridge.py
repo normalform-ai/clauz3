@@ -13,9 +13,13 @@ Security invariants:
   ``auth.test``) can submit prompts or approve/reject proof requests.
 - Untrusted workspace members cannot trigger agent turns or record approval
   decisions.
-- Secrets (``SLACK_APP_TOKEN``, ``SLACK_BOT_TOKEN``, ``SLACK_USER_TOKEN``, and
-  approval service tokens) stay in the session service process and never enter
-  the agent environment.
+- Secrets read from the credential store (``SLACK_APP_TOKEN``,
+  ``SLACK_BOT_TOKEN``, ``SLACK_USER_TOKEN``) stay in the session service
+  process and never enter the agent environment. Tokens exported in the
+  operator's shell instead are inherited like any other variable, so prefer
+  ``clauz3 credentials set``.
+- Nothing posted to Slack carries a token or the web UI sign-in link, which
+  holds the approver key.
 """
 
 from __future__ import annotations
@@ -606,10 +610,6 @@ class SlackSocketBridge:
                 f"*Status:* `{busy}` (turn {state.get('turn', 0)})",
                 f"*Libraries:* `{libs}`",
             ]
-            with suppress(Exception):
-                from clauz3.approvals.login_links import login_url
-
-                lines.append(f"*Web UI sign-in:* {login_url()}")
             with suppress(SlackBridgeError):
                 await self._post_message(target, "\n".join(lines))
             return
