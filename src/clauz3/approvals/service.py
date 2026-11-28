@@ -300,8 +300,14 @@ def create_approval_app(
 
         With ``shown``, the decision applies only while the request is still
         undecided and its fields equal ``shown``, checked under the same lock
-        that signs the receipt.
+        that signs the receipt. ``shown`` must include ``program_sha256``, the
+        field the receipt binds, so an empty mapping cannot skip the check.
         """
+        if decision not in USER_DECISIONS:
+            # Automatic decisions come only from the policy and profiles.
+            raise HTTPException(400, "only a person's decision can be recorded")
+        if shown is not None and "program_sha256" not in shown:
+            raise HTTPException(400, "shown must include program_sha256")
         with condition:
             try:
                 record = records[request_id]

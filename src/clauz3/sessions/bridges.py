@@ -13,6 +13,11 @@ The session server starts only the bridges named in ``CLAUZ3_BRIDGES``
 factory receives a :class:`BridgeHost` and returns a :class:`Bridge`. The
 server awaits ``Bridge.run()`` in the background and cancels it at shutdown.
 
+Bridge hooks run on the server's event loop; ``decide_request`` may write the
+profile store, so call it with ``asyncio.to_thread`` from async code. Use
+``decide_request`` rather than the raw ``decide`` field, which raises the
+service's HTTP errors instead of :class:`DecisionRefused`.
+
 A bridge runs inside the session server process, so its own secrets never
 reach the agent and approval decisions never cross a network API. That trust
 is also why a bridge is enabled by name: it gets the operator's authority to
@@ -149,7 +154,11 @@ def bridge_factories(names: list[str]) -> dict[str, BridgeFactory]:
                 ENTRY_POINT_GROUP,
             )
             continue
-        factories[name] = installed[name].load()
+        try:
+            factories[name] = installed[name].load()
+        except Exception:
+            # A broken bridge package must not stop the session server.
+            logger.exception("Chat bridge %r could not be loaded", name)
     return factories
 
 

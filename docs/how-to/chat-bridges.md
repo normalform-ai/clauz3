@@ -15,7 +15,8 @@ CLAUZ3_BRIDGES=example clauz3 ui
 ```
 
 `CLAUZ3_BRIDGES` takes a comma-separated list. An installed bridge that is not
-named is never imported. A name with no installed bridge is logged and skipped.
+named is never imported. A name with no installed bridge, or a bridge that
+fails to import, is logged and skipped.
 
 ## Register one
 
@@ -29,8 +30,8 @@ example = "example_bridge:create_bridge"
 
 The factory receives a `clauz3.sessions.bridges.BridgeHost` and returns an
 object with `async def run(self) -> None`. The server runs `run()` in the
-background and cancels it at shutdown. If it raises, the error is logged and
-the server keeps running.
+background and cancels it at shutdown. If it raises, the error is logged,
+the server keeps running, and the bridge's event queue stops being fed.
 
 ```python
 from clauz3.sessions.bridges import BridgeHost
@@ -59,7 +60,7 @@ def create_bridge(host: BridgeHost) -> ExampleBridge:
 | `start_conversation()` | Start the agent if it is not running yet. |
 | `new_conversation()` | Start a fresh conversation with the browser's New guards. Raises `ValueError` with a message for the operator while a browser tab has the workspace open, an action is running, or a workspace or library operation is in progress. |
 | `list_requests()` | The approval requests, as the web UI sees them. |
-| `decide_request(id, decision, shown=...)` | Record a decision. `shown` holds the request fields the operator saw, such as `program`, `program_sha256`, `guarantees` and `coverage`. The service checks them, and that the request is still undecided, under the lock that signs the receipt. Otherwise it raises `DecisionRefused` with a `status` of 404, 409 or 400. |
+| `decide_request(id, decision, shown=...)` | Record a person's decision (`approved_once`, `approved_remember`, `rejected`, ...; never an automatic one). `shown` holds the request fields the operator saw. It must include `program_sha256`, which the receipt binds, and usually also has `program`, `guarantees` and `coverage`. The service checks them, and that the request is still undecided, under the lock that signs the receipt. Otherwise it raises `DecisionRefused` with a `status` of 404, 409 or 400. It may write the profile store, so call it with `asyncio.to_thread` from async code. |
 
 The helpers in `clauz3.approvals.descriptions` (`coverage_detail`,
 `COVERAGE_LABEL`, `coverage_severity`) render coverage the way the web UI

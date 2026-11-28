@@ -40,6 +40,7 @@ from clauz3.libraries.install import InstallError
 from clauz3.libraries.workspace import WorkspaceLibraries
 from clauz3.sessions import providers
 from clauz3.sessions.bridges import (
+    BridgeFactory,
     BridgeHost,
     DecideRequest,
     bridge_factories,
@@ -1249,6 +1250,8 @@ def install_chat(
             )
         if switching or replacing or (manager and manager.busy):
             raise ValueError("Wait for the workspace or library operation to finish")
+        if conversation.lock.locked():
+            raise ValueError("Wait for agent startup to finish")
         if conversation.busy or any(
             r.get("phase") not in TERMINAL_PHASES for r in conversation.runs()
         ):
@@ -1268,6 +1271,16 @@ def install_chat(
         if conversation.error:
             raise ValueError(conversation.error)
 
+    async def run_attached(name: str, factory: BridgeFactory, host: BridgeHost) -> None:
+        try:
+            await run_bridge(name, factory, host)
+        finally:
+            # A bridge that stopped (or crashed) no longer drains its queue,
+            # so stop feeding it.
+            if host.events in bridge_events:
+                bridge_events.remove(host.events)
+            conversation.observers.discard(host.events)
+
     def start_bridges() -> list[asyncio.Task[None]]:
         names = enabled_bridge_names()
         if not names:
@@ -1285,7 +1298,7 @@ def install_chat(
                 decide=decide_approval_request,
             )
             bridge_events.append(host.events)
-            tasks.append(asyncio.create_task(run_bridge(name, factory, host)))
+            tasks.append(asyncio.create_task(run_attached(name, factory, host)))
         observe(conversation)
         return tasks
 
