@@ -11,7 +11,6 @@ from clauz3.effects import mock, trusted
 from clauz3.paths import DirectoryPath, FilePath
 from clauz3.row import ColumnRef, Row
 from clauz3.spec import ContractSpec, contract, effect
-from clauz3.text import contains_ignoring_ascii_case
 
 __version__ = version("clauz3")
 
@@ -59,7 +58,6 @@ __all__ = [
     "FilePath",
     "Row",
     "__version__",
-    "contains_ignoring_ascii_case",
     "contract",
     "effect",
     "ensures",
