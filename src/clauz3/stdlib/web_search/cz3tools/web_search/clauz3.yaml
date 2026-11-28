@@ -15,5 +15,8 @@ requirements:
       instructions: |
         Set CLAUZ3_SEARCH_URL before launching Clauz3. The backend must accept
         a JSON object containing a query and return a JSON array of URL strings.
-        If your backend needs a key, supply CLAUZ3_SEARCH_API_KEY through your
-        local environment or secret manager; do not put its value in this file.
+        If your backend needs a key, supply CLAUZ3_SEARCH_API_KEY through
+        `clauz3 credentials set CLAUZ3_SEARCH_API_KEY`, the Libraries page, or
+        your local environment; do not put its value in this file.
+      credentials:
+        - CLAUZ3_SEARCH_API_KEY

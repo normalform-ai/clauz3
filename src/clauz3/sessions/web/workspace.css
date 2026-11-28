@@ -1970,6 +1970,44 @@ input[role="switch"]:focus-visible {
 .library-setup-step { margin: 1rem 0; }
 .library-setup-step h4 { margin: 0 0 .4rem; }
 .library-setup-instructions { white-space: pre-wrap; overflow-wrap: anywhere; }
+.library-credential {
+  margin: .6rem 0;
+  padding: .65rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+.library-credential-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: .45rem;
+}
+.library-credential-header code {
+  font-size: 12px;
+  font-weight: 600;
+}
+.library-credential-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.library-credential-controls input {
+  flex: 1;
+  min-width: 160px;
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+.library-credential-controls button {
+  padding: 5px 10px;
+  font-size: 11px;
+}
 .library-overview { margin: .8rem 0; }
 
 .library-overview-description { font-size: 13px; line-height: 1.8; color: var(--muted); }

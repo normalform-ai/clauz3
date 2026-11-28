@@ -149,7 +149,18 @@ behavior.
 Each tool has a `name`, `description`, optional `instructions`, and optional
 `documentation` URL. Each setup step has a stable `id`, `kind`, `title`,
 `description`, and `instructions`. Optional fields are `documentation`,
-`permissions`, and `applies_to` (public effect names).
+`permissions`, `credentials`, and `applies_to` (public effect names).
+
+`credentials` lists uppercase credential names (such as `SLACK_BOT_TOKEN` or
+`CLAUZ3_SEARCH_API_KEY`) that the library reads via `clauz3.credentials.get_credential`.
+Operators can save them with `clauz3 credentials set <NAME>` or in the
+**Setup requirements** section on the Libraries page without putting secret
+values in manifests or shell history.
+
+Read a credential inside the trusted effect's body, at call time. Never assign
+one to a module-level name such as `TOKEN = get_credential("SLACK_BOT_TOKEN")`.
+Agent programs can see a trusted module's module-level constants, so the
+secret would reach the agent.
 
 Setup kinds are:
 

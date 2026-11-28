@@ -114,6 +114,10 @@ classes:
       permissions:
         multivalued: true
         description: Provider permissions the person must grant; no token or secret values.
+      credentials:
+        multivalued: true
+        pattern: '^[A-Z][A-Z0-9_]*$'
+        description: Credential names (such as SLACK_BOT_TOKEN) managed in Clauz3's credential store or environment; never secret values.
       applies_to:
         multivalued: true
         description: Public effect names that require this setup. Omit when it applies to the whole library.

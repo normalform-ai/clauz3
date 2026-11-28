@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from clauz3.credentials import credential_statuses
 from clauz3.libraries.discovery import (
     SUPERSEDED,
     Library,
@@ -136,6 +137,14 @@ class WorkspaceLibraries:
                 }
             else:
                 declarations[domain] = mock_declarations(self.project, [root])
+        sources = self.sources()
+        declared_credentials = [
+            cred
+            for lib in sources.values()
+            for manifest in lib.manifests
+            for step in manifest.get("requirements", {}).get("setup", [])
+            for cred in step.get("credentials", [])
+        ]
         return {
             "catalog": [
                 {
@@ -143,10 +152,11 @@ class WorkspaceLibraries:
                     "installed": bool(lib.domains)
                     and all(d in installed for d in lib.domains),
                 }
-                for lib in self.sources().values()
+                for lib in sources.values()
             ],
             "installed": installed,
             "mockDeclarations": declarations,
+            "credentials": credential_statuses(declared_credentials),
             "selected": self.selected,
             "busy": self.busy,
         }

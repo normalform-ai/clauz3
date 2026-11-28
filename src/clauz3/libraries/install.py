@@ -592,6 +592,12 @@ def _render_skill(domain: str, trusted_root: Path, location: str) -> str:
                 )
                 if step.get("documentation"):
                     lines.append(f"Documentation: {step['documentation']}")
+                if step.get("credentials"):
+                    creds = ", ".join(f"`{c}`" for c in step["credentials"])
+                    lines.append(
+                        f"Credentials: {creds} (set with "
+                        "`clauz3 credentials set <NAME>` or on the Libraries page)"
+                    )
             lines.append("")
     return "\n".join(lines)
 
