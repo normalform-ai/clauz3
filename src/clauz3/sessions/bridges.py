@@ -1,0 +1,163 @@
+"""Chat bridges: attach an external chat service to a session server.
+
+A bridge lets the operator drive a ``clauz3 ui`` session and decide approval
+requests from somewhere other than the browser, such as a chat app. Bridges
+are separate packages. Each one registers a factory under the
+``clauz3.bridges`` entry-point group::
+
+    [project.entry-points."clauz3.bridges"]
+    example = "example_bridge:create_bridge"
+
+The session server starts only the bridges named in ``CLAUZ3_BRIDGES``
+(comma-separated), so installing a bridge never turns it on by itself. The
+factory receives a :class:`BridgeHost` and returns a :class:`Bridge`. The
+server awaits ``Bridge.run()`` in the background and cancels it at shutdown.
+
+A bridge runs inside the session server process, so its own secrets never
+reach the agent and approval decisions never cross a network API. That trust
+is also why a bridge is enabled by name: it gets the operator's authority to
+prompt the agent and to approve requests, and it is responsible for checking
+who it acts for.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from importlib.metadata import entry_points
+from typing import Any, Protocol
+
+from fastapi import HTTPException
+
+from clauz3.approvals.decisions import Decision
+
+ENTRY_POINT_GROUP = "clauz3.bridges"
+BRIDGES_ENV = "CLAUZ3_BRIDGES"
+
+logger = logging.getLogger(__name__)
+
+
+class DecisionRefused(Exception):
+    """The approval service refused a bridge's decision.
+
+    ``status`` follows HTTP: 404 for an unknown request, 409 when the request
+    was already decided or no longer matches what the bridge showed, 400 when
+    the decision is not allowed (for example remembering an ineligible one).
+    """
+
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+class DecideRequest(Protocol):
+    def __call__(
+        self,
+        request_id: str,
+        decision: Decision,
+        /,
+        *,
+        shown: Mapping[str, object],
+    ) -> dict[str, Any]: ...
+
+
+class Bridge(Protocol):
+    async def run(self) -> None:
+        """Run until cancelled. Returning early simply stops the bridge."""
+
+
+class BridgeConversation(Protocol):
+    """The parts of the active conversation a bridge may use."""
+
+    turn: int
+
+    def submit(self, text: str) -> None: ...
+
+    def state(self) -> dict[str, Any]: ...
+
+    async def close(self) -> None: ...
+
+
+@dataclass
+class BridgeHost:
+    """What the session server offers a bridge.
+
+    ``events`` receives every message the active conversation publishes (the
+    same stream the browser tab gets), including across conversation
+    replacements. It is unbounded, so a slow bridge never loses a
+    ``clauz3/turn_end``.
+    """
+
+    conversation: Callable[[], BridgeConversation]
+    start_conversation: Callable[[], Awaitable[None]]
+    new_conversation: Callable[[], Awaitable[None]]
+    """Start a fresh conversation with the browser's New guards. Raises
+    ``ValueError`` with a message for the operator when it cannot."""
+    list_requests: Callable[[], list[dict[str, Any]]]
+    decide: DecideRequest
+    events: asyncio.Queue[dict[str, Any]] = field(default_factory=asyncio.Queue)
+
+    def decide_request(
+        self, request_id: str, decision: Decision, *, shown: Mapping[str, object]
+    ) -> dict[str, Any]:
+        """Record ``decision`` if the request still matches ``shown``.
+
+        ``shown`` holds the request fields the operator saw, such as
+        ``program``, ``guarantees`` and ``coverage``. The service checks them,
+        and that the request is undecided, under the lock that signs the
+        receipt. Raises :class:`DecisionRefused` otherwise.
+        """
+        try:
+            return self.decide(request_id, decision, shown=shown)
+        except HTTPException as exc:
+            raise DecisionRefused(exc.status_code, str(exc.detail)) from exc
+
+
+BridgeFactory = Callable[[BridgeHost], Bridge]
+
+
+def enabled_bridge_names() -> list[str]:
+    """Bridge names from ``CLAUZ3_BRIDGES``, in order, without duplicates.
+
+    >>> import os
+    >>> os.environ[BRIDGES_ENV] = " chat, ,other,chat"
+    >>> enabled_bridge_names()
+    ['chat', 'other']
+    >>> del os.environ[BRIDGES_ENV]
+    >>> enabled_bridge_names()
+    []
+    """
+    names = (name.strip() for name in os.environ.get(BRIDGES_ENV, "").split(","))
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def bridge_factories(names: list[str]) -> dict[str, BridgeFactory]:
+    """Load the named bridges; bridges that are installed but not named are
+    never imported. A name with no installed bridge is logged and skipped."""
+    installed = {ep.name: ep for ep in entry_points(group=ENTRY_POINT_GROUP)}
+    factories: dict[str, BridgeFactory] = {}
+    for name in names:
+        if name not in installed:
+            logger.warning(
+                "%s names %r, but no installed package provides that %s entry point",
+                BRIDGES_ENV,
+                name,
+                ENTRY_POINT_GROUP,
+            )
+            continue
+        factories[name] = installed[name].load()
+    return factories
+
+
+async def run_bridge(name: str, factory: BridgeFactory, host: BridgeHost) -> None:
+    """Run one bridge; a crash is logged and never stops the session server."""
+    try:
+        await factory(host).run()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("Chat bridge %r stopped", name)
