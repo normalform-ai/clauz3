@@ -129,6 +129,42 @@ def test_messages_sent_while_busy_run_one_turn_each_in_order(
     run(check)
 
 
+def test_a_message_queued_during_startup_runs_when_the_agent_is_ready(
+    config: ChatConfig, store: ConversationStore
+) -> None:
+    async def check() -> None:
+        conversation = Conversation(config, store)
+        assert conversation.submit("hello")["position"] == 1
+        await conversation.start()
+        for _ in range(100):
+            if any(m["method"] == "clauz3/turn_end" for m in conversation.history):
+                break
+            await asyncio.sleep(0.05)
+        users = [m for m in conversation.history if m["method"] == "clauz3/user"]
+        assert [u["params"]["text"] for u in users] == ["hello"]
+        assert any(m["method"] == "clauz3/turn_end" for m in conversation.history)
+        await conversation.close()
+
+    run(check)
+
+
+def test_a_silent_agent_holds_the_mailbox(
+    config: ChatConfig, store: ConversationStore
+) -> None:
+    async def check() -> None:
+        conversation = Conversation(config.model_copy(update={"agent": "codex"}), store)
+        agent = Agent(conversation)
+        conversation.submit("first")
+        await asyncio.sleep(0)
+        conversation.submit("second")
+        await agent.finish()
+        assert agent.prompts == ["first"]
+        assert conversation.state()["queueHeld"]
+        await conversation.close()
+
+    run(check)
+
+
 def test_text_that_can_never_run_is_refused_at_submit(
     config: ChatConfig, store: ConversationStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -450,7 +486,8 @@ def test_the_browser_queues_edits_stops_and_resumes(config: ChatConfig) -> None:
             user = until(ws, lambda m: m["method"] == "clauz3/user")["params"]
             assert (user["text"], user["turn"]) == ("hello again", 2)
             until(ws, lambda m: m["method"] == "clauz3/turn_end")
-            ws.send_json({"method": "session/prompt", "params": {"prompt": "x"}})
-            until(ws, lambda m: m["method"] == "clauz3/turn_end")
+            ws.send_json({"method": "session/prompt", "params": {"prompt": "wait"}})
+            ws.send_json({"method": "session/prompt", "params": {"prompt": "y"}})
+            state_where(ws, lambda p: len(p["queue"]) == 1)
             ws.send_json({"method": "clauz3/queue_clear"})
-            assert state_where(ws, lambda p: not p["busy"])["queue"] == []
+            assert state_where(ws, lambda p: not p["queue"])["busy"]

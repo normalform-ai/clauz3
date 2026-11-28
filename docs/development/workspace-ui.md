@@ -114,7 +114,8 @@ but keeps the queue with the saved conversation; after Stop the UI offers
 **Also clear N queued messages** (`clauz3/queue_clear`). A mailbox is *held*
 (`queueHeld` in the state) when it is restored, by reopening the conversation
 from history or after a restart, since its messages may be stale, and after a
-turn fails with an agent error, so the rest do not fail in turn. A held
+turn fails with an agent error or returns no response, so the rest do not
+fail in turn. A held
 mailbox runs only when the operator sends another message or presses
 **Send N queued messages** (`clauz3/queue_resume`). Library
 changes made between queued messages are still reported to the agent in the

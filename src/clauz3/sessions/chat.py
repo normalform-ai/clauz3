@@ -734,7 +734,8 @@ class Conversation:
                     )
                 if self.config.prompt:
                     self.submit(self.config.prompt)
-                # A restored mailbox runs as soon as the agent is ready.
+                # A message queued during startup runs now; a restored
+                # mailbox stays held until the operator releases it.
                 self.advance()
                 self.tasks.append(asyncio.create_task(self.dispatch()))
             except Exception as exc:
@@ -899,6 +900,8 @@ class Conversation:
                 },
             )
             if self.config.agent != "claude" and not self.saw_turn_output:
+                # A silent agent is misconfigured; the rest would fail too.
+                self.held = True
                 self.publish(
                     {
                         "method": "clauz3/notice",
