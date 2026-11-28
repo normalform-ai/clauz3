@@ -38,6 +38,7 @@ from clauz3.libraries.layout import domain_name, expand_import_roots
 from clauz3.libraries.setup import choose_libraries
 from clauz3.runner import discover_trusted_roots
 from clauz3.sessions import providers
+from clauz3.sessions.bridges import enabled_bridge_names
 from clauz3.sessions.records import (
     SessionRecord,
     load_session,
@@ -542,12 +543,19 @@ def start_session(
             ]
             if policy is not None:
                 service_command.append(str(policy))
+            # The terminal chat bridge reads the operator's terminal from the
+            # service's stdin; otherwise nothing typed here reaches the service.
+            terminal = (
+                browser_ui
+                and "terminal" in enabled_bridge_names()
+                and sys.stdin.isatty()
+            )
             try:
                 service = subprocess.Popen(
                     service_command,
                     cwd=cwd,
                     env=service_env,
-                    stdin=subprocess.DEVNULL,
+                    stdin=None if terminal else subprocess.DEVNULL,
                     stdout=log,
                     stderr=log,
                     pass_fds=(listener.fileno(),),

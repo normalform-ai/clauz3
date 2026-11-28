@@ -1029,3 +1029,45 @@ def test_ui_project_lease_conflict_is_actionable_and_does_not_create_history(
         assert main(["ui", "--no-browser"]) == 2
     assert "This project already has a running workspace UI" in capsys.readouterr().err
     assert store.list() == []
+
+
+@pytest.mark.parametrize(
+    "bridges, tty, inherits",
+    [("terminal", True, True), ("terminal", False, False), ("", True, False)],
+)
+def test_ui_hands_the_terminal_to_the_service_only_for_the_terminal_bridge(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bridges: str,
+    tty: bool,
+    inherits: bool,
+) -> None:
+    """Otherwise the service's stdin is /dev/null, so nothing typed reaches it."""
+    from clauz3.libraries.discovery import global_library_root
+    from clauz3.sessions.history import ConversationStore
+
+    fake_agent(
+        tmp_path,
+        monkeypatch,
+        "raise AssertionError('must not launch')",
+        version="0.89.1",
+    )
+    monkeypatch.setenv("CLAUZ3_BRIDGES", bridges)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: tty)
+    stdins: list[object] = []
+    original = subprocess.Popen
+
+    def record(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        if "clauz3.sessions.service" in args[0]:
+            stdins.append(kwargs["stdin"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr("clauz3.sessions.launcher.subprocess.Popen", record)
+    store = ConversationStore(
+        global_library_root() / "conversations.sqlite", str(project)
+    )
+    # The held lease makes the service exit as soon as it starts.
+    with store.lease():
+        assert main(["ui", "--no-browser"]) == 2
+    assert stdins == [None if inherits else subprocess.DEVNULL]

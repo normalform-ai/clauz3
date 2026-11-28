@@ -18,6 +18,15 @@ CLAUZ3_BRIDGES=example clauz3 ui
 named is never imported. A name with no installed bridge, or a bridge that
 fails to import, is logged and skipped.
 
+Clauz3 ships one bridge, `terminal`, which needs no installation or tokens:
+
+```
+CLAUZ3_BRIDGES=terminal clauz3 ui
+```
+
+It is described [below](#worked-example-the-terminal-bridge) as the example
+to copy.
+
 ## Register one
 
 A bridge package registers a factory under the `clauz3.bridges` entry-point
@@ -106,3 +115,162 @@ A bridge acts with the operator's authority, so it must:
 - keep its tokens out of anything it posts, and never post the web UI
   sign-in link, which carries the approver key;
 - mirror only the turns it started, not ones started in the browser.
+
+## Worked example: the terminal bridge
+
+`clauz3.sessions.terminal_bridge` lets the person at the terminal that ran
+`clauz3 ui` chat with the agent and decide approval requests there, alongside
+the browser. It is small on purpose: copy it when you write a bridge for
+another chat app. A session looks like this:
+
+```
+$ CLAUZ3_BRIDGES=terminal clauz3 ui --tutorial
+Terminal bridge attached. Type a prompt, or /help.
+...
+Clauz3 workspace ready. Press Ctrl-C to stop.
+Using the email tools, send a one-line hello email to alice@example.com.
+[tool] mcp__clauz3__tools
+[tool] mcp__clauz3__run
+== Approval request clr_a4315421a634 (main) ==
+Guarantees:
+  - rules.only(['alice@example.com'])
+    Every simulated email targets one of ["alice@example.com"].
+  - rules.at_most(1)
+    At most 1 simulated emails may be sent.
+Warnings:
+  ! Includes simulated tools: tools/email/trusted/effects.py:send_email
+Program:
+  | import clauz3
+  | from cz3tools.email.trusted.effects import send_email
+  | from cz3tools.email.trusted import contracts as rules
+  |
+  | @clauz3.guarantee(rules.only(["alice@example.com"]))
+  | @clauz3.guarantee(rules.at_most(1))
+  | def main():
+  |     send_email("alice@example.com", "Hello Alice!")
+Decide with /approve clr_a4315421a634 or /reject clr_a4315421a634
+/approve clr_a4315421a634
+Approved clr_a4315421a634.
+I sent "Hello Alice!" to alice@example.com, but nothing was actually delivered.
+...
+```
+
+Plain lines are prompts. Lines that start with `/` are the bridge's commands.
+The server refuses the agent's own slash commands, so `/` cannot collide with
+them:
+
+| Command | Effect |
+| --- | --- |
+| `/status` | Workspace, agent, busy or idle, libraries and pending requests. |
+| `/requests` | Print every pending approval request again, in full. |
+| `/approve <id>` | Approve a printed request once. |
+| `/reject <id>` | Reject a printed request. |
+| `/new` | Start a new conversation, with the browser's New guards. |
+| `/stop` | Stop the current conversation. |
+| `/quit` | Detach the terminal (Ctrl-D does the same). The server keeps running. |
+| `/help` | List the commands. |
+
+The bridge runs only when its stdin is a terminal. A piped or daemonised
+server logs `Terminal bridge not started` and carries on without it, so
+whatever is on a non-interactive stdin can never prompt the agent or approve a
+program. `clauz3 ui` normally gives the session server no stdin; it hands its
+terminal over only when `CLAUZ3_BRIDGES` names `terminal` and that terminal is
+interactive. The server's own logs still go to its private log file, so the
+bridge writes to the terminal device directly.
+
+### Walk-through
+
+The source is one module,
+[`src/clauz3/sessions/terminal_bridge.py`](https://github.com/normalform-ai/clauz3/blob/main/src/clauz3/sessions/terminal_bridge.py).
+Read it from the bottom up.
+
+**Registration.** `create_bridge` is the factory. Clauz3's own
+`pyproject.toml` registers it the same way a separate package would, so the
+bridge loads through the same path as every third-party bridge:
+
+```toml
+[project.entry-points."clauz3.bridges"]
+terminal = "clauz3.sessions.terminal_bridge:create_bridge"
+```
+
+**Identity.** `TerminalBridge.run` decides who it acts for before doing
+anything else. A chat bridge must check each message's sender against the
+configured operator (the Slack bridge compares user IDs). Here the only
+sender is whoever types at the terminal, so the check is that stdin is a
+terminal at all. If it is not, `run` logs and returns, which stops the bridge
+without affecting the server.
+
+**Reading input.** `read_lines` asks the event loop to watch the terminal's
+file descriptor (`loop.add_reader`) and reads only when a line is ready. It
+never blocks the server's loop, and it leaves no thread stuck in `readline`
+when the bridge detaches or the server shuts down. `attach` consumes those
+lines inside `contextlib.aclosing`, so `/quit` releases the descriptor at
+once. A chat bridge reads its service's socket or webhook here instead.
+
+**Commands and prompts.** `parse_command` separates commands from prompts,
+and `handle_line` dispatches them. `prompt` starts the agent if needed and
+calls `conversation().submit(text)`. Submit raises `ValueError` while an
+action is running, before the agent is ready, or for an agent slash command;
+the bridge prints the reason rather than failing. It records the turn it
+started as `(turn, text)` only after `submit` succeeds.
+
+**Mirroring.** `follow_events` reads `host.events`, the stream the browser
+also gets. A `clauz3/user` event that matches the recorded `(turn, text)`
+turns mirroring on; any other turn, such as one typed in the browser, turns
+it off. While mirroring, `agent_message_chunk` updates are streamed as plain
+text, tool calls print one line, notices and errors print, and
+`clauz3/turn_end` ends the reply. A browser turn's output never reaches the
+terminal.
+
+**Approval cards.** `watch_requests` polls `list_requests()` once a second
+(off the event loop, because it takes the approval service's lock) and
+`print_requests` prints each new pending request with `render_request`. The
+card has what the web UI shows before a decision: the guarantees with their
+descriptions; under `Warnings`, coverage gaps worst first (using
+`coverage_detail`, `COVERAGE_LABEL` and `coverage_severity` from
+`clauz3.approvals.descriptions`), simulated tools, paused automatic approvals
+and profile errors; and the whole program. If a printed request's fields
+change, its card is printed again.
+Every string from the agent or a program goes through `plain`, which escapes
+control characters, so a program cannot hide a line or redraw the screen.
+
+**Decisions.** `decide` acts only on a request whose card this terminal
+printed, and only when the operator names it: `/approve <id>`. It passes the
+printed card's fields as `shown` (`bound` picks `program_sha256`, `program`,
+`guarantees`, `coverage` and `target`). The service compares them with the
+request under the lock that signs the receipt. `decide_request` runs through
+`asyncio.to_thread` because it may write the profile store. A refusal is a
+`DecisionRefused`, printed with its status: 404 for an unknown request, 409
+when it was already decided (for example in the browser) or changed after it
+was printed, 400 for a decision the service does not allow. After a 404 or
+409 the stale card is forgotten, and a changed request is printed afresh.
+
+**What it leaves to the web UI.** The terminal offers only one-off decisions.
+Approve and remember (Always Allow) stays in the web UI, which also shows each
+contract's resolved identity, source and documentation, and lets the operator
+manage the remembered decision afterwards. A remembered decision applies to
+future requests too, so it should be made where all of that is visible. The
+bridge never prints the approver sign-in link or any token; `/status` leaves
+out the state's browser URL.
+
+!!! note "Queued prompts"
+    Today `submit` refuses a prompt while the agent is busy, and the bridge
+    prints `Not sent: An action is still running…`. When prompts queue
+    instead, `prompt` only needs to print the queue position.
+
+### Full source
+
+??? example "src/clauz3/sessions/terminal_bridge.py"
+
+    ```python
+    --8<-- "src/clauz3/sessions/terminal_bridge.py"
+    ```
+
+### Tests
+
+`tests/test_terminal_bridge.py` drives the bridge with a fake `BridgeHost` and
+a pseudo-terminal: prompting, mirroring only the bridge's own turns, a busy
+agent, an approval round trip, a 409 when the browser decided first, a
+changed request, the non-terminal refusal and `/quit`. `tests/test_bridges.py`
+loads it from its entry point inside the real session server. Use the same
+fakes for your own bridge.

@@ -28,6 +28,11 @@ Issues = "https://github.com/normalform-ai/clauz3/issues"
 [project.scripts]
 clauz3 = "clauz3.cli:main"
 
+# The reference chat bridge registers like a third-party one; it runs only
+# when CLAUZ3_BRIDGES names it.
+[project.entry-points."clauz3.bridges"]
+terminal = "clauz3.sessions.terminal_bridge:create_bridge"
+
 [project.optional-dependencies]
 mcp = [
     "mcp>=1.0,<2",

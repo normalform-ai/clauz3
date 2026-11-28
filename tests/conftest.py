@@ -1,6 +1,8 @@
 import importlib
 import importlib.util
+import os
 import pathlib
+import select
 import sys
 from collections.abc import Callable, Iterator, MutableMapping
 from contextlib import AbstractContextManager, contextmanager
@@ -235,3 +237,44 @@ def deal_disabled() -> Iterator[None]:
     deal.disable(warn=False)
     yield
     deal.reset()
+
+
+class FakeTerminal:
+    """A pseudo-terminal posing as the operator's: type into it, read its screen.
+
+    The bridge reads the pty's terminal end; ``tty`` makes it claim not to be
+    a terminal.
+    """
+
+    def __init__(self) -> None:
+        self.keyboard, self.terminal = os.openpty()
+        self.tty = True
+        self.output = b""
+
+    def isatty(self) -> bool:
+        return self.tty
+
+    def fileno(self) -> int:
+        return self.terminal
+
+    def type(self, text: str) -> None:
+        """Type ``text``; end a line with a newline, or send Ctrl-D for EOF."""
+        os.write(self.keyboard, text.encode())
+
+    def screen(self) -> str:
+        """Everything echoed or written to the terminal so far."""
+        while select.select([self.keyboard], [], [], 0)[0]:
+            self.output += os.read(self.keyboard, 65536)
+        return self.output.decode(errors="replace").replace("\r\n", "\n")
+
+    def close(self) -> None:
+        os.close(self.terminal)
+        os.close(self.keyboard)
+
+
+@pytest.fixture
+def fake_terminal() -> Iterator[FakeTerminal]:
+    """A pseudo-terminal for the terminal chat bridge."""
+    terminal = FakeTerminal()
+    yield terminal
+    terminal.close()

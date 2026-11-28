@@ -296,3 +296,24 @@ def test_a_tab_cannot_attach_while_a_bridge_replaces_the_conversation(
         release.set()
         replacing.result(timeout=10)
         assert _conversation(client) is not first
+
+
+def test_the_terminal_bridge_loads_from_its_entry_point_and_chats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_terminal: Any
+) -> None:
+    """The bundled reference bridge, end to end through the real server."""
+    monkeypatch.setattr("sys.stdin", fake_terminal)
+    monkeypatch.setenv(BRIDGES_ENV, "terminal")
+    with _client(tmp_path) as client:
+        _wait_for(lambda: "Terminal bridge attached" in fake_terminal.screen())
+        fake_terminal.type("hello\n")
+        _wait_for(lambda: "from the fixture." in fake_terminal.screen())
+        _submit(client, {"request_id": "clr_t", "program_sha256": "aaa"})
+        _wait_for(lambda: "Decide with /approve clr_t" in fake_terminal.screen())
+        fake_terminal.type("/reject clr_t\n")
+        _wait_for(lambda: "Rejected clr_t." in fake_terminal.screen())
+        assert client.get("/requests/clr_t", headers=AUTH).json()["status"] == "denied"
+        fake_terminal.type("/quit\n")
+        _wait_for(lambda: "the server keeps running" in fake_terminal.screen())
+        assert _conversation(client).observers == set()
+    assert "Hello from the fixture. <script>bad()</script>\n" in fake_terminal.screen()
