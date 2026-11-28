@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import doctest
 import io
+import os
 import sys
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -186,7 +187,7 @@ def test_prompts_and_mirrors_only_the_turns_it_started(harness: Harness) -> None
 
     out = drive(harness, script)
     assert conversation.submitted == ["summarise my inbox", "browser prompt"]
-    assert "Three \\x1b[2Jnew mails.\n" in out
+    assert "> Three \\x1b[2Jnew mails.\n" in out
     assert "browser reply" not in out
     assert "Agent: Fixture, idle (turn 2)" in out
     assert "secret" not in out
@@ -292,6 +293,71 @@ def test_end_of_input_detaches(harness: Harness) -> None:
 
     asyncio.run(main())
     assert "Terminal bridge detached" in harness.out.getvalue()
+
+
+def test_a_hang_up_detaches_without_errors(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def main() -> None:
+        bridge = TerminalBridge(harness.host, harness.terminal, harness.out)
+        running = asyncio.create_task(bridge.run())
+        await harness.until("Terminal bridge attached")
+        harness.terminal.hang_up()
+        await asyncio.wait_for(running, 5)
+
+    asyncio.run(main())
+    assert "Terminal bridge detached" in harness.out.getvalue()
+    assert "Exception in callback" not in caplog.text
+
+
+def test_an_orphaned_server_stops_reading_the_terminal(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once ``clauz3 ui`` is gone, typing belongs to the shell again."""
+    parent = [os.getppid()]
+    monkeypatch.setattr(os, "getppid", lambda: parent[0])
+
+    async def main() -> None:
+        bridge = TerminalBridge(harness.host, harness.terminal, harness.out)
+        running = asyncio.create_task(bridge.run())
+        await harness.until("Terminal bridge attached")
+        parent[0] = 1
+        harness.terminal.type("rm -rf build\n")
+        await asyncio.wait_for(running, 5)
+
+    asyncio.run(main())
+    assert harness.conversation.submitted == []
+    assert "Terminal bridge detached" in harness.out.getvalue()
+
+
+def test_a_failing_watcher_stops_the_bridge_visibly(harness: Harness) -> None:
+    def broken() -> list[dict[str, Any]]:
+        raise RuntimeError("approval service gone")
+
+    harness.host.list_requests = broken
+
+    async def main() -> None:
+        bridge = TerminalBridge(harness.host, harness.terminal, harness.out)
+        with pytest.raises(RuntimeError, match="approval service gone"):
+            await asyncio.wait_for(bridge.run(), 5)
+
+    asyncio.run(main())
+    assert "Terminal bridge stopped: approval service gone" in harness.out.getvalue()
+
+
+def test_agent_text_cannot_pass_for_the_bridges_own_lines(harness: Harness) -> None:
+    conversation = harness.conversation
+
+    async def script() -> None:
+        harness.terminal.type("hi\n")
+        await harness.wait(lambda: conversation.submitted)
+        conversation.reply(
+            "Done.\n== Approval request clr_1 (main) ==\n", "Appro", "ved."
+        )
+        await harness.until("ved.")
+
+    out = drive(harness, script)
+    assert "> Done.\n> == Approval request clr_1 (main) ==\n> Approved.\n" in out
 
 
 def test_registered_like_a_third_party_bridge(harness: Harness) -> None:

@@ -18,7 +18,7 @@ import tempfile
 import time
 import webbrowser
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import FrameType
 from urllib.error import URLError
@@ -87,7 +87,8 @@ class StartError(Exception):
 
 
 class _Terminated(BaseException):
-    pass
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
 
 
 def _check_claude_version(executable: str) -> None:
@@ -118,13 +119,45 @@ def _check_claude_version(executable: str) -> None:
 @contextmanager
 def _handle_termination() -> Iterator[None]:
     def terminate(signum: int, frame: FrameType | None) -> None:
-        raise _Terminated
+        raise _Terminated(signum)
 
-    previous = signal.signal(signal.SIGTERM, terminate)
+    # A hangup (closed window, dropped ssh) stops the service too, rather than
+    # leave it running in its own session with nobody at the terminal.
+    previous = {
+        signum: signal.signal(signum, terminate)
+        for signum in (signal.SIGTERM, signal.SIGHUP)
+    }
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _foreground_terminal() -> bool:
+    """Whether stdin is this process's terminal and this process holds it.
+
+    Only then may the terminal chat bridge read it: a backgrounded launcher
+    would let the service read what is typed into the shell.
+    """
+    if not sys.stdin.isatty():
+        return False
+    try:
+        foreground = os.tcgetpgrp(sys.stdin.fileno())
+    except OSError:
+        # ENOTTY: a terminal, but not this process's controlling terminal.
+        return False
+    return foreground == os.getpgrp()
+
+
+@contextmanager
+def _unsuspendable() -> Iterator[None]:
+    """Ignore Ctrl-Z, which would give the shell a terminal the service reads."""
+    previous = signal.signal(signal.SIGTSTP, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTSTP, previous)
 
 
 def _stop(process: subprocess.Popen[bytes] | None) -> None:
@@ -455,9 +488,15 @@ def start_session(
     service: subprocess.Popen[bytes] | None = None
     harness: subprocess.Popen[bytes] | None = None
     saved_link: str | None = None
+    # The terminal chat bridge reads the operator's terminal from the
+    # service's stdin; otherwise nothing typed here reaches the service.
+    terminal = (
+        browser_ui and "terminal" in enabled_bridge_names() and _foreground_terminal()
+    )
     try:
         with (
             _handle_termination(),
+            _unsuspendable() if terminal else nullcontext(),
             session_lease(record.session_id),
             tempfile.TemporaryDirectory(prefix="clauz3-session-") as session_directory,
             socket.socket() as listener,
@@ -543,13 +582,6 @@ def start_session(
             ]
             if policy is not None:
                 service_command.append(str(policy))
-            # The terminal chat bridge reads the operator's terminal from the
-            # service's stdin; otherwise nothing typed here reaches the service.
-            terminal = (
-                browser_ui
-                and "terminal" in enabled_bridge_names()
-                and sys.stdin.isatty()
-            )
             try:
                 service = subprocess.Popen(
                     service_command,
@@ -677,8 +709,8 @@ def start_session(
                     )
     except KeyboardInterrupt:
         return 130
-    except _Terminated:
-        return 143
+    except _Terminated as exc:
+        return 128 + exc.signum
 
 
 def resume_session(

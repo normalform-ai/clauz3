@@ -19,7 +19,13 @@ Security:
   (guarantees, coverage gaps and the full program) was printed here. The
   decision is bound to that card through ``shown``.
 - Agent and program text is printed with control characters escaped, so it
-  cannot move the cursor, recolour or rewrite what the operator sees.
+  cannot move the cursor, recolour or rewrite what the operator sees. Every
+  line of agent text starts with ``> ``, so it cannot pass for a card or a
+  confirmation from the bridge.
+- Input stops when the terminal hangs up or the process that started the
+  server exits, so an orphaned server never reads what is typed into the
+  shell. ``clauz3 ui`` hands the server its terminal only while it holds the
+  terminal in the foreground, and ignores Ctrl-Z while the server reads it.
 - Remembered decisions stay in the web UI, which also shows each contract's
   resolved identity and source, and the profile they would change.
 - Nothing printed carries a token or the web UI sign-in link.
@@ -28,6 +34,7 @@ Security:
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import sys
@@ -196,15 +203,36 @@ def render_request(record: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def read_input(fd: int) -> bytes:
+    """What is ready on ``fd``; ``b""`` at end of input or when it hung up."""
+    try:
+        return os.read(fd, 65536)
+    except OSError as exc:
+        # A terminal that hung up (closed window, dropped ssh) reads as EIO.
+        if exc.errno != errno.EIO:
+            raise
+        return b""
+
+
 async def read_lines(fd: int) -> AsyncGenerator[str]:
     """Lines from ``fd`` as they arrive, without blocking the event loop.
 
     The event loop watches the descriptor and reads only when input is ready,
-    so no thread is left blocked on stdin when the bridge stops.
+    so no thread is left blocked on stdin when the bridge stops. Input ends at
+    end of file, on a hangup, or when the process that started this one
+    exits: an orphaned server must not read what is typed into the shell.
     """
     loop = asyncio.get_running_loop()
     chunks: asyncio.Queue[bytes] = asyncio.Queue()
-    loop.add_reader(fd, lambda: chunks.put_nowait(os.read(fd, 65536)))
+    parent = os.getppid()
+
+    def readable() -> None:
+        chunk = read_input(fd) if os.getppid() == parent else b""
+        if not chunk:
+            loop.remove_reader(fd)
+        chunks.put_nowait(chunk)
+
+    loop.add_reader(fd, readable)
     pending = b""
     try:
         while chunk := await chunks.get():
@@ -244,6 +272,9 @@ class TerminalBridge:
         self.shown: dict[str, dict[str, Any]] = {}
         # Whether agent text was written without a newline yet.
         self.line_open = False
+        # Listing and deciding take turns, so a card decided here is never
+        # printed again from a listing taken before the decision.
+        self.cards = asyncio.Lock()
 
     def say(self, text: str) -> None:
         """Print a whole line, after ending any streamed agent text."""
@@ -263,26 +294,42 @@ class TerminalBridge:
         with ExitStack() as stack:
             # `clauz3 ui` sends the service's stdout to its log, so by default
             # the bridge writes to the terminal itself.
+            # O_NOCTTY: writing must not make it the server's controlling
+            # terminal, which would send it the terminal's Ctrl-C and hangup.
             self.out = self.given_out or stack.enter_context(
-                open(os.ttyname(self.stdin.fileno()), "w", encoding="utf-8")
+                open(
+                    os.open(os.ttyname(self.stdin.fileno()), os.O_WRONLY | os.O_NOCTTY),
+                    "w",
+                    encoding="utf-8",
+                )
             )
             await self.attach()
 
     async def attach(self) -> None:
         self.say("Terminal bridge attached. Type a prompt, or /help.")
-        watchers = [
+        tasks = [
+            asyncio.create_task(self.read_commands()),
             asyncio.create_task(self.follow_events()),
             asyncio.create_task(self.watch_requests()),
         ]
+        # Input ending detaches the bridge. So does a failure in any task:
+        # the bridge must not look attached while cards no longer appear.
         try:
-            async with aclosing(read_lines(self.stdin.fileno())) as lines:
-                async for line in lines:
-                    if not await self.handle_line(line):
-                        break
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            for task in watchers:
+            for task in tasks:
                 task.cancel()
+        for task in done:
+            if error := task.exception():
+                self.say(f"Terminal bridge stopped: {plain(error)}")
+                raise error
         self.say("Terminal bridge detached; the server keeps running.")
+
+    async def read_commands(self) -> None:
+        async with aclosing(read_lines(self.stdin.fileno())) as lines:
+            async for line in lines:
+                if not await self.handle_line(line):
+                    return
 
     async def handle_line(self, line: str) -> bool:
         """Act on one typed line; ``False`` detaches the bridge."""
@@ -352,7 +399,7 @@ class TerminalBridge:
             f"Agent: {plain(state.get('agentLabel'))}, "
             f"{'busy' if state.get('busy') else 'idle'} (turn {state.get('turn')})\n"
             f"Libraries: {plain(', '.join(state.get('libraries') or []) or 'none')}\n"
-            f"Pending requests: {', '.join(self.shown) or 'none'}"
+            f"Pending requests: {plain(', '.join(self.shown) or 'none')}"
         )
 
     async def follow_events(self) -> None:
@@ -387,11 +434,24 @@ class TerminalBridge:
         kind = update.get("sessionUpdate")
         content = update.get("content")
         if kind == "agent_message_chunk" and isinstance(content, dict):
-            self.out.write(plain(content.get("text", "")))
-            self.out.flush()
-            self.line_open = True
+            self.print_agent(plain(content.get("text", "")))
         elif kind == "tool_call":
             self.say(f"[tool] {plain(update.get('title', ''))}")
+
+    def print_agent(self, text: str) -> None:
+        """Stream agent text with every line marked ``> ``.
+
+        Only the bridge writes at the start of a line, so the agent cannot
+        print something that looks like an approval card or a confirmation.
+        """
+        for index, part in enumerate(text.split("\n")):
+            if index:
+                self.out.write("\n")
+                self.line_open = False
+            if part:
+                self.out.write(part if self.line_open else "> " + part)
+                self.line_open = True
+        self.out.flush()
 
     async def watch_requests(self) -> None:
         """Print each new approval request as soon as it is listed."""
@@ -401,8 +461,12 @@ class TerminalBridge:
 
     async def print_requests(self, *, again: bool) -> None:
         """Print pending requests' cards: only new ones, or ``again`` all."""
-        # The hook takes the approval service's lock, so keep it off the loop.
-        records = await asyncio.to_thread(self.host.list_requests)
+        async with self.cards:
+            # The hook takes the approval service's lock: keep it off the loop.
+            records = await asyncio.to_thread(self.host.list_requests)
+            self.print_cards(records, again=again)
+
+    def print_cards(self, records: list[dict[str, Any]], *, again: bool) -> None:
         pending = {
             str(r["request_id"]): r for r in records if r.get("status") == "pending"
         }
@@ -420,6 +484,10 @@ class TerminalBridge:
             self.say("No pending approval requests.")
 
     async def decide(self, request_id: str, decision: Decision) -> None:
+        async with self.cards:
+            await self.decide_card(request_id, decision)
+
+    async def decide_card(self, request_id: str, decision: Decision) -> None:
         record = self.shown.get(request_id)
         if record is None:
             self.say(

@@ -267,9 +267,17 @@ class FakeTerminal:
             self.output += os.read(self.keyboard, 65536)
         return self.output.decode(errors="replace").replace("\r\n", "\n")
 
-    def close(self) -> None:
-        os.close(self.terminal)
+    def hang_up(self) -> None:
+        """Close the operator's end, as a closed window or dropped ssh does."""
         os.close(self.keyboard)
+        self.keyboard = -1
+
+    def close(self) -> None:
+        # The operator's end first: closing the terminal end while echoed
+        # output is unread waits for it to drain.
+        if self.keyboard != -1:
+            os.close(self.keyboard)
+        os.close(self.terminal)
 
 
 @pytest.fixture

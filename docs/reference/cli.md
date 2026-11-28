@@ -221,8 +221,9 @@ CLAUZ3_BRIDGES=terminal clauz3 ui
 Type a prompt in the terminal that ran `clauz3 ui` to send it to the agent;
 `/help` lists the commands, such as `/approve <id>`, `/reject <id>` and
 `/quit`. The terminal shows only the turns started from it. It runs only when
-that terminal is interactive, and offers one-off decisions; Approve and
-remember stays in the browser.
+`clauz3 ui` is the terminal's foreground job, and offers one-off decisions;
+Approve and remember stays in the browser. While it runs, Ctrl-Z is ignored;
+stop the workspace with Ctrl-C.
 
 ## `clauz3 start`
 

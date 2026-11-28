@@ -151,7 +151,7 @@ Program:
 Decide with /approve clr_a4315421a634 or /reject clr_a4315421a634
 /approve clr_a4315421a634
 Approved clr_a4315421a634.
-I sent "Hello Alice!" to alice@example.com, but nothing was actually delivered.
+> I sent "Hello Alice!" to alice@example.com, but nothing was actually delivered.
 ...
 ```
 
@@ -173,10 +173,14 @@ them:
 The bridge runs only when its stdin is a terminal. A piped or daemonised
 server logs `Terminal bridge not started` and carries on without it, so
 whatever is on a non-interactive stdin can never prompt the agent or approve a
-program. `clauz3 ui` normally gives the session server no stdin; it hands its
-terminal over only when `CLAUZ3_BRIDGES` names `terminal` and that terminal is
-interactive. The server's own logs still go to its private log file, so the
-bridge writes to the terminal device directly.
+program. `clauz3 ui` normally gives the session server no stdin. It hands its
+terminal over only when `CLAUZ3_BRIDGES` names `terminal` and `clauz3 ui` is
+the terminal's foreground job, so `clauz3 ui &` never lets the server read what
+is typed into the shell. While the server reads the terminal, `clauz3 ui`
+ignores Ctrl-Z (stop it with Ctrl-C). Closing the terminal stops the server,
+and a server whose `clauz3 ui` has gone stops reading. The server's own logs
+still go to its private log file, so the bridge writes to the terminal device
+directly.
 
 ### Walk-through
 
@@ -203,9 +207,18 @@ without affecting the server.
 **Reading input.** `read_lines` asks the event loop to watch the terminal's
 file descriptor (`loop.add_reader`) and reads only when a line is ready. It
 never blocks the server's loop, and it leaves no thread stuck in `readline`
-when the bridge detaches or the server shuts down. `attach` consumes those
-lines inside `contextlib.aclosing`, so `/quit` releases the descriptor at
-once. A chat bridge reads its service's socket or webhook here instead.
+when the bridge detaches or the server shuts down. Input ends at end of file
+(Ctrl-D), when the terminal hangs up (`read_input` turns the hangup's `EIO`
+into end of input), or when the process that started the server has exited.
+`read_commands` consumes the lines inside `contextlib.aclosing`, so `/quit`
+releases the descriptor at once. A chat bridge reads its service's socket or
+webhook here instead.
+
+**Supervision.** `attach` runs three tasks: reading commands, following
+events and watching requests. When any of them ends, it cancels the others.
+Input ending detaches the bridge; an exception is printed and re-raised, so
+the server logs it and the bridge never looks attached while cards have
+stopped appearing.
 
 **Commands and prompts.** `parse_command` separates commands from prompts,
 and `handle_line` dispatches them. `prompt` starts the agent if needed and
@@ -218,7 +231,9 @@ started as `(turn, text)` only after `submit` succeeds.
 also gets. A `clauz3/user` event that matches the recorded `(turn, text)`
 turns mirroring on; any other turn, such as one typed in the browser, turns
 it off. While mirroring, `agent_message_chunk` updates are streamed as plain
-text, tool calls print one line, notices and errors print, and
+text by `print_agent`, which starts every line with `> `. Only the bridge
+writes at the start of a line, so the agent cannot print something that
+passes for an approval card or `Approved clr_….`. Tool calls print one line, notices and errors print, and
 `clauz3/turn_end` ends the reply. A browser turn's output never reaches the
 terminal.
 
@@ -230,7 +245,9 @@ descriptions; under `Warnings`, coverage gaps worst first (using
 `coverage_detail`, `COVERAGE_LABEL` and `coverage_severity` from
 `clauz3.approvals.descriptions`), simulated tools, paused automatic approvals
 and profile errors; and the whole program. If a printed request's fields
-change, its card is printed again.
+change, its card is printed again. Listing and deciding take turns under one
+lock, so a request decided here is never printed again from a listing taken
+just before the decision.
 Every string from the agent or a program goes through `plain`, which escapes
 control characters, so a program cannot hide a line or redraw the screen.
 
@@ -269,8 +286,9 @@ out the state's browser URL.
 ### Tests
 
 `tests/test_terminal_bridge.py` drives the bridge with a fake `BridgeHost` and
-a pseudo-terminal: prompting, mirroring only the bridge's own turns, a busy
-agent, an approval round trip, a 409 when the browser decided first, a
-changed request, the non-terminal refusal and `/quit`. `tests/test_bridges.py`
+a pseudo-terminal: prompting, mirroring only the bridge's own turns, marked
+agent text, a busy agent, an approval round trip, a 409 when the browser
+decided first, a changed request, the non-terminal refusal, `/quit`, Ctrl-D, a
+hangup, an orphaned server and a failing watcher. `tests/test_bridges.py`
 loads it from its entry point inside the real session server. Use the same
 fakes for your own bridge.

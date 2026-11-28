@@ -1,6 +1,8 @@
 """Launcher lifecycle and real MCP → runner → signed approval integration."""
 
+import errno
 import json
+import os
 import shutil
 import signal
 import socket
@@ -454,7 +456,8 @@ def test_occupied_port_does_not_launch_agent(
 
 
 @pytest.mark.parametrize(
-    "signum, expected", [(signal.SIGINT, 130), (signal.SIGTERM, 143)]
+    "signum, expected",
+    [(signal.SIGINT, 130), (signal.SIGTERM, 143), (signal.SIGHUP, 129)],
 )
 def test_interrupt_cleans_up(
     project: Path,
@@ -1032,7 +1035,7 @@ def test_ui_project_lease_conflict_is_actionable_and_does_not_create_history(
 
 
 @pytest.mark.parametrize(
-    "bridges, tty, inherits",
+    "bridges, foreground, inherits",
     [("terminal", True, True), ("terminal", False, False), ("", True, False)],
 )
 def test_ui_hands_the_terminal_to_the_service_only_for_the_terminal_bridge(
@@ -1040,7 +1043,7 @@ def test_ui_hands_the_terminal_to_the_service_only_for_the_terminal_bridge(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     bridges: str,
-    tty: bool,
+    foreground: bool,
     inherits: bool,
 ) -> None:
     """Otherwise the service's stdin is /dev/null, so nothing typed reaches it."""
@@ -1054,13 +1057,15 @@ def test_ui_hands_the_terminal_to_the_service_only_for_the_terminal_bridge(
         version="0.89.1",
     )
     monkeypatch.setenv("CLAUZ3_BRIDGES", bridges)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: tty)
+    monkeypatch.setattr(launcher, "_foreground_terminal", lambda: foreground)
     stdins: list[object] = []
+    suspend: list[object] = []
     original = subprocess.Popen
 
     def record(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
         if "clauz3.sessions.service" in args[0]:
             stdins.append(kwargs["stdin"])
+            suspend.append(signal.getsignal(signal.SIGTSTP))
         return original(*args, **kwargs)
 
     monkeypatch.setattr("clauz3.sessions.launcher.subprocess.Popen", record)
@@ -1071,3 +1076,38 @@ def test_ui_hands_the_terminal_to_the_service_only_for_the_terminal_bridge(
     with store.lease():
         assert main(["ui", "--no-browser"]) == 2
     assert stdins == [None if inherits else subprocess.DEVNULL]
+    # While the service reads the terminal, Ctrl-Z cannot hand it to the shell.
+    assert (suspend == [signal.SIG_IGN]) is inherits
+    assert signal.getsignal(signal.SIGTSTP) is not signal.SIG_IGN
+
+
+class _Stdin:
+    def __init__(self, tty: bool) -> None:
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+    def fileno(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(
+    "tty, foreground, expected",
+    [(True, "self", True), (True, "other", False), (True, "none", False)]
+    + [(False, "self", False)],
+)
+def test_the_terminal_is_handed_over_only_from_the_foreground(
+    monkeypatch: pytest.MonkeyPatch, tty: bool, foreground: str, expected: bool
+) -> None:
+    """A backgrounded ``clauz3 ui &`` must not let the service read the shell's
+    input; nor may a terminal that is not the launcher's own."""
+
+    def tcgetpgrp(fd: int) -> int:
+        if foreground == "none":
+            raise OSError(errno.ENOTTY, "not a controlling terminal")
+        return os.getpgrp() + (0 if foreground == "self" else 1)
+
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty))
+    monkeypatch.setattr(os, "tcgetpgrp", tcgetpgrp)
+    assert launcher._foreground_terminal() is expected
