@@ -102,6 +102,12 @@ test("Stop offers to clear the queue only when something is queued", () => {
   assert.equal(queue.clearLabel(3), "Also clear 3 queued messages");
 });
 
+test("a held mailbox offers to send what is waiting", () => {
+  assert.equal(queue.resumeLabel(0), "");
+  assert.equal(queue.resumeLabel(1), "Send 1 queued message");
+  assert.equal(queue.resumeLabel(2), "Send 2 queued messages");
+});
+
 test("the send button queues while the agent is busy", () => {
   assert.equal(queue.sendLabel(true), "Queue ↑");
   assert.equal(queue.sendLabel(false), "Send ↑");

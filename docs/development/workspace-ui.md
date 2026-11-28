@@ -99,8 +99,8 @@ by exact request ID. It does not infer approval from a slow tool call or infer
 execution from approval alone. Approval actions use the existing decision API.
 
 Each conversation has a mailbox. A prompt sent while the agent or a run is
-active is validated at once (length, slash commands, the transcript limit) and
-queued; the reply, `clauz3/queued`, carries its ID and position (0 when it
+active is validated at once (length, slash commands, room in the transcript
+for every queued message, at most 20 queued) and queued; the reply, `clauz3/queued`, carries its ID and position (0 when it
 started at once). One turn runs at a time: when a turn ends and no run is
 active, the next queued message becomes the next turn, one message per turn.
 A run that outlives its turn, such as one waiting for approval, holds the
@@ -110,8 +110,13 @@ and bridges. The composer stays enabled while busy (**Send** reads **Queue**)
 and queued messages show as dimmed bubbles with **Cancel** and **Edit**
 (`clauz3/queue_cancel`, `clauz3/queue_edit`). Approvals and Stop never enter
 the mailbox: approvals are decided mid-turn. Stop ends the turn and the agent
-but keeps the queue, which runs when the conversation is resumed; after Stop
-the UI offers **Also clear N queued messages** (`clauz3/queue_clear`). Library
+but keeps the queue with the saved conversation; after Stop the UI offers
+**Also clear N queued messages** (`clauz3/queue_clear`). A mailbox is *held*
+(`queueHeld` in the state) when it is restored, by reopening the conversation
+from history or after a restart, since its messages may be stale, and after a
+turn fails with an agent error, so the rest do not fail in turn. A held
+mailbox runs only when the operator sends another message or presses
+**Send N queued messages** (`clauz3/queue_resume`). Library
 changes made between queued messages are still reported to the agent in the
 `[clauz3] Your Clauz3 libraries changed` note on the next turn that runs.
 

@@ -57,6 +57,7 @@ from clauz3.source import SourceError
 ADAPTER_VERSION = "0.89.1"
 MAX_MESSAGE = 2_000_000
 MAX_HISTORY = 8_000_000
+MAX_QUEUE = 20
 HISTORY_NOTICE = (
     "Transcript storage limit reached. This action can finish, but later output "
     "will not be saved. Start a new conversation before sending another prompt."
@@ -257,6 +258,10 @@ class Conversation:
             if saved
             else []
         )
+        # A held mailbox waits for the operator: a restored queue may be stale,
+        # and one behind a failed turn would only fail too. Sending a message
+        # or resume_queue() releases it.
+        self.held = bool(self.queue)
         self.subscriber: asyncio.Queue[dict[str, Any]] | None = None
         self.observers: set[asyncio.Queue[dict[str, Any]]] = set()
         self.next_id = 0
@@ -352,6 +357,7 @@ class Conversation:
                 {**item, "position": position}
                 for position, item in enumerate(self.queue, 1)
             ],
+            "queueHeld": self.held,
             "cwd": self.config.cwd,
             "libraries": self.config.libraries,
             "libraryFingerprint": self.config.library_fingerprint,
@@ -777,22 +783,38 @@ class Conversation:
         if self.ended:
             raise ValueError("Agent is not ready")
         self.check_text(text)
-        item = {"id": uuid4().hex, "text": text}
-        # Every queued message must still fit when its turn comes.
-        waiting = sum(
-            len(json.dumps(self.user_message(i, self.turn + 1)).encode())
-            for i in (*self.queue, item)
-        )
-        if self.history_limited or self.history_bytes + waiting > MAX_HISTORY:
-            self.history_limited = True
-            self.changed()
+        if self.history_limited:
             raise ValueError(HISTORY_NOTICE)
+        if len(self.queue) >= MAX_QUEUE:
+            raise ValueError(
+                f"{MAX_QUEUE} messages are already queued; wait for one to run"
+            )
+        item = {"id": uuid4().hex, "text": text}
+        self.check_budget([*self.queue, item])
         self.queue.append(item)
+        self.held = False
         self.advance()
         position = self.queue.index(item) + 1 if item in self.queue else 0
         if position:
             self.changed()
         return {"id": item["id"], "position": position}
+
+    def check_budget(self, queue: list[dict[str, str]]) -> None:
+        """Refuse a queue whose messages would not all fit in the transcript."""
+        waiting = sum(
+            len(json.dumps(self.user_message(i, self.turn + 1)).encode()) for i in queue
+        )
+        if self.history_bytes + waiting > MAX_HISTORY:
+            raise ValueError(
+                "The queued messages would not fit in this conversation's "
+                "transcript storage; shorten or cancel some first"
+            )
+
+    def resume_queue(self) -> None:
+        """Release a held mailbox so its next message runs."""
+        self.held = False
+        self.changed()
+        self.advance()
 
     def queued(self, identifier: str) -> dict[str, str]:
         for item in self.queue:
@@ -806,7 +828,9 @@ class Conversation:
 
     def edit_queued(self, identifier: str, text: str) -> None:
         self.check_text(text)
-        self.queued(identifier)["text"] = text
+        item = self.queued(identifier)
+        self.check_budget([{**i, "text": text} if i is item else i for i in self.queue])
+        item["text"] = text
         self.changed()
 
     def clear_queue(self) -> int:
@@ -820,6 +844,7 @@ class Conversation:
         """Take the next queued message as a turn, once nothing is running."""
         if (
             not self.queue
+            or self.held
             or not self.session_id
             or self.ended
             or self.history_limited
@@ -889,6 +914,8 @@ class Conversation:
             self.publish({"method": "clauz3/turn_end", "params": result})
         except (OSError, ValueError) as exc:
             self.error = str(exc)
+            # Fail closed: the rest of the mailbox waits for the operator.
+            self.held = True
         finally:
             self.busy = False
             self.changed()
@@ -1602,6 +1629,8 @@ def install_chat(
                         await conversation.close()
                     elif method == "clauz3/queue_clear":
                         conversation.clear_queue()
+                    elif method == "clauz3/queue_resume":
+                        conversation.resume_queue()
                     elif method in {"clauz3/queue_cancel", "clauz3/queue_edit"}:
                         params = message.get("params", {})
                         identifier = str(params.get("id", ""))

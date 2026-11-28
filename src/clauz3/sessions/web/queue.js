@@ -7,6 +7,12 @@ globalThis.clauz3Queue = {
     return `Also clear ${count} queued ${count === 1 ? "message" : "messages"}`;
   },
 
+  /* A held mailbox (restored, or behind a failed turn) waits for this. */
+  resumeLabel(count) {
+    if (!count) return "";
+    return `Send ${count} queued ${count === 1 ? "message" : "messages"}`;
+  },
+
   /* Send queues while a turn or run is active; it never waits for one. */
   sendLabel(busy) {
     return busy ? "Queue ↑" : "Send ↑";

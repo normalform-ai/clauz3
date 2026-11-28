@@ -302,6 +302,13 @@
     if (!queue.length) $("queue-clear").hidden = true;
     else if (!$("queue-clear").hidden)
       $("queue-clear").textContent = clauz3Queue.clearLabel(queue.length);
+    // Waiting messages that will not run until the operator says so.
+    const resume =
+      state.queueHeld && state.sessionId && !state.ended
+        ? clauz3Queue.resumeLabel(queue.length)
+        : "";
+    $("queue-resume").textContent = resume;
+    $("queue-resume").hidden = !resume;
     renderHistory();
     const name =
       (state.cwd || "").split("/").filter(Boolean).pop() || "Your project";
@@ -588,6 +595,10 @@
     const label = clauz3Queue.clearLabel((state.queue || []).length);
     $("queue-clear").textContent = label;
     $("queue-clear").hidden = !label;
+  });
+  $("queue-resume").addEventListener("click", () => {
+    $("queue-resume").hidden = true;
+    send("clauz3/queue_resume");
   });
   $("queue-clear").addEventListener("click", () => {
     $("queue-clear").hidden = true;

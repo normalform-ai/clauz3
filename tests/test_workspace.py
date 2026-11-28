@@ -689,11 +689,11 @@ def test_prompt_over_limit_does_not_advance_or_wedge(
     conversation = Conversation(config)
     conversation.session_id = "fixture"
     monkeypatch.setattr("clauz3.sessions.chat.MAX_HISTORY", 1)
-    with pytest.raises(ValueError, match="storage limit"):
+    with pytest.raises(ValueError, match="transcript storage"):
         conversation.submit("hello")
     assert conversation.turn == 0
     assert not conversation.busy
-    assert conversation.history_limited
+    assert not conversation.queue
     assert not conversation.tasks
     assert not conversation.closed
 

@@ -72,6 +72,12 @@ class Agent:
         for _ in range(5):
             await asyncio.sleep(0)
 
+    async def fail(self) -> None:
+        """End the running turn with an agent error."""
+        self.turns[-1].set_exception(ValueError("Model unavailable"))
+        for _ in range(5):
+            await asyncio.sleep(0)
+
 
 @pytest.mark.parametrize("module", [chat, bridges])
 def test_doctests(module: Any) -> None:
@@ -135,9 +141,10 @@ def test_text_that_can_never_run_is_refused_at_submit(
         with pytest.raises(ValueError, match="1–20,000"):
             conversation.submit("  ")
         monkeypatch.setattr("clauz3.sessions.chat.MAX_HISTORY", 1)
-        with pytest.raises(ValueError, match="storage limit"):
+        with pytest.raises(ValueError, match="transcript storage"):
             conversation.submit("too much")
         assert not conversation.queue
+        assert not conversation.history_limited
 
     run(check)
 
@@ -160,9 +167,15 @@ def test_the_mailbox_is_saved_and_runs_after_resume(
         assert queued_text(resumed) == ["second", "third"]
         assert [i["position"] for i in resumed.state()["queue"]] == [1, 2]
         agent = Agent(resumed)
+        # A restored mailbox may be stale: it waits for the operator.
+        assert resumed.state()["queueHeld"]
         resumed.advance()
         await asyncio.sleep(0)
+        assert agent.prompts == []
+        resumed.resume_queue()
+        await asyncio.sleep(0)
         assert agent.prompts == ["second"]
+        assert not resumed.state()["queueHeld"]
         assert resumed.turn == 2
         await agent.finish()
         assert agent.prompts == ["second", "third"]
@@ -201,6 +214,69 @@ def test_cancel_edit_and_clear_queued_messages(
         assert store.load(conversation.identifier)["state"]["queue"] == []
         await agent.finish()
         assert agent.prompts == ["first", "third, edited"]
+
+    run(check)
+
+
+def test_a_failed_turn_holds_the_mailbox(
+    config: ChatConfig, store: ConversationStore
+) -> None:
+    async def check() -> None:
+        conversation = Conversation(config, store)
+        agent = Agent(conversation)
+        conversation.submit("first")
+        await asyncio.sleep(0)
+        conversation.submit("second")
+        conversation.submit("third")
+        await agent.fail()
+        assert conversation.error == "Model unavailable"
+        assert agent.prompts == ["first"]
+        assert conversation.state()["queueHeld"]
+        assert queued_text(conversation) == ["second", "third"]
+        # Sending another message releases the mailbox, oldest first.
+        assert conversation.submit("fourth")["position"] == 2
+        await asyncio.sleep(0)
+        assert agent.prompts == ["first", "second"]
+        await conversation.close()
+
+    run(check)
+
+
+def test_the_transcript_budget_refuses_without_freezing_the_queue(
+    config: ChatConfig, store: ConversationStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        conversation = Conversation(config, store)
+        agent = Agent(conversation)
+        conversation.submit("first")
+        await asyncio.sleep(0)
+        queued = conversation.submit("second")
+        budget = conversation.history_bytes + 300
+        monkeypatch.setattr("clauz3.sessions.chat.MAX_HISTORY", budget)
+        with pytest.raises(ValueError, match="would not fit"):
+            conversation.submit("x" * 300)
+        with pytest.raises(ValueError, match="would not fit"):
+            conversation.edit_queued(queued["id"], "x" * 300)
+        assert not conversation.history_limited
+        assert queued_text(conversation) == ["second"]
+        await agent.finish()
+        assert agent.prompts == ["first", "second"]
+        await conversation.close()
+
+    run(check)
+
+
+def test_the_mailbox_has_a_cap(config: ChatConfig, store: ConversationStore) -> None:
+    async def check() -> None:
+        conversation = Conversation(config, store)
+        Agent(conversation)
+        conversation.submit("running")
+        await asyncio.sleep(0)
+        for index in range(chat.MAX_QUEUE):
+            conversation.submit(f"message {index}")
+        with pytest.raises(ValueError, match="already queued"):
+            conversation.submit("one too many")
+        await conversation.close()
 
     run(check)
 
@@ -295,7 +371,7 @@ def test_library_changes_while_stopped_reach_the_resumed_queue(
         resumed.persist()
         resumed = Conversation(config, store, store.load(conversation.identifier))
         agent = Agent(resumed)
-        resumed.advance()
+        resumed.resume_queue()
         await asyncio.sleep(0)
         assert agent.prompts[0].startswith(
             "[clauz3] Your Clauz3 libraries changed: removed email"
@@ -359,11 +435,18 @@ def test_the_browser_queues_edits_stops_and_resumes(config: ChatConfig) -> None:
             ws.send_json({"method": "session/cancel"})
             stopped = state_where(ws, lambda p: p["ended"])
             assert [q["text"] for q in stopped["queue"]] == ["hello again"]
-            # Selecting the stopped conversation resumes it; its mailbox runs.
+            # Reopening the stopped conversation from history restores its
+            # mailbox, held until the operator sends it.
             identifier = cast(FastAPI, client.app).state.conversation.identifier
+            ws.send_json({"method": "clauz3/new"})
+            until(ws, lambda m: m["method"] == "clauz3/restore")
+            state_where(ws, lambda p: p["sessionId"])
             ws.send_json({"method": "clauz3/select", "params": {"id": identifier}})
             restored = until(ws, lambda m: m["method"] == "clauz3/restore")
             assert [q["text"] for q in restored["params"]["queue"]] == ["hello again"]
+            assert restored["params"]["queueHeld"]
+            state_where(ws, lambda p: p["sessionId"])
+            ws.send_json({"method": "clauz3/queue_resume"})
             user = until(ws, lambda m: m["method"] == "clauz3/user")["params"]
             assert (user["text"], user["turn"]) == ("hello again", 2)
             until(ws, lambda m: m["method"] == "clauz3/turn_end")
