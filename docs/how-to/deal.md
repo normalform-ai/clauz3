@@ -62,8 +62,8 @@ raises `OfflineContractError` before making the connection.
 infers its side effects, and reports the markers that are missing:
 
 ```console
-$ clauz3 lint tools/gh/trusted/effects.py
-tools/gh/trusted/effects.py:42:16 DEL050 missed marker (syscall)
+$ clauz3 lint cz3tools/gh/trusted/effects.py
+cz3tools/gh/trusted/effects.py:42:16 DEL050 missed marker (syscall)
 ```
 
 That is a `subprocess.run` inside an effect that declared only `io`. Bundled

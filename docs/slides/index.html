@@ -403,8 +403,8 @@ def send_email(addr: str, msg: str) -> None: ...
 
 # agent code (untrusted; the guarantees)
 import clauz3
-from tools.email.trusted import contracts as emails
-from tools.email.trusted.effects import send_email
+from cz3tools.email.trusted import contracts as emails
+from cz3tools.email.trusted.effects import send_email
 
 @clauz3.guarantee(emails.only(["bob@example.com"]))
 def main() -> None:
@@ -451,15 +451,15 @@ def main() -> None:
   <h2>1 · A trusted email layer</h2>
   <p>Relations name functions explicitly; <code>effect()</code> covers every trusted call.</p>
   <pre><code class="language-python" data-trim>
-# tools/email/trusted/effects.py
+# cz3tools/email/trusted/effects.py
 import clauz3
 @clauz3.requires(lambda addr, msg: "@" in addr)
 @clauz3.trusted
 def send_email(addr: str, msg: str) -> None: ...
 
-# tools/email/trusted/contracts.py
+# cz3tools/email/trusted/contracts.py
 from clauz3.spec import ContractSpec, contract, effect
-from tools.email.trusted.effects import send_email
+from cz3tools.email.trusted.effects import send_email
 Email = effect(send_email)
 @contract
 def only(addresses: list[str]) -> ContractSpec:
@@ -478,8 +478,8 @@ def unique_recipients() -> ContractSpec:
   <p>The agent (an LLM) emits this program. <em>The user does not read it.</em></p>
   <pre><code class="language-python" data-trim>
 import clauz3
-from tools.email.trusted import contracts as emails
-from tools.email.trusted.effects import send_email
+from cz3tools.email.trusted import contracts as emails
+from cz3tools.email.trusted.effects import send_email
 
 @clauz3.guarantee(emails.only(["bob@example.com"]))
 def main() -> None:
@@ -656,7 +656,7 @@ def main() -> None:
   <h2>Coverage policies</h2>
   <p>The TLE declares what an agent <em>should</em> promise about a domain it uses.</p>
   <pre><code class="language-python" data-trim>
-# tools/email/trusted/policy.py
+# cz3tools/email/trusted/policy.py
 from clauz3.policy import domain_policy
 
 POLICY = domain_policy(
