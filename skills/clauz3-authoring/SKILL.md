@@ -347,11 +347,6 @@ boolean ops (`and`, `or`, `not`), `in` / `not in`, `len(...)`,
 **It does not yet support chained comparisons** (write `a < b and b < c`,
 not `a < b < c`). It does *not* support arbitrary function calls;
 attempting `e.addr.lower()` will raise `UnsupportedError`.
-`in` is case-sensitive. For a substring test that ignores the case of ASCII
-letters, such as screening a DNA sequence for a motif, use
-`contains_ignoring_ascii_case(e.seq, motif)` (`from clauz3 import
-contains_ignoring_ascii_case`); the needle must be a literal or a contract
-argument.
 
 ### Trust boundary
 

@@ -38,7 +38,6 @@ from clauz3.spec import (
     SharedValueSpec,
     SumSpec,
 )
-from clauz3.text import contains_ignoring_ascii_case
 
 EffectCall = tuple[str, tuple[Any, ...], dict[str, Any]]
 
@@ -263,10 +262,7 @@ class _Oracle:
                 f"unknown concrete effect fields: {sorted(unknown)!r}"
             )
         _validate_expression(spec.body, spec.arg_name, spec.env)
-        env: dict[str, Any] = {
-            name: value if value is contains_ignoring_ascii_case else _literal(value)
-            for name, value in spec.env.items()
-        }
+        env = {name: _literal(value) for name, value in spec.env.items()}
         if self.row_sources is None and any(
             isinstance(value, ColumnRef) for value in env.values()
         ):
@@ -410,17 +406,6 @@ def _validate_expression(node: ast.AST, arg: str, env: Mapping[str, Any]) -> Non
             _validate_expression(func.value, arg, env)
             _validate_expression(node.args[0], arg, env)
             return
-    elif (
-        isinstance(node, ast.Call)
-        and len(node.args) == 2
-        and not node.keywords
-        and isinstance(node.func, ast.Name)
-        and node.func.id != arg
-        and env.get(node.func.id) is contains_ignoring_ascii_case
-    ):
-        for item in node.args:
-            _validate_expression(item, arg, env)
-        return
     raise ContractEvaluationError(
         f"unsupported contract expression {type(node).__name__}"
     )

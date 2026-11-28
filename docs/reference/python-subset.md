@@ -1337,56 +1337,15 @@ Relation lambdas support:
 - `len(...)` over supported row values such as strings
 - the string methods `startswith` and `endswith`, as in
   `e.path.startswith(root)`
-- `contains_ignoring_ascii_case(text, needle)`, imported by name with
-  `from clauz3 import contains_ignoring_ascii_case`; see
-  [Case-insensitive substring tests](#case-insensitive-substring-tests)
 
 `and` and `or` use the scalar operand-selection rules described above, including
 short-circuiting. A relation predicate that may raise an exception or creates an
 unchecked proof obligation is refused; predicate evaluation cannot silently
 discard those conditions after the entry function has returned.
 
-#### Case-insensitive substring tests
-
-`needle in e.field` compares characters exactly, so a contract such as
-`Oligo.all(lambda e: motif not in e.seq)` proves for the sequence
-`"aaagattacattt"` and the motif `"GATTACA"`. `str.lower`, `str.upper` and
-`str.casefold` are not available in a relation lambda, because Z3 has no case
-mapping for strings. Use `contains_ignoring_ascii_case` to ignore case:
-
-```python
-from clauz3 import contains_ignoring_ascii_case
-
-
-@contract
-def no_hazard_sequence_any_case(motif: str) -> ContractSpec:
-    return Oligo.all(lambda e: not contains_ignoring_ascii_case(e.seq, motif))
-```
-
-- The letters `A`-`Z` and `a`-`z` match either case, in both arguments.
-  Every other character must match exactly, including accented and non-Latin
-  letters: `"ÄB"` does not contain `"äb"`, and `"STRASSE"` does not contain
-  `"straße"`. This is narrower than `str.casefold`.
-- `needle` must be a fixed string when the contract is built: a literal or a
-  contract argument. A needle read from the effect, such as `e.other`, is
-  refused. `text` may be any string field of the effect.
-- Both arguments are positional, and the function must be called by the name
-  it was imported under; `clauz3.contains_ignoring_ascii_case(...)` is an
-  attribute of something other than the row and is refused.
-- An empty needle is contained in every text, as with `in`.
-- The prover encodes the test as a regular-expression match. When `text` is a
-  literal the answer is immediate. When it is unknown the usual outcome is a
-  counterexample, so a "never contains" guarantee fails. A program that
-  constrains an unknown text in some other way may leave Z3 undecided, which
-  is also not a proof.
-
-`in`, `not in`, `==`, `startswith` and `endswith` keep their exact,
-case-sensitive meaning.
-
 Relation lambdas do not support:
 
-- arbitrary function calls other than `len(...)` and
-  `contains_ignoring_ascii_case(...)`
+- arbitrary function calls other than `len(...)`
 - method calls other than the whitelisted `startswith` / `endswith`
 - loops or comprehensions
 - mutation
