@@ -1291,3 +1291,107 @@ def test_card_and_output_text_is_escaped_for_mrkdwn() -> None:
         assert slack.posts()[-1]["text"] == "ping &lt;!here&gt; &amp; &lt;@U1&gt;"
 
     asyncio.run(run())
+
+
+def test_a_card_decided_elsewhere_is_never_overwritten_from_slack() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        records = [_pending("req-a")]
+        decisions: list[tuple[str, Decision]] = []
+
+        def decide(request_id: str, decision: Decision) -> dict[str, Any]:
+            decisions.append((request_id, decision))
+            return {}
+
+        bridge = _bridge(slack, records, decide)
+        await bridge.sync_approval_cards()
+        # Rejected in the web UI before the poll refreshed the card.
+        records[0] = {**records[0], "status": "denied", "approval": {"d": "r"}}
+        await bridge._handle_interactive(
+            {
+                "type": "block_actions",
+                "user": {"id": "U_OP"},
+                "actions": [{"action_id": ACTION_APPROVE_ONCE, "value": "req-a"}],
+            }
+        )
+        assert decisions == []
+        assert "already been decided" in slack.posts()[-1]["text"]
+        assert "req-a" not in bridge.posted_cards
+
+    asyncio.run(run())
+
+
+def test_channel_thread_replies_need_a_mention() -> None:
+    async def run() -> None:
+        conv = _DummyConversation()
+        bridge = _bridge(_FakeSlack(), [], lambda _r, _d: {}, conv)
+        await bridge._handle_slack_event(
+            _message("<@U_BOT> hi", "1731620001.000100", channel="C")
+        )
+        await bridge._handle_slack_event(
+            _message(
+                "and another thing",
+                "1731620002.000100",
+                channel="C",
+                thread_ts="1731620001.000100",
+            )
+        )
+        assert conv.submitted == ["hi"]
+
+    asyncio.run(run())
+
+
+def test_decision_words_never_become_prompts_even_without_cards() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        conv = _DummyConversation()
+        bridge = _bridge(slack, [], lambda _r, _d: {}, conv)
+        # An old card's thread after a restart: the bridge no longer knows it.
+        await bridge._handle_slack_event(
+            _message(
+                "approve",
+                "1731629000.000002",
+                channel="D_OP",
+                channel_type="im",
+                thread_ts="1731600000.000001",
+            )
+        )
+        assert conv.submitted == []
+        assert "card's thread" in slack.posts()[-1]["text"]
+
+    asyncio.run(run())
+
+
+def test_stop_disarms_the_slack_target() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        conv = _DummyConversation()
+        bridge = _bridge(slack, [], lambda _r, _d: {}, conv)
+        await bridge._handle_slack_event(
+            _message("<@U_BOT> hi", "1731620001.000100", channel="C")
+        )
+        await bridge.handle_conversation_event(
+            {"method": "clauz3/state", "params": {"ended": True, "error": ""}}
+        )
+        await bridge.handle_conversation_event(
+            {"method": "clauz3/notice", "params": {"text": "next conversation"}}
+        )
+        assert slack.posts() == []
+
+    asyncio.run(run())
+
+
+def test_prompts_reach_the_agent_as_plain_text() -> None:
+    async def run() -> None:
+        conv = _DummyConversation()
+        bridge = _bridge(_FakeSlack(), [], lambda _r, _d: {}, conv)
+        await bridge._handle_slack_event(
+            _message(
+                "<@U_BOT> post in <#C9|general> &amp; read <https://x.io>",
+                "1731620001.000100",
+                channel="C",
+            )
+        )
+        assert conv.submitted == ["post in #general & read https://x.io"]
+
+    asyncio.run(run())

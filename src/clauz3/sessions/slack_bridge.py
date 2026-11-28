@@ -187,6 +187,13 @@ def parse_text_approval_decision(text: str) -> tuple[Decision, str] | None:
     return None
 
 
+def _ts_key(ts: str) -> float:
+    try:
+        return float(ts)
+    except ValueError:
+        return 0.0
+
+
 def split_message(text: str, limit: int = MAX_MESSAGE_TEXT) -> list[str]:
     r"""Split ``text`` into Slack-sized pieces, preferring line breaks.
 
@@ -209,6 +216,25 @@ def split_message(text: str, limit: int = MAX_MESSAGE_TEXT) -> list[str]:
 
 
 MAX_PROGRAM_SNIPPET = 1800
+
+
+def slack_to_plain(text: str) -> str:
+    """Decode Slack's message markup into the text the operator typed.
+
+    >>> slack_to_plain("see <#C1|general> and <https://x.io|docs> &amp; <@U1>")
+    'see #general and docs (https://x.io) & @U1'
+    """
+
+    def link(match: re.Match[str]) -> str:
+        target, _, label = match.group(1).partition("|")
+        if target.startswith("#"):
+            return f"#{label or target[1:]}"
+        if target.startswith(("@", "!")):
+            return label or target
+        return f"{label} ({target})" if label else target
+
+    decoded = re.sub(r"<([^<>]+)>", link, text)
+    return decoded.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
 
 def mrkdwn_escape(text: object) -> str:
@@ -453,6 +479,7 @@ class SlackSocketBridge:
         self.active_threads: dict[tuple[str, str], float] = {}
         self._socket_connected = False
         self._backoff_until: dict[tuple[str, str, str], float] = {}
+        self._history_cursor: dict[str, str] = {}
         # (turn, text) of the prompt the bridge submitted; only that turn's
         # output is mirrored to ``active_target``.
         self._slack_turn: tuple[int, str] | None = None
@@ -582,6 +609,11 @@ class SlackSocketBridge:
                 await self._post_text(target, f"ℹ️ {mrkdwn_escape(notice.strip())}")
         elif method == "clauz3/state":
             params = message.get("params")
+            if isinstance(params, dict) and params.get("ended"):
+                # Stopped (perhaps from the browser): nothing more belongs to
+                # the Slack turn, including the next conversation's notices.
+                self.active_target = None
+                self._slack_turn = None
             if isinstance(params, dict):
                 err = params.get("error")
                 if (
@@ -683,7 +715,13 @@ class SlackSocketBridge:
                 ),
                 None,
             )
-            if live is None or any(
+            if live is None or live.get("status") != "pending" or "approval" in live:
+                # Decided elsewhere (the web UI, say): never overwrite it.
+                del self.posted_cards[request_id]
+                self.active_threads.pop((channel, ts), None)
+                await self._post_message(thread, "This proof has already been decided.")
+                return
+            if any(
                 live.get(key) != saved_record.get(key)
                 for key in (
                     "program",
@@ -817,8 +855,9 @@ class SlackSocketBridge:
             bool(self.bot_user_id) and f"<@{self.bot_user_id}>" in raw_text
         )
         is_dm = channel_type == "im" or channel.startswith("D")
-        is_tracked_thread = (channel, thread_ts) in self.active_threads
-        if not (is_mention or is_dm or is_tracked_thread):
+        # Outside a DM every prompt needs a mention, so ordinary replies in a
+        # shared thread never reach the agent.
+        if not (is_mention or is_dm):
             return
         if not prompt:
             return
@@ -826,7 +865,7 @@ class SlackSocketBridge:
         target = SlackThreadTarget(channel=channel, thread_ts=thread_ts)
         self.active_threads[(channel, thread_ts)] = time.monotonic()
 
-        if parse_text_approval_decision(prompt) is not None and self.posted_cards:
+        if parse_text_approval_decision(prompt) is not None:
             await self._post_message(
                 target, "To decide a proof, reply in its card's thread."
             )
@@ -866,13 +905,16 @@ class SlackSocketBridge:
             await self.start_conversation()
             conv = self.get_conversation()
             turn = conv.turn + 1
-            conv.submit(prompt)
+            text = slack_to_plain(prompt)
+            conv.submit(text)
         except ValueError as exc:
-            await self._post_message(target, f"⚠️ {mrkdwn_escape(exc)}")
+            # A failed startup explains itself better than "not ready".
+            reason = self.get_conversation().state().get("error") or exc
+            await self._post_message(target, f"⚠️ {mrkdwn_escape(reason)}")
             return
         # Bound only after submit succeeds, to the turn it started.
         self.active_target = target
-        self._slack_turn = (turn, prompt)
+        self._slack_turn = (turn, text)
 
     async def _handle_interactive(self, payload: dict[str, Any]) -> None:
         if payload.get("type") != "block_actions":
@@ -993,13 +1035,20 @@ class SlackSocketBridge:
             await self._poll_thread(cid, thread_ts)
 
     async def _poll_history(self, cid: str) -> None:
-        hist = await self._poll_get(
-            "conversations.history", {"channel": cid, "limit": 6}
-        )
+        # After the first look, read everything newer than the last message
+        # seen, so a burst between polls (or a 429 back-off) is not dropped.
+        cursor = self._history_cursor.get(cid)
+        params: dict[str, Any] = {"channel": cid, "limit": 100 if cursor else 6}
+        if cursor:
+            params["oldest"] = cursor
+        hist = await self._poll_get("conversations.history", params)
         raw_msgs = hist.get("messages") if hist else None
         if not isinstance(raw_msgs, list):
             return
         msgs = [m for m in reversed(raw_msgs) if isinstance(m, dict)]
+        newest = max((str(m.get("ts", "")) for m in msgs), default="", key=_ts_key)
+        if newest and _ts_key(newest) > _ts_key(cursor or "0"):
+            self._history_cursor[cid] = newest
         if cid not in self.initialized_channels:
             self.initialized_channels.add(cid)
             # Mark historical messages as seen, except the latest unanswered

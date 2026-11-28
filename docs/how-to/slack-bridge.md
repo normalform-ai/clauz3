@@ -44,7 +44,8 @@ server, and its tokens never reach the agent.
 ## Use it
 
 - Mention the bot (`@clauz3 list the files in this repo`), or send it a direct
-  message. The reply appears in the same thread. Only turns started from Slack
+  message. In a channel every prompt needs the mention, thread replies
+  included. The reply appears in the same thread. Only turns started from Slack
   are posted there; turns you start in the browser stay in the browser.
 - `status` shows the workspace, whether the agent is busy, and the active
   libraries. `stop` ends the current conversation. `new` starts a fresh one,
