@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from clauz3.approvals.decisions import Decision
+from clauz3.approvals.service import create_approval_app
 from clauz3.credentials import set_credential
+from clauz3.sessions.chat import ChatConfig
 from clauz3.sessions.slack_bridge import (
     ACTION_APPROVE_ONCE,
     ACTION_APPROVE_REMEMBER,
     ACTION_REJECT,
+    MAX_MESSAGE_TEXT,
+    SlackBridgeError,
     SlackSocketBridge,
+    SlackThreadTarget,
     build_approval_blocks,
     parse_text_approval_decision,
     resolve_slack_bridge_config,
@@ -224,66 +234,6 @@ def test_bridge_routes_operator_mention_and_streams_reply() -> None:
     asyncio.run(run())
 
 
-def test_status_reply_never_posts_the_web_ui_sign_in_link(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The sign-in URL carries the approver key, so it must stay out of Slack."""
-    monkeypatch.setattr(
-        "clauz3.approvals.login_links.login_url",
-        lambda port=None: "http://127.0.0.1:8765/ui/login?key=approver-secret",
-    )
-
-    async def run() -> None:
-        conv = _DummyConversation()
-        posted: list[dict[str, Any]] = []
-
-        async def noop() -> None:
-            pass
-
-        bridge = SlackSocketBridge(
-            app_token=None,
-            bot_token="xoxb-test",
-            operator_user_id="U_OP",
-            get_conversation=lambda: conv,
-            start_conversation=noop,
-            new_conversation=noop,
-            list_requests=lambda: [],
-            decide_request=lambda _req, _dec: {},
-        )
-        bridge.bot_user_id = "U_BOT"
-
-        async def fake_api(
-            method: str,
-            payload: dict[str, Any] | None = None,
-            *,
-            token: str | None = None,
-        ) -> dict[str, Any]:
-            posted.append(payload or {})
-            return {"ok": True, "ts": "1731620099.000200", "channel": "C_CHAN"}
-
-        bridge._api = fake_api  # type: ignore[method-assign]
-        await bridge.handle_socket_envelope(
-            {
-                "type": "events_api",
-                "payload": {
-                    "event": {
-                        "type": "app_mention",
-                        "user": "U_OP",
-                        "channel": "C_CHAN",
-                        "ts": "1731620001.000100",
-                        "text": "<@U_BOT> status",
-                    }
-                },
-            }
-        )
-        assert len(posted) == 1
-        assert "*Workspace:*" in posted[0]["text"]
-        assert "approver-secret" not in str(posted)
-        assert "xoxb-test" not in str(posted)
-
-    asyncio.run(run())
-
-
 def test_bridge_posts_approval_card_and_handles_operator_button_decision() -> None:
     async def run() -> None:
         conv = _DummyConversation()
@@ -335,7 +285,7 @@ def test_bridge_posts_approval_card_and_handles_operator_button_decision() -> No
         # Syncing pending approvals opens operator DM and posts the card
         await bridge.sync_approval_cards()
         assert [c[0] for c in api_calls] == ["conversations.open", "chat.postMessage"]
-        assert "req-abc" in bridge.posted_Interactive_cards
+        assert "req-abc" in bridge.posted_cards
 
         # Non-operator click is ignored
         await bridge.handle_socket_envelope(
@@ -388,119 +338,394 @@ def test_parse_text_approval_decision() -> None:
     assert parse_text_approval_decision("what files are in this repo?") is None
 
 
-def test_poll_channels_once_discovers_mention_and_text_approval() -> None:
-    async def run() -> None:
-        conv = _DummyConversation()
-        decisions: list[tuple[str, Decision]] = []
-        pending_records: list[dict[str, Any]] = []
-        thread_replies: list[dict[str, Any]] = []
+def _pending(request_id: str) -> dict[str, Any]:
+    return {
+        "request_id": request_id,
+        "status": "pending",
+        "target": "main",
+        "guarantees": [],
+        "contract_descriptions": {},
+        "program": "def main():\n    pass\n",
+        "profile_eligible": True,
+    }
 
-        def decide(req_id: str, decision: Decision) -> dict[str, Any]:
-            decisions.append((req_id, decision))
-            for r in pending_records:
-                if r["request_id"] == req_id:
-                    r["status"] = "approved"
-            return {"decision": decision.value}
 
-        bridge = SlackSocketBridge(
-            app_token=None,
-            bot_token="xoxb-test",
-            operator_user_id="U_OP",
-            get_conversation=lambda: conv,
-            start_conversation=lambda: asyncio.sleep(0),
-            new_conversation=lambda: asyncio.sleep(0),
-            list_requests=lambda: pending_records,
-            decide_request=decide,
-        )
-        bridge.bot_user_id = "U_BOT"
+class _FakeSlack:
+    """Records Web API calls; hands out a fresh ``ts`` for each post."""
 
-        import time
+    def __init__(self, *, dm: str | None = "D_OP") -> None:
+        self.dm = dm
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.history: dict[str, list[dict[str, Any]]] = {}
+        self.replies: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self._next = 0
 
-        recent_ts = f"{time.time() - 5.0:.6f}"
-        older_ts = f"{time.time() - 10.0:.6f}"
-        thread_replies.append(
-            {
-                "user": "U_OP",
-                "ts": recent_ts,
-                "thread_ts": recent_ts,
-                "text": "<@U_BOT> what files are in this repo?",
+    def posts(self) -> list[dict[str, Any]]:
+        return [p for m, p in self.calls if m == "chat.postMessage"]
+
+    async def api(
+        self,
+        method: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append((method, payload or {}))
+        if method == "conversations.open":
+            if self.dm is None:
+                raise SlackBridgeError("Slack conversations.open failed: missing_scope")
+            return {"ok": True, "channel": {"id": self.dm}}
+        self._next += 1
+        return {"ok": True, "ts": f"1731620000.{self._next:06d}"}
+
+    async def api_get(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        params = params or {}
+        if method == "conversations.list":
+            return {
+                "ok": True,
+                "channels": [
+                    {"id": cid, "is_member": True} for cid in sorted(self.history)
+                ],
             }
+        if method == "conversations.history":
+            return {"ok": True, "messages": self.history[params["channel"]]}
+        if method == "conversations.replies":
+            key = (params["channel"], params["ts"])
+            return {"ok": True, "messages": self.replies.get(key, [])}
+        return {"ok": True}
+
+
+def _bridge(
+    slack: _FakeSlack,
+    records: list[dict[str, Any]],
+    decide: Any,
+    conv: _DummyConversation | None = None,
+    new_conversation: Any = None,
+) -> SlackSocketBridge:
+    conversation = conv or _DummyConversation()
+
+    async def noop() -> None:
+        pass
+
+    bridge = SlackSocketBridge(
+        app_token=None,
+        bot_token="xoxb-test",
+        operator_user_id="U_OP",
+        get_conversation=lambda: conversation,
+        start_conversation=noop,
+        new_conversation=new_conversation or noop,
+        list_requests=lambda: records,
+        decide_request=decide,
+    )
+    bridge.bot_user_id = "U_BOT"
+    bridge._api = slack.api  # type: ignore[method-assign]
+    bridge._api_get = slack.api_get  # type: ignore[method-assign]
+    return bridge
+
+
+def _message(text: str, ts: str, **extra: Any) -> dict[str, Any]:
+    return {"type": "message", "user": "U_OP", "ts": ts, "text": text, **extra}
+
+
+def test_text_decision_counts_only_in_its_own_cards_thread() -> None:
+    """Chat elsewhere never decides, and a reply decides only its card."""
+
+    async def run() -> None:
+        slack = _FakeSlack()
+        records = [_pending("req-a"), _pending("req-b")]
+        decisions: list[tuple[str, Decision]] = []
+
+        def decide(request_id: str, decision: Decision) -> dict[str, Any]:
+            decisions.append((request_id, decision))
+            return {}
+
+        conv = _DummyConversation()
+        bridge = _bridge(slack, records, decide, conv)
+        await bridge.sync_approval_cards()
+        card_a = bridge.posted_cards["req-a"]
+        card_b = bridge.posted_cards["req-b"]
+        assert card_a[0] == card_b[0] == "D_OP"
+
+        # A decision word outside a card thread is ordinary chat.
+        await bridge._handle_slack_event(
+            _message("approve", "1731629000.000001", channel="C_GENERAL")
+        )
+        await bridge._handle_slack_event(
+            _message("<@U_BOT> ok", "1731629000.000002", channel="C_GENERAL")
+        )
+        assert decisions == []
+
+        # A reply in A's thread decides A, not the newer B.
+        await bridge._handle_slack_event(
+            _message(
+                "approve",
+                "1731629000.000003",
+                channel="D_OP",
+                channel_type="im",
+                thread_ts=card_a[1],
+            )
+        )
+        assert decisions == [("req-a", Decision.APPROVED_ONCE)]
+        assert "req-a" not in bridge.posted_cards
+        assert "req-b" in bridge.posted_cards
+
+        # Other text in B's thread gets a hint and never reaches the agent.
+        await bridge._handle_slack_event(
+            _message(
+                "what does this do?",
+                "1731629000.000004",
+                channel="D_OP",
+                channel_type="im",
+                thread_ts=card_b[1],
+            )
+        )
+        assert decisions == [("req-a", Decision.APPROVED_ONCE)]
+        assert conv.submitted == ["ok"]
+        assert "Reply `approve`" in slack.posts()[-1]["text"]
+
+    asyncio.run(run())
+
+
+def test_cards_never_fall_back_to_a_shared_channel() -> None:
+    async def run() -> None:
+        slack = _FakeSlack(dm=None)
+        slack.history["C_GENERAL"] = []
+        bridge = _bridge(slack, [_pending("req-a")], lambda _r, _d: {})
+        await bridge._refresh_member_channels()
+        assert bridge.member_channels == ["C_GENERAL"]
+        bridge.active_target = SlackThreadTarget("C_GENERAL", "1731620000.000001")
+
+        await bridge.sync_approval_cards()
+        await bridge.sync_approval_cards()
+
+        assert bridge.posted_cards == {}
+        posts = slack.posts()
+        assert len(posts) == 1
+        assert "blocks" not in posts[0]
+        assert "def main" not in posts[0]["text"]
+        assert "im:write" in posts[0]["text"]
+
+    asyncio.run(run())
+
+
+def test_refused_decision_is_reported_in_the_card_thread() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+
+        def decide(_request_id: str, _decision: Decision) -> dict[str, Any]:
+            raise HTTPException(409, "this request has already been decided")
+
+        conv = _DummyConversation()
+        bridge = _bridge(slack, [_pending("req-a")], decide, conv)
+        await bridge.sync_approval_cards()
+        channel, card_ts, _ = bridge.posted_cards["req-a"]
+
+        await bridge._handle_slack_event(
+            _message("always", "1731629000.000001", channel=channel, thread_ts=card_ts)
         )
 
-        async def fake_api_get(
-            method: str,
-            params: dict[str, Any] | None = None,
-            *,
-            token: str | None = None,
-        ) -> dict[str, Any]:
-            if method == "conversations.list":
-                return {
-                    "ok": True,
-                    "channels": [{"id": "C_NEW", "is_member": True}],
-                }
-            if method == "conversations.history":
-                return {
-                    "ok": True,
-                    "messages": [
-                        {
-                            "user": "U_OP",
-                            "ts": recent_ts,
-                            "text": "<@U_BOT> what files are in this repo?",
-                        },
-                        {
-                            "user": "U_OP",
-                            "ts": older_ts,
-                            "text": "<@U_BOT> status",
-                        },
-                    ],
-                }
-            if method == "conversations.replies":
-                return {
-                    "ok": True,
-                    "messages": list(thread_replies),
-                }
-            return {"ok": True}
+        last = slack.posts()[-1]
+        assert last["thread_ts"] == card_ts
+        assert "already been decided" in last["text"]
+        assert conv.submitted == []
+        assert "req-a" in bridge.posted_cards
 
-        async def fake_api(
-            method: str,
-            payload: dict[str, Any] | None = None,
-            *,
-            token: str | None = None,
-        ) -> dict[str, Any]:
-            return {"ok": True, "ts": "1731620999.000100", "channel": "C_NEW"}
+    asyncio.run(run())
 
-        bridge._api_get = fake_api_get  # type: ignore[method-assign]
-        bridge._api = fake_api  # type: ignore[method-assign]
 
-        # First poll processes the latest unanswered mention and marks older as seen
+def test_poll_finds_mentions_and_card_replies_and_survives_failures() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        records: list[dict[str, Any]] = []
+        decisions: list[tuple[str, Decision]] = []
+
+        def decide(request_id: str, decision: Decision) -> dict[str, Any]:
+            decisions.append((request_id, decision))
+            return {}
+
+        async def refuse_new() -> None:
+            raise ValueError("Wait for the action to finish or send `stop` first")
+
+        conv = _DummyConversation()
+        bridge = _bridge(slack, records, decide, conv, new_conversation=refuse_new)
+        recent = f"{time.time() - 5.0:.6f}"
+        older = f"{time.time() - 60.0:.6f}"
+        slack.history["C_NEW"] = [
+            _message("<@U_BOT> what files are in this repo?", recent),
+            _message("<@U_BOT> status", older),
+        ]
+
+        # First poll answers only the latest unanswered mention.
         await bridge.poll_channels_once()
         assert conv.submitted == ["what files are in this repo?"]
-        assert ("C_NEW", recent_ts) in bridge.seen_events
-        assert ("C_NEW", older_ts) in bridge.seen_events
 
-        # Add a pending approval card and an "approve" reply -> next poll resolves it
-        pending_records.append(
-            {
-                "request_id": "req-thread-1",
-                "status": "pending",
-                "target": "main",
-                "guarantees": [],
-                "contract_descriptions": {},
-                "program": "def main():\n    pass\n",
-                "profile_eligible": True,
-            }
-        )
-        await bridge.sync_approval_cards()
-        thread_replies.append(
-            {
-                "user": "U_OP",
-                "ts": f"{time.time() - 1.0:.6f}",
-                "thread_ts": recent_ts,
-                "text": "approve",
-            }
+        # A refused `new` is reported, not raised out of the poll.
+        slack.history["C_NEW"].insert(
+            0, _message("<@U_BOT> new", f"{time.time() - 2.0:.6f}")
         )
         await bridge.poll_channels_once()
-        assert decisions == [("req-thread-1", Decision.APPROVED_ONCE)]
+        assert "send `stop` first" in slack.posts()[-1]["text"]
+
+        # A reply in the card's DM thread is found by polling and decides it.
+        records.append(_pending("req-1"))
+        await bridge.sync_approval_cards()
+        channel, card_ts, _ = bridge.posted_cards["req-1"]
+        slack.replies[(channel, card_ts)] = [
+            {"user": "U_BOT", "bot_id": "B1", "ts": card_ts, "text": "card"},
+            _message("reject", f"{time.time() - 1.0:.6f}", thread_ts=card_ts),
+        ]
+        await bridge.poll_channels_once()
+        assert decisions == [("req-1", Decision.REJECTED)]
         assert conv.submitted == ["what files are in this repo?"]
 
     asyncio.run(run())
+
+
+def test_poll_loop_keeps_running_after_an_unexpected_error(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run() -> None:
+        calls = 0
+
+        def flaky() -> list[dict[str, Any]]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("boom")
+            bridge._closed = True
+            return []
+
+        bridge = _bridge(_FakeSlack(), [], lambda _r, _d: {})
+        bridge.list_requests = flaky
+        sleeps: list[float] = []
+
+        async def fast_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        monkeypatch.setattr("clauz3.sessions.slack_bridge.asyncio.sleep", fast_sleep)
+        await bridge._poll_loop()
+        monkeypatch.undo()
+        assert calls >= 2
+        assert "Slack poll failed" in caplog.text
+
+    asyncio.run(run())
+
+
+def test_long_turn_output_is_split_across_messages() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        bridge = _bridge(slack, [], lambda _r, _d: {})
+        bridge.active_target = SlackThreadTarget("C_CHAN", "1731620000.000001")
+        line = "x" * 100
+        text = "\n".join([line] * 80)
+        await bridge.handle_conversation_event(
+            {
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": text},
+                    }
+                },
+            }
+        )
+        await bridge.handle_conversation_event({"method": "clauz3/turn_end"})
+        posts = slack.posts()
+        assert len(posts) == 3
+        assert all(len(p["text"]) <= MAX_MESSAGE_TEXT for p in posts)
+        assert "\n".join(p["text"] for p in posts) == text
+
+    asyncio.run(run())
+
+
+def test_status_reply_posts_only_workspace_state() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        bridge = _bridge(slack, [], lambda _r, _d: {})
+        await bridge._handle_slack_event(
+            _message("<@U_BOT> status", "1731620001.000100", channel="C_CHAN")
+        )
+        (post,) = slack.posts()
+        assert post["text"].splitlines() == [
+            "*Workspace:* `/Users/cjm/repos/stuff`",
+            "*Status:* `idle` (turn 0)",
+            "*Libraries:* `filesystem, slack`",
+        ]
+
+    asyncio.run(run())
+
+
+ROOT = Path(__file__).resolve().parents[1]
+EMAIL = ROOT / "examples/email"
+
+
+def _chat_config(tmp_path: Path) -> ChatConfig:
+    return ChatConfig(
+        command=[sys.executable, str(ROOT / "tests/fixtures/workspace_agent.py")],
+        cwd=str(EMAIL),
+        bridge=[sys.executable, "-P", "-m", "clauz3.sessions.tools", str(EMAIL)],
+        runner_env={},
+        status_file=str(tmp_path / "runs.json"),
+        libraries=["email"],
+    )
+
+
+class _RecordingBridge:
+    instances: list[_RecordingBridge] = []
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.closed = False
+        self.running = threading.Event()
+        _RecordingBridge.instances.append(self)
+
+    async def run_forever(self) -> None:
+        self.running.set()
+        await asyncio.Event().wait()
+
+    async def handle_conversation_event(self, message: dict[str, Any]) -> None:
+        pass
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("flag", ["1", "", "0"])
+def test_session_server_runs_the_bridge_only_when_opted_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """The lifespan hands the bridge the approval service's own hooks."""
+    monkeypatch.setenv("CLAUZ3_SLACK_BRIDGE", flag)
+    monkeypatch.setattr(
+        "clauz3.sessions.chat.resolve_slack_bridge_config",
+        lambda: (None, "xoxb-test", "U_OP"),
+    )
+    monkeypatch.setattr("clauz3.sessions.chat.SlackSocketBridge", _RecordingBridge)
+    _RecordingBridge.instances.clear()
+    app = create_approval_app(
+        auth_token="submit", decision_token="decide", chat_config=_chat_config(tmp_path)
+    )
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1)):
+        if flag != "1":
+            assert _RecordingBridge.instances == []
+            return
+        for _ in range(200):
+            if (
+                _RecordingBridge.instances
+                and _RecordingBridge.instances[0].running.is_set()
+            ):
+                break
+            time.sleep(0.01)
+        (bridge,) = _RecordingBridge.instances
+        assert bridge.kwargs["operator_user_id"] == "U_OP"
+        assert bridge.kwargs["list_requests"]() == []
+        with pytest.raises(HTTPException) as refused:
+            bridge.kwargs["decide_request"]("missing", Decision.APPROVED_ONCE)
+        assert refused.value.status_code == 404
+    assert bridge.closed

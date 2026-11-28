@@ -1,0 +1,61 @@
+# Drive a session from Slack
+
+The Slack bridge connects a running `clauz3 ui` session to Slack. You can then
+prompt the agent by mentioning the bot, read its replies in the thread, and
+approve or reject proofs from a direct message. The bridge runs in the session
+server, and its tokens never reach the agent.
+
+## Turn it on
+
+1. Create a Slack app with a bot token (`xoxb-…`). It needs the
+   `app_mentions:read`, `channels:history`, `groups:history`, `im:history`,
+   `chat:write`, `channels:read`, `groups:read` and `im:write` scopes.
+   Optionally, enable Socket Mode and create an app-level token (`xapp-…`)
+   with `connections:write`. Without one, the bridge polls the bot's channels
+   once a second.
+2. Save the tokens and your own Slack member ID:
+
+    ```
+    clauz3 credentials set SLACK_BOT_TOKEN
+    clauz3 credentials set SLACK_APP_TOKEN      # optional, for Socket Mode
+    clauz3 credentials set SLACK_OPERATOR_USER_ID
+    ```
+
+    If you leave out `SLACK_OPERATOR_USER_ID`, the bridge falls back to the
+    owner of `SLACK_USER_TOKEN`, found with `auth.test`. Setting the ID
+    explicitly is better: it does not depend on a token that Slack tools
+    libraries also use.
+
+3. Start the session server with the bridge enabled:
+
+    ```
+    CLAUZ3_SLACK_BRIDGE=1 clauz3 ui
+    ```
+
+    The bridge is off unless `CLAUZ3_SLACK_BRIDGE=1` is set, even when the
+    tokens are saved for a Slack tools library.
+
+## Use it
+
+- Mention the bot (`@clauz3 list the files in this repo`), or send it a direct
+  message. The reply appears in the same thread.
+- `status` shows the workspace, whether the agent is busy, and the active
+  libraries. `stop` ends the current conversation. `new` starts a fresh one,
+  unless a browser tab has the workspace open; in that case use the tab.
+- Approval requests arrive as cards in your direct message with the bot. Use
+  the card's buttons, or reply in that card's own thread with `approve`,
+  `always`, or `reject`. Words posted anywhere else never count as decisions.
+
+## Security
+
+- Only the operator's Slack user can prompt the agent or record a decision.
+  Messages and clicks from anyone else are ignored.
+- Cards contain the program source, so they go only to your direct message
+  with the bot. If the bot cannot open that conversation, it says so in your
+  thread and you decide in the web UI.
+- Nothing the bridge posts contains a token or the web UI sign-in link.
+- Text decisions are ordinary Slack messages from your account. A program that
+  can post as you, for example through a Slack library using
+  `SLACK_USER_TOKEN`, could also reply in a card thread. Keep such programs'
+  contracts limited to the channels they need, and use the card buttons when
+  Interactivity is enabled.

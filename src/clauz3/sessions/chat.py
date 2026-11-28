@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -42,7 +43,11 @@ from clauz3.sessions import providers
 from clauz3.sessions.files import browse
 from clauz3.sessions.history import ConversationStore
 from clauz3.sessions.runs import STATUS_FILE_ENV
-from clauz3.sessions.slack_bridge import SlackSocketBridge, resolve_slack_bridge_config
+from clauz3.sessions.slack_bridge import (
+    SlackBridgeError,
+    SlackSocketBridge,
+    resolve_slack_bridge_config,
+)
 from clauz3.sessions.workspaces import Workspaces
 from clauz3.source import SourceError
 
@@ -53,6 +58,8 @@ HISTORY_NOTICE = (
     "Transcript storage limit reached. This action can finish, but later output "
     "will not be saved. Start a new conversation before sending another prompt."
 )
+logger = logging.getLogger(__name__)
+
 SESSION_TOOLS = tuple(
     f"mcp__clauz3__{name}"
     for name in ("run", "status", "tools", "libraries", "list_skills", "read_skill")
@@ -1226,32 +1233,81 @@ def install_chat(
     slack_observer: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
 
     async def start_new_conversation_from_bridge() -> None:
-        nonlocal conversation
-        await conversation.close()
-        Path(config.status_file).unlink(missing_ok=True)
-        conversation = Conversation(
-            selected_config(None).model_copy(update={"prompt": None}), store, None
-        )
-        conversation.observers.add(slack_observer)
-        app.state.conversation = conversation
+        """Slack's ``new``: the same guards as the browser's New button.
+
+        An attached tab owns the replace path (its queue and startup task), so
+        the bridge refuses rather than swap the conversation underneath it.
+        """
+        nonlocal conversation, replacing
         if attached_tab is not None:
-            with suppress(Exception):
-                await attached_tab.send_json(
-                    {
-                        "method": "clauz3/restore",
-                        "params": {
-                            "history": conversation.history,
-                            **conversation.state(),
-                        },
-                    }
-                )
+            raise ValueError(
+                "This workspace is open in a browser tab; start a new "
+                "conversation there"
+            )
+        if switching or replacing or (manager and manager.busy):
+            raise ValueError("Wait for the workspace or library operation to finish")
+        if conversation.busy or any(
+            r.get("phase") not in TERMINAL_PHASES for r in conversation.runs()
+        ):
+            raise ValueError("Wait for the action to finish or send `stop` first")
+        replacing = True
+        try:
+            await conversation.close()
+            Path(config.status_file).unlink(missing_ok=True)
+            conversation = Conversation(
+                selected_config(None).model_copy(update={"prompt": None}), store, None
+            )
+            conversation.observers.add(slack_observer)
+            app.state.conversation = conversation
+        finally:
+            replacing = False
         await conversation.start()
+
+    async def run_slack_bridge(
+        list_requests: Callable[[], list[dict[str, Any]]],
+        decide_request: Callable[[str, Decision], dict[str, Any]],
+    ) -> None:
+        # Resolved here, not in the lifespan, so Slack's auth.test never delays
+        # UI startup.
+        slack_config = await asyncio.to_thread(resolve_slack_bridge_config)
+        if slack_config is None:
+            logger.warning(
+                "CLAUZ3_SLACK_BRIDGE=1 but SLACK_BOT_TOKEN and an operator "
+                "(SLACK_OPERATOR_USER_ID or SLACK_USER_TOKEN) are not configured"
+            )
+            return
+        app_token, bot_token, operator_user_id = slack_config
+        bridge = SlackSocketBridge(
+            app_token=app_token,
+            bot_token=bot_token,
+            operator_user_id=operator_user_id,
+            get_conversation=lambda: conversation,
+            start_conversation=lambda: conversation.start(),
+            new_conversation=start_new_conversation_from_bridge,
+            list_requests=list_requests,
+            decide_request=decide_request,
+        )
+
+        async def forward_events() -> None:
+            while True:
+                message = await slack_observer.get()
+                try:
+                    await bridge.handle_conversation_event(message)
+                except SlackBridgeError:
+                    logger.exception("Posting a conversation event to Slack failed")
+
+        forwarder = asyncio.create_task(forward_events())
+        try:
+            await bridge.run_forever()
+        finally:
+            forwarder.cancel()
+            await asyncio.gather(forwarder, return_exceptions=True)
+            await bridge.close()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[Any]:
         nonlocal conversation, config, store, manager
-        slack_bridge: SlackSocketBridge | None = None
-        slack_tasks: list[asyncio.Task[None]] = []
+        slack_task: asyncio.Task[None] | None = None
         async with previous_lifespan(app) as state:
             try:
                 workspaces.remember(Path(config.cwd))
@@ -1298,41 +1354,21 @@ def install_chat(
                 conversation = Conversation(selected_config(saved), store, saved)
                 conversation.observers.add(slack_observer)
                 app.state.conversation = conversation
-                if os.environ.get("CLAUZ3_SLACK_BRIDGE", "").strip() != "0":
-                    slack_cfg = await asyncio.to_thread(resolve_slack_bridge_config)
-                    if slack_cfg is not None:
-                        app_tok, bot_tok, op_uid = slack_cfg
-                        slack_bridge = SlackSocketBridge(
-                            app_token=app_tok,
-                            bot_token=bot_tok,
-                            operator_user_id=op_uid,
-                            get_conversation=lambda: conversation,
-                            start_conversation=lambda: conversation.start(),
-                            new_conversation=start_new_conversation_from_bridge,
-                            list_requests=list_approval_requests or (lambda: []),
-                            decide_request=decide_approval_request
-                            or (lambda _req_id, _dec: {}),
+                if (
+                    os.environ.get("CLAUZ3_SLACK_BRIDGE", "").strip() == "1"
+                    and list_approval_requests is not None
+                    and decide_approval_request is not None
+                ):
+                    slack_task = asyncio.create_task(
+                        run_slack_bridge(
+                            list_approval_requests, decide_approval_request
                         )
-
-                        async def forward_slack_events(
-                            bridge: SlackSocketBridge,
-                        ) -> None:
-                            while True:
-                                msg = await slack_observer.get()
-                                await bridge.handle_conversation_event(msg)
-
-                        slack_tasks = [
-                            asyncio.create_task(slack_bridge.run_forever()),
-                            asyncio.create_task(forward_slack_events(slack_bridge)),
-                        ]
+                    )
                 yield state
             finally:
-                if slack_bridge is not None:
-                    await slack_bridge.close()
-                for t in slack_tasks:
-                    t.cancel()
-                if slack_tasks:
-                    await asyncio.gather(*slack_tasks, return_exceptions=True)
+                if slack_task is not None:
+                    slack_task.cancel()
+                    await asyncio.gather(slack_task, return_exceptions=True)
                 await conversation.close()
                 if manager and not manager.busy:
                     manager.discard()

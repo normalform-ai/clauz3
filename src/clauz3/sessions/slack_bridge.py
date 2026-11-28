@@ -13,6 +13,9 @@ Security invariants:
   ``auth.test``) can submit prompts or approve/reject proof requests.
 - Untrusted workspace members cannot trigger agent turns or record approval
   decisions.
+- Approval cards go only to the operator's direct message. A text decision
+  counts only as a reply in its card's own thread and decides that card.
+- The bridge runs only when ``CLAUZ3_SLACK_BRIDGE=1``.
 - Secrets read from the credential store (``SLACK_APP_TOKEN``,
   ``SLACK_BOT_TOKEN``, ``SLACK_USER_TOKEN``) stay in the session service
   process and never enter the agent environment. Tokens exported in the
@@ -26,17 +29,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from http.client import HTTPException as HTTPClientError
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import websockets
+from fastapi import HTTPException
 
 from clauz3.approvals.decisions import Decision
 from clauz3.credentials import get_credential
@@ -48,6 +54,9 @@ RECENT_UNANSWERED_WINDOW_SECONDS = 600.0
 ACTION_APPROVE_ONCE = "clauz3_approve_once"
 ACTION_APPROVE_REMEMBER = "clauz3_approve_remember"
 ACTION_REJECT = "clauz3_reject"
+MAX_MESSAGE_TEXT = 3500
+
+logger = logging.getLogger(__name__)
 
 
 class SlackBridgeError(RuntimeError):
@@ -113,7 +122,7 @@ def _execute_slack_request(method: str, req: Request) -> dict[str, Any]:
     try:
         with urlopen(req, timeout=DEFAULT_HTTP_TIMEOUT) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
-    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+    except (HTTPError, URLError, HTTPClientError, TimeoutError, OSError) as exc:
         raise SlackBridgeError(f"Slack {method} request failed: {exc}") from exc
     try:
         data = json.loads(raw)
@@ -135,25 +144,44 @@ def strip_bot_mention(text: str, bot_user_id: str) -> str:
 
 
 def parse_text_approval_decision(text: str) -> tuple[Decision, str] | None:
-    """Parse a plain-text reply such as ``approve``, ``always``, or ``reject``."""
+    """Parse a reply such as ``approve``, ``always``, or ``reject``.
+
+    Only explicit decision words count, so ordinary chat ("ok", "yes", "no")
+    is never mistaken for a decision.
+
+    >>> parse_text_approval_decision("Approve.")[0].name
+    'APPROVED_ONCE'
+    >>> parse_text_approval_decision("ok") is None
+    True
+    """
     normalized = text.strip().lower().rstrip(".!")
-    if normalized in {
-        "approve",
-        "approved",
-        "approve once",
-        "allow",
-        "allow once",
-        "ok",
-        "lgtm",
-        "yes",
-        "y",
-    }:
+    if normalized in {"approve", "approved", "approve once", "allow once"}:
         return (Decision.APPROVED_ONCE, "✅ *Approved once*")
-    if normalized in {"always", "always allow", "always approve", "remember"}:
+    if normalized in {"always", "always allow", "always approve"}:
         return (Decision.APPROVED_REMEMBER, "✅ *Always allowed*")
-    if normalized in {"reject", "rejected", "deny", "no", "n"}:
+    if normalized in {"reject", "rejected", "deny"}:
         return (Decision.REJECTED, "❌ *Rejected*")
     return None
+
+
+def split_message(text: str, limit: int = MAX_MESSAGE_TEXT) -> list[str]:
+    r"""Split ``text`` into Slack-sized pieces, preferring line breaks.
+
+    >>> split_message("a\nb\nc", limit=3)
+    ['a\nb', 'c']
+    >>> split_message("abcdef", limit=4)
+    ['abcd', 'ef']
+    """
+    pieces: list[str] = []
+    while len(text) > limit:
+        cut = text.rfind("\n", 0, limit + 1)
+        if cut <= 0:
+            cut = limit
+        pieces.append(text[:cut])
+        text = text[cut:].lstrip("\n")
+    if text:
+        pieces.append(text)
+    return pieces
 
 
 def build_approval_blocks(
@@ -256,7 +284,7 @@ def build_approval_blocks(
         )
 
     always_hint = (
-        ", **`always`** (always allow this contract)"
+        ", `always` (always allow this contract)"
         if record.get("profile_eligible") is True
         else ""
     )
@@ -267,7 +295,7 @@ def build_approval_blocks(
                 "type": "mrkdwn",
                 "text": (
                     "👉 *Reply in this thread:* "
-                    f"**`approve`** (allow once){always_hint}, or **`reject`**"
+                    f"`approve` (allow once){always_hint}, or `reject`"
                 ),
             },
         }
@@ -309,7 +337,11 @@ class SlackSocketBridge:
         self.member_channels: list[str] = []
         self._last_channel_refresh: float = 0.0
         self.turn_chunks: list[str] = []
-        self.posted_Interactive_cards: dict[str, tuple[str, str, dict[str, Any]]] = {}
+        # request_id -> (channel, card ts, record) for cards still pending.
+        self.posted_cards: dict[str, tuple[str, str, dict[str, Any]]] = {}
+        # Pending requests the operator was told about without a card.
+        self.uncarded_notices: set[str] = set()
+        self._cards_lock = asyncio.Lock()
         self._dm_channel: str | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._closed = False
@@ -358,26 +390,28 @@ class SlackSocketBridge:
             payload["blocks"] = blocks
         return await self._api("chat.postMessage", payload)
 
-    async def _default_target(self) -> SlackThreadTarget | None:
-        if self.active_target is not None:
-            return self.active_target
+    async def _approval_channel(self) -> str | None:
+        """The operator's direct-message channel, the only place cards go.
+
+        Cards carry program source and decision buttons, so they are never
+        posted to a shared channel, even when the DM cannot be opened.
+        """
         if self._dm_channel is None:
             try:
                 res = await self._api(
                     "conversations.open", {"users": self.operator_user_id}
                 )
-                channel_obj = res.get("channel")
-                if isinstance(channel_obj, dict) and isinstance(
-                    channel_obj.get("id"), str
-                ):
-                    self._dm_channel = channel_obj["id"]
-            except SlackBridgeError:
-                pass
-        if self._dm_channel:
-            return SlackThreadTarget(channel=self._dm_channel, thread_ts=None)
-        if self.member_channels:
-            return SlackThreadTarget(channel=self.member_channels[0], thread_ts=None)
-        return None
+            except SlackBridgeError as exc:
+                logger.warning("Cannot open a Slack DM with the operator: %s", exc)
+                return None
+            channel_obj = res.get("channel")
+            if isinstance(channel_obj, dict) and isinstance(channel_obj.get("id"), str):
+                self._dm_channel = channel_obj["id"]
+        return self._dm_channel
+
+    async def _post_text(self, target: SlackThreadTarget, text: str) -> None:
+        for piece in split_message(text):
+            await self._post_message(target, piece)
 
     async def handle_conversation_event(self, message: dict[str, Any]) -> None:
         """Process an event published by the active Clauz3 Conversation."""
@@ -397,15 +431,13 @@ class SlackSocketBridge:
             self.turn_chunks.clear()
             target = self.active_target
             if target is not None and text:
-                with suppress(SlackBridgeError):
-                    await self._post_message(target, text)
+                await self._post_text(target, text)
         elif method == "clauz3/notice":
             params = message.get("params")
             notice = params.get("text") if isinstance(params, dict) else None
             target = self.active_target
             if target is not None and isinstance(notice, str) and notice.strip():
-                with suppress(SlackBridgeError):
-                    await self._post_message(target, f"ℹ️ {notice.strip()}")
+                await self._post_text(target, f"ℹ️ {notice.strip()}")
         elif method == "clauz3/state":
             params = message.get("params")
             if isinstance(params, dict):
@@ -418,63 +450,92 @@ class SlackSocketBridge:
                     target = self.active_target
                     self.active_target = None
                     self.turn_chunks.clear()
-                    with suppress(SlackBridgeError):
-                        await self._post_message(target, f"⚠️ {err.strip()}")
+                    await self._post_text(target, f"⚠️ {err.strip()}")
             await self.sync_approval_cards()
 
     async def sync_approval_cards(self) -> None:
-        """Post Slack Block Kit cards for pending approvals and update decided ones."""
-        try:
-            requests = self.list_requests()
-        except Exception:
+        """Post cards for pending approvals and update decided ones.
+
+        The poll loop and the conversation forwarder both call this, so the
+        lock keeps one request from being carded twice.
+        """
+        async with self._cards_lock:
+            for record in self.list_requests():
+                request_id = str(record.get("request_id", ""))
+                if not request_id:
+                    continue
+                status = str(record.get("status", ""))
+                if status == "pending":
+                    if request_id not in self.posted_cards:
+                        await self._post_card(request_id, record)
+                elif request_id in self.posted_cards:
+                    channel, ts, saved_record = self.posted_cards.pop(request_id)
+                    label = {
+                        "approved": "✅ *Approved*",
+                        "denied": "❌ *Rejected*",
+                    }.get(status, f"ℹ️ *Status: {status}*")
+                    await self._update_card(channel, ts, saved_record, label)
+
+    async def _post_card(self, request_id: str, record: dict[str, Any]) -> None:
+        channel = await self._approval_channel()
+        if channel is None:
+            if request_id not in self.uncarded_notices and self.active_target:
+                self.uncarded_notices.add(request_id)
+                await self._post_message(
+                    self.active_target,
+                    "⚠️ A proof is awaiting approval, but Clauz3 could not open "
+                    "a direct message with you (the bot needs the `im:write` "
+                    "scope). Decide it in the web UI.",
+                )
             return
-        for record in requests:
-            request_id = str(record.get("request_id", ""))
-            if not request_id:
-                continue
-            status = str(record.get("status", ""))
-            if status == "pending" and request_id not in self.posted_Interactive_cards:
-                target = await self._default_target()
-                if target is None:
-                    continue
-                blocks = build_approval_blocks(record)
-                target_fn = record.get("target", "main")
-                try:
-                    resp = await self._post_message(
-                        target,
-                        f"Clauz3 proof awaiting approval ({target_fn})",
-                        blocks=blocks,
+        resp = await self._post_message(
+            SlackThreadTarget(channel=channel),
+            f"Clauz3 proof awaiting approval ({record.get('target', 'main')})",
+            blocks=build_approval_blocks(record),
+        )
+        ts = resp.get("ts")
+        if isinstance(ts, str) and ts:
+            # Text decisions count only as replies in this card's own thread.
+            self.posted_cards[request_id] = (channel, ts, record)
+            self.active_threads.add((channel, ts))
+
+    async def _update_card(
+        self, channel: str, ts: str, record: dict[str, Any], label: str
+    ) -> None:
+        await self._api(
+            "chat.update",
+            {
+                "channel": channel,
+                "ts": ts,
+                "text": label,
+                "blocks": build_approval_blocks(record, decided_label=label),
+            },
+        )
+
+    def _card_for_thread(self, channel: str, thread_ts: str) -> str | None:
+        for request_id, (card_channel, card_ts, _) in self.posted_cards.items():
+            if (card_channel, card_ts) == (channel, thread_ts):
+                return request_id
+        return None
+
+    async def _decide(self, request_id: str, decision: Decision, label: str) -> None:
+        """Record ``decision`` for ``request_id`` and mark its card decided."""
+        async with self._cards_lock:
+            card = self.posted_cards.get(request_id)
+            try:
+                self.decide_request(request_id, decision)
+            except HTTPException as exc:
+                if card is not None:
+                    channel, ts, _ = card
+                    await self._post_message(
+                        SlackThreadTarget(channel=channel, thread_ts=ts),
+                        f"⚠️ Could not record the decision: {exc.detail}",
                     )
-                except SlackBridgeError:
-                    continue
-                ts = resp.get("ts")
-                channel = resp.get("channel") or target.channel
-                if isinstance(ts, str) and isinstance(channel, str):
-                    self.posted_Interactive_cards[request_id] = (channel, ts, record)
-                    thread_key = target.thread_ts or ts
-                    self.active_threads.add((channel, thread_key))
-            elif status != "pending" and request_id in self.posted_Interactive_cards:
-                channel, ts, saved_record = self.posted_Interactive_cards.pop(
-                    request_id
-                )
-                label = (
-                    "✅ *Approved*"
-                    if status == "approved"
-                    else "❌ *Rejected*"
-                    if status == "rejected"
-                    else f"ℹ️ *Status: {status}*"
-                )
-                blocks = build_approval_blocks(saved_record, decided_label=label)
-                with suppress(SlackBridgeError):
-                    await self._api(
-                        "chat.update",
-                        {
-                            "channel": channel,
-                            "ts": ts,
-                            "text": f"Clauz3 proof {status}",
-                            "blocks": blocks,
-                        },
-                    )
+                return
+            if card is not None:
+                del self.posted_cards[request_id]
+                channel, ts, saved_record = card
+                await self._update_card(channel, ts, saved_record, label)
 
     async def handle_socket_envelope(self, envelope: dict[str, Any]) -> None:
         """Handle one decoded Socket Mode envelope after acknowledging it."""
@@ -488,44 +549,6 @@ class SlackSocketBridge:
                 await self._handle_slack_event(event)
         elif env_type == "interactive":
             await self._handle_interactive(payload)
-
-    async def _try_text_approval(self, prompt: str, user_id: str) -> bool:
-        """If a proof is pending and ``prompt`` is a decision word, apply it."""
-        parsed = parse_text_approval_decision(prompt)
-        if parsed is None:
-            return False
-        try:
-            requests = self.list_requests()
-        except Exception:
-            return False
-        pending = [r for r in requests if r.get("status") == "pending"]
-        if not pending:
-            return False
-        record = pending[-1]
-        request_id = str(record.get("request_id", ""))
-        if not request_id:
-            return False
-        decision, base_label = parsed
-        label = f"{base_label} by <@{user_id}>"
-        try:
-            self.decide_request(request_id, decision)
-        except Exception:
-            return False
-        card = self.posted_Interactive_cards.pop(request_id, None)
-        if card is not None:
-            channel, ts, saved_record = card
-            blocks = build_approval_blocks(saved_record, decided_label=label)
-            with suppress(SlackBridgeError):
-                await self._api(
-                    "chat.update",
-                    {
-                        "channel": channel,
-                        "ts": ts,
-                        "text": label,
-                        "blocks": blocks,
-                    },
-                )
-        return True
 
     async def _handle_slack_event(self, event: dict[str, Any]) -> None:
         if event.get("bot_id") or event.get("subtype"):
@@ -549,39 +572,44 @@ class SlackSocketBridge:
         if (channel, ts) in self.seen_events:
             return
 
-        is_mention = event_type == "app_mention" or (
-            bool(self.bot_user_id) and f"<@{self.bot_user_id}>" in raw_text
-        )
-        is_dm = channel_type == "im" or channel.startswith("D")
-        is_tracked_thread = (channel, thread_ts) in self.active_threads
-        is_channel_approval = (
-            bool(self.posted_Interactive_cards)
-            and parse_text_approval_decision(
-                strip_bot_mention(raw_text, self.bot_user_id)
-                if self.bot_user_id
-                else raw_text
-            )
-            is not None
-        )
-
-        if not (is_mention or is_dm or is_tracked_thread or is_channel_approval):
-            return
-
-        self.seen_events.add((channel, ts))
-
         prompt = (
             strip_bot_mention(raw_text, self.bot_user_id)
             if self.bot_user_id
             else raw_text
         )
+
+        # A reply in a card's thread decides that card's request and is
+        # never sent to the agent.
+        card_request = (
+            self._card_for_thread(channel, thread_ts) if thread_ts != ts else None
+        )
+        if card_request is not None:
+            self.seen_events.add((channel, ts))
+            parsed = parse_text_approval_decision(prompt)
+            if parsed is None:
+                await self._post_message(
+                    SlackThreadTarget(channel=channel, thread_ts=thread_ts),
+                    "Reply `approve`, `always`, or `reject` to decide this proof.",
+                )
+                return
+            decision, base_label = parsed
+            await self._decide(card_request, decision, f"{base_label} by <@{user}>")
+            return
+
+        is_mention = event_type == "app_mention" or (
+            bool(self.bot_user_id) and f"<@{self.bot_user_id}>" in raw_text
+        )
+        is_dm = channel_type == "im" or channel.startswith("D")
+        is_tracked_thread = (channel, thread_ts) in self.active_threads
+        if not (is_mention or is_dm or is_tracked_thread):
+            return
+
+        self.seen_events.add((channel, ts))
         if not prompt:
             return
 
         target = SlackThreadTarget(channel=channel, thread_ts=thread_ts)
         self.active_threads.add((channel, thread_ts))
-
-        if await self._try_text_approval(prompt, user):
-            return
 
         lowered = prompt.lower().strip().rstrip("?.!")
         conv = self.get_conversation()
@@ -589,17 +617,17 @@ class SlackSocketBridge:
             await conv.close()
             self.active_target = None
             self.turn_chunks.clear()
-            with suppress(SlackBridgeError):
-                await self._post_message(target, "🛑 Stopped the current conversation.")
+            await self._post_message(target, "🛑 Stopped the current conversation.")
             return
         if lowered in {"new", "reset"}:
-            await self.new_conversation()
+            try:
+                await self.new_conversation()
+            except ValueError as exc:
+                await self._post_message(target, f"⚠️ {exc}")
+                return
             self.active_target = target
             self.turn_chunks.clear()
-            with suppress(SlackBridgeError):
-                await self._post_message(
-                    target, "✨ Started a new Clauz3 conversation."
-                )
+            await self._post_message(target, "✨ Started a new Clauz3 conversation.")
             return
         if lowered == "status":
             state = conv.state()
@@ -610,8 +638,7 @@ class SlackSocketBridge:
                 f"*Status:* `{busy}` (turn {state.get('turn', 0)})",
                 f"*Libraries:* `{libs}`",
             ]
-            with suppress(SlackBridgeError):
-                await self._post_message(target, "\n".join(lines))
+            await self._post_message(target, "\n".join(lines))
             return
 
         try:
@@ -620,9 +647,8 @@ class SlackSocketBridge:
             self.active_target = target
             self.turn_chunks.clear()
             conv.submit(prompt)
-        except Exception as exc:
-            with suppress(SlackBridgeError):
-                await self._post_message(target, f"⚠️ {exc}")
+        except ValueError as exc:
+            await self._post_message(target, f"⚠️ {exc}")
 
     async def _handle_interactive(self, payload: dict[str, Any]) -> None:
         if payload.get("type") != "block_actions":
@@ -660,25 +686,7 @@ class SlackSocketBridge:
         if action_id not in decision_map:
             return
         decision, label = decision_map[action_id]
-        try:
-            self.decide_request(request_id, decision)
-        except Exception:
-            return
-
-        card = self.posted_Interactive_cards.pop(request_id, None)
-        if card is not None:
-            channel, ts, saved_record = card
-            blocks = build_approval_blocks(saved_record, decided_label=label)
-            with suppress(SlackBridgeError):
-                await self._api(
-                    "chat.update",
-                    {
-                        "channel": channel,
-                        "ts": ts,
-                        "text": label,
-                        "blocks": blocks,
-                    },
-                )
+        await self._decide(request_id, decision, label)
 
     async def _refresh_member_channels(self) -> None:
         now = time.monotonic()
@@ -779,10 +787,16 @@ class SlackSocketBridge:
                 )
 
     async def _poll_loop(self) -> None:
+        # One failed iteration (a Slack outage, a refused command) must not end
+        # polling for the rest of the session, so each is logged and retried.
         while not self._closed:
-            await self.sync_approval_cards()
-            await self.poll_channels_once()
-            await self.sync_approval_cards()
+            try:
+                await self.sync_approval_cards()
+                await self.poll_channels_once()
+                await self.sync_approval_cards()
+            except Exception:
+                logger.exception("Slack poll failed; retrying")
+                await asyncio.sleep(5.0)
             await asyncio.sleep(1.0)
 
     async def run_forever(self) -> None:
@@ -790,7 +804,8 @@ class SlackSocketBridge:
         try:
             auth = await self._api("auth.test")
             self.bot_user_id = str(auth.get("user_id", ""))
-        except SlackBridgeError:
+        except SlackBridgeError as exc:
+            logger.warning("Slack bridge not started: %s", exc)
             return
 
         poll_task = asyncio.create_task(self._poll_loop())
@@ -825,11 +840,15 @@ class SlackSocketBridge:
                             envelope_id = envelope.get("envelope_id")
                             if isinstance(envelope_id, str) and envelope_id:
                                 await ws.send(json.dumps({"envelope_id": envelope_id}))
-                            await self.handle_socket_envelope(envelope)
+                            try:
+                                await self.handle_socket_envelope(envelope)
+                            except SlackBridgeError:
+                                logger.exception("Slack event handling failed")
                 except asyncio.CancelledError:
                     raise
                 except Exception:
                     if not self._closed:
+                        logger.exception("Slack Socket Mode connection failed")
                         await asyncio.sleep(3.0)
         finally:
             poll_task.cancel()
