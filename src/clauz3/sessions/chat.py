@@ -43,6 +43,7 @@ from clauz3.sessions.bridges import (
     BridgeFactory,
     BridgeHost,
     DecideRequest,
+    Queued,
     bridge_factories,
     enabled_bridge_names,
     run_bridge,
@@ -246,6 +247,16 @@ class Conversation:
         self.library_changes: list[str] = (
             list(saved["state"].get("libraryChanges", [])) if saved else []
         )
+        # The mailbox: prompts waiting for the current turn (and its runs) to
+        # finish. Saved with the conversation state, so it survives a restart.
+        self.queue: list[dict[str, str]] = (
+            [
+                {"id": item["id"], "text": item["text"]}
+                for item in saved["state"].get("queue", [])
+            ]
+            if saved
+            else []
+        )
         self.subscriber: asyncio.Queue[dict[str, Any]] | None = None
         self.observers: set[asyncio.Queue[dict[str, Any]]] = set()
         self.next_id = 0
@@ -337,6 +348,10 @@ class Conversation:
             "error": self.error,
             "resumeError": self.resume_error,
             "turn": self.turn,
+            "queue": [
+                {**item, "position": position}
+                for position, item in enumerate(self.queue, 1)
+            ],
             "cwd": self.config.cwd,
             "libraries": self.config.libraries,
             "libraryFingerprint": self.config.library_fingerprint,
@@ -713,6 +728,9 @@ class Conversation:
                     )
                 if self.config.prompt:
                     self.submit(self.config.prompt)
+                # A restored mailbox runs as soon as the agent is ready.
+                self.advance()
+                self.tasks.append(asyncio.create_task(self.dispatch()))
             except Exception as exc:
                 self.error = self.error or (
                     str(exc) or "Agent startup timed out. Check agent authentication."
@@ -722,35 +740,114 @@ class Conversation:
                 if read_fd != -1:
                     os.close(read_fd)
 
-    def submit(self, text: str) -> None:
-        if not self.session_id or self.ended:
-            raise ValueError("Agent is not ready")
-        if self.busy or any(r.get("phase") not in TERMINAL_PHASES for r in self.runs()):
-            raise ValueError(
-                "An action is still running; wait or stop it before sending"
-            )
+    def active(self) -> bool:
+        """Whether a turn or any of its runs is still going."""
+        return self.busy or any(
+            r.get("phase") not in TERMINAL_PHASES for r in self.runs()
+        )
+
+    @staticmethod
+    def check_text(text: str) -> None:
+        """Refuse a prompt that could never run, before it is queued.
+
+        >>> Conversation.check_text("Summarise my inbox")
+        >>> Conversation.check_text("  /compact")
+        Traceback (most recent call last):
+        ...
+        ValueError: Agent slash commands are disabled in this workspace
+        """
         if not text.strip() or len(text) > 20_000:
             raise ValueError("Enter a prompt of 1–20,000 characters")
         if text.lstrip().startswith("/"):
             raise ValueError("Agent slash commands are disabled in this workspace")
-        message = {
+
+    def user_message(self, item: dict[str, str], turn: int) -> dict[str, Any]:
+        return {
             "method": "clauz3/user",
-            "params": {"text": text, "turn": self.turn + 1},
+            "params": {"text": item["text"], "turn": turn, "id": item["id"]},
         }
-        if (
-            self.history_limited
-            or self.history_bytes + len(json.dumps(message).encode()) > MAX_HISTORY
-        ):
+
+    def submit(self, text: str) -> Queued:
+        """Put ``text`` in the mailbox; it runs as a turn of its own.
+
+        Returns the message's ``id`` and ``position``: 0 when it started as the
+        turn at once, otherwise its 1-based place in the mailbox. Refuses text
+        that could never run (a slash command, or one past the history limit).
+        """
+        if self.ended:
+            raise ValueError("Agent is not ready")
+        self.check_text(text)
+        item = {"id": uuid4().hex, "text": text}
+        # Every queued message must still fit when its turn comes.
+        waiting = sum(
+            len(json.dumps(self.user_message(i, self.turn + 1)).encode())
+            for i in (*self.queue, item)
+        )
+        if self.history_limited or self.history_bytes + waiting > MAX_HISTORY:
             self.history_limited = True
             self.changed()
             raise ValueError(HISTORY_NOTICE)
+        self.queue.append(item)
+        self.advance()
+        position = self.queue.index(item) + 1 if item in self.queue else 0
+        if position:
+            self.changed()
+        return {"id": item["id"], "position": position}
+
+    def queued(self, identifier: str) -> dict[str, str]:
+        for item in self.queue:
+            if item["id"] == identifier:
+                return item
+        raise ValueError("That message is no longer queued")
+
+    def cancel_queued(self, identifier: str) -> None:
+        self.queue.remove(self.queued(identifier))
+        self.changed()
+
+    def edit_queued(self, identifier: str, text: str) -> None:
+        self.check_text(text)
+        self.queued(identifier)["text"] = text
+        self.changed()
+
+    def clear_queue(self) -> int:
+        """Drop every queued message; returns how many there were."""
+        count = len(self.queue)
+        self.queue.clear()
+        self.changed()
+        return count
+
+    def advance(self) -> None:
+        """Take the next queued message as a turn, once nothing is running."""
+        if (
+            not self.queue
+            or not self.session_id
+            or self.ended
+            or self.history_limited
+            or self.active()
+        ):
+            return
+        item = self.queue[0]
+        message = self.user_message(item, self.turn + 1)
+        if self.history_bytes + len(json.dumps(message).encode()) > MAX_HISTORY:
+            # Output since it was queued filled the transcript; keep it queued.
+            self.history_limited = True
+            self.changed()
+            return
+        self.queue.pop(0)
         self.publish(message)
         self.turn += 1
         self.saw_turn_output = False
         self.bridge_calls.clear()
         self.busy = True
         self.changed()
-        self.tasks.append(asyncio.create_task(self.prompt(text)))
+        self.tasks.append(asyncio.create_task(self.prompt(item["text"])))
+
+    async def dispatch(self) -> None:
+        # Runs can outlive their turn (an approval decided later, say), and
+        # finish without an event, so the mailbox checks them on a timer.
+        while True:
+            await asyncio.sleep(0.5)
+            self.advance()
 
     async def prompt(self, text: str) -> None:
         if self.config.agent == "opencode" and self.turn == 1:
@@ -795,6 +892,7 @@ class Conversation:
         finally:
             self.busy = False
             self.changed()
+            self.advance()
 
     async def close(self) -> None:
         async with self.close_lock:
@@ -1137,9 +1235,7 @@ def install_chat(
                     str(payload.get("domain", "")),
                 )
             elif action == "apply":
-                if conversation.busy or any(
-                    r.get("phase") not in TERMINAL_PHASES for r in conversation.runs()
-                ):
+                if conversation.active():
                     raise ValueError(
                         "Wait for the current action to finish or press Stop "
                         "before applying library changes."
@@ -1252,9 +1348,7 @@ def install_chat(
             raise ValueError("Wait for the workspace or library operation to finish")
         if conversation.lock.locked():
             raise ValueError("Wait for agent startup to finish")
-        if conversation.busy or any(
-            r.get("phase") not in TERMINAL_PHASES for r in conversation.runs()
-        ):
+        if conversation.active():
             raise ValueError("Wait for the action to finish or stop it first")
         replacing = True
         try:
@@ -1425,9 +1519,7 @@ def install_chat(
                 raise ValueError("Wait for the library operation to finish")
             if not startup.done():
                 raise ValueError("Wait for agent startup to finish")
-            if conversation.busy or any(
-                r.get("phase") not in TERMINAL_PHASES for r in conversation.runs()
-            ):
+            if conversation.active():
                 raise ValueError(
                     "Wait for the action to finish or press Stop "
                     "before switching conversations"
@@ -1499,9 +1591,27 @@ def install_chat(
                         prompt = message.get("params", {}).get("prompt")
                         if not isinstance(prompt, str):
                             raise ValueError("Expected a text prompt")
-                        conversation.submit(prompt)
+                        await websocket.send_json(
+                            {
+                                "method": "clauz3/queued",
+                                "params": conversation.submit(prompt),
+                            }
+                        )
                     elif method == "session/cancel":
+                        # Stop ends the turn; the mailbox stays until cleared.
                         await conversation.close()
+                    elif method == "clauz3/queue_clear":
+                        conversation.clear_queue()
+                    elif method in {"clauz3/queue_cancel", "clauz3/queue_edit"}:
+                        params = message.get("params", {})
+                        identifier = str(params.get("id", ""))
+                        if method == "clauz3/queue_cancel":
+                            conversation.cancel_queued(identifier)
+                        else:
+                            text = params.get("text")
+                            if not isinstance(text, str):
+                                raise ValueError("Expected a text prompt")
+                            conversation.edit_queued(identifier, text)
                     elif method == "clauz3/workspace":
                         if manager is None or activate_workspace is None:
                             raise ValueError("Workspace switching is unavailable")
@@ -1527,14 +1637,7 @@ def install_chat(
                                 }
                             )
                             continue
-                        active = (
-                            not startup.done()
-                            or conversation.busy
-                            or any(
-                                r.get("phase") not in TERMINAL_PHASES
-                                for r in conversation.runs()
-                            )
-                        )
+                        active = not startup.done() or conversation.active()
                         if active and params.get("stop") is not True:
                             await websocket.send_json(
                                 {"method": "clauz3/confirm_workspace", "params": params}

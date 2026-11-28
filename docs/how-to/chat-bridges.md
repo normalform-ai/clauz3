@@ -56,7 +56,7 @@ def create_bridge(host: BridgeHost) -> ExampleBridge:
 | Member | Use |
 | --- | --- |
 | `events` | An unbounded queue of everything the active conversation publishes: `clauz3/user`, `session/update`, `clauz3/turn_end`, `clauz3/notice`, `clauz3/state`. It follows the session across New and conversation switches. |
-| `conversation()` | The active conversation: `submit(text)`, `state()`, `turn`, `close()`. |
+| `conversation()` | The active conversation: `submit(text)`, `clear_queue()`, `state()`, `turn`, `close()`. `submit` queues the message in the conversation's mailbox (see below). |
 | `start_conversation()` | Start the agent if it is not running yet. |
 | `new_conversation()` | Start a fresh conversation with the browser's New guards. Raises `ValueError` with a message for the operator while a browser tab has the workspace open, an action is running, or a workspace or library operation is in progress. |
 | `list_requests()` | The approval requests, as the web UI sees them. |
@@ -65,6 +65,30 @@ def create_bridge(host: BridgeHost) -> ExampleBridge:
 The helpers in `clauz3.approvals.descriptions` (`coverage_detail`,
 `COVERAGE_LABEL`, `coverage_severity`) render coverage the way the web UI
 does.
+
+## Sending while the agent is busy
+
+`submit(text)` never bounces because the agent is busy. It validates the text
+at once, raising `ValueError` for a slash command, an empty or overlong
+message, or a full transcript, and otherwise puts the message in the
+conversation's mailbox. It returns a `Queued` dict with the message's `id` and
+its `position`: 0 when it started as the turn at once, otherwise its 1-based
+place in the queue, behind the running turn. A bridge can acknowledge from
+that:
+
+```python
+queued = host.conversation().submit(text)
+if queued["position"]:
+    ahead = queued["position"]  # the running turn plus earlier queued messages
+    await reply(f"Queued, {ahead} ahead")
+```
+
+Each queued message runs as its own turn, so its `clauz3/user` event (which
+carries the same `id`) and `clauz3/turn_end` arrive later. `state()["queue"]`
+lists what is waiting (`id`, `text`, `position`), and every change is
+published as `clauz3/state`. `submit` still raises `ValueError` once the
+conversation is stopped. Stop (`close()`) keeps the queue; call
+`clear_queue()` to drop it. Approval decisions never go through the mailbox.
 
 ## Responsibilities
 

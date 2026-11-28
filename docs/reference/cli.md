@@ -173,8 +173,13 @@ running agent. **New conversation** saves the previous
 chat, and the sidebar lets you search, rename, and reopen earlier conversations.
 Selecting a chat resumes its saved agent context and library selection with
 fresh submission credentials. If those library files have changed, its transcript
-remains available; start a new conversation to use the changed tools. **Stop**
-terminates the agent and workers; completed effects are not undone. Wait or stop before switching an active task.
+remains available; start a new conversation to use the changed tools.
+Messages sent while the agent is working queue up, one turn each, and show as
+dimmed bubbles you can cancel or edit until they run. Queued messages are saved
+with the conversation. **Stop** terminates the agent and workers; completed
+effects are not undone. Stop keeps the queue, which runs when you reopen the
+conversation, and offers **Also clear N queued messages**. Wait or stop before
+switching an active task.
 
 Chat history survives server restarts in `conversations.sqlite` under the
 user-wide Clauz3 store (`CLAUZ3_HOME`, otherwise `$XDG_DATA_HOME/clauz3` or

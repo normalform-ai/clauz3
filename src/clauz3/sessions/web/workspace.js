@@ -61,8 +61,10 @@
     );
     const ready =
       connected && state.sessionId && !state.ended && !state.stopping;
+    // Sending while busy queues the message in the conversation's mailbox.
     $("prompt").disabled = !ready || state.historyLimited;
-    $("send").disabled = !ready || state.busy || active || state.historyLimited;
+    $("send").disabled = !ready || state.historyLimited;
+    $("send").textContent = clauz3Queue.sendLabel(state.busy || active);
     $("stop").disabled = !ready;
     $("agent-select").disabled =
       !connected || state.busy || state.stopping || Boolean(state.turn);
@@ -210,10 +212,12 @@
       actions.append(clauz3Copy.button("Copy message", () => p.text));
       message.append(text("div", p.text), actions);
       currentTurn.append(message);
-      if (!replaying && $("prompt").value === p.text) {
-        $("prompt").value = "";
-        storage.set(draftKey, "");
-      }
+      return;
+    }
+    if (message.method === "clauz3/queued") {
+      // The server took this tab's message: started or queued, it is sent.
+      $("prompt").value = "";
+      storage.set(draftKey, "");
       return;
     }
     if (message.method === "clauz3/turn_end") {
@@ -293,6 +297,11 @@
   };
   function applyState(next) {
     state = next;
+    const queue = state.queue || [];
+    clauz3Queue.render($("queued"), queue, send);
+    if (!queue.length) $("queue-clear").hidden = true;
+    else if (!$("queue-clear").hidden)
+      $("queue-clear").textContent = clauz3Queue.clearLabel(queue.length);
     renderHistory();
     const name =
       (state.cwd || "").split("/").filter(Boolean).pop() || "Your project";
@@ -573,7 +582,17 @@
       $("composer").requestSubmit();
     }
   });
-  $("stop").addEventListener("click", () => send("session/cancel"));
+  $("stop").addEventListener("click", () => {
+    send("session/cancel");
+    // Stop ends the turn but keeps the mailbox; clearing it is a choice.
+    const label = clauz3Queue.clearLabel((state.queue || []).length);
+    $("queue-clear").textContent = label;
+    $("queue-clear").hidden = !label;
+  });
+  $("queue-clear").addEventListener("click", () => {
+    $("queue-clear").hidden = true;
+    send("clauz3/queue_clear");
+  });
   async function handoff(conversationId) {
     const response = await fetch("/api/chat/handoff", {
       method: "POST",
