@@ -111,6 +111,24 @@ def test_symlinked_credential_store_is_refused(
         set_credential("SLACK_BOT_TOKEN", "new-value")
 
 
+def test_symlinked_default_data_directory_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CLAUZ3_HOME")
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    data = tmp_path / "data"
+    real = tmp_path / "dotfiles" / "clauz3"
+    data.mkdir()
+    real.mkdir(parents=True)
+    (data / "clauz3").symlink_to(real)
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+
+    set_credential("SLACK_BOT_TOKEN", "xoxb-linked")
+
+    assert get_credential("SLACK_BOT_TOKEN") == "xoxb-linked"
+    assert (real / "credentials.json").is_file()
+
+
 def test_cli_credentials_set_list_and_unset(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

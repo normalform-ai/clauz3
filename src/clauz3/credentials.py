@@ -57,14 +57,19 @@ def credentials_path() -> Path:
 
 
 def _ensure_not_symlink(path: Path) -> None:
+    """Refuse symlinks between the data directory and the store file.
+
+    The data directory itself may be a symlink (a dotfiles checkout, say),
+    as it may be when named by ``CLAUZ3_HOME``, which is resolved.
+    """
     root = global_library_root()
     for candidate in (path, *path.parents):
+        if candidate == root:
+            break
         if candidate.is_symlink():
             raise CredentialError(
                 f"refusing to use symbolic link for credentials: {candidate}"
             )
-        if candidate == root:
-            break
 
 
 def _read_store() -> dict[str, str]:
