@@ -1265,13 +1265,21 @@ def install_chat(
             replacing = False
         await conversation.start()
 
+    def log_bridge_failure(task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("Slack bridge stopped", exc_info=task.exception())
+
     async def run_slack_bridge(
         list_requests: Callable[[], list[dict[str, Any]]],
         decide_request: Callable[[str, Decision], dict[str, Any]],
     ) -> None:
         # Resolved here, not in the lifespan, so Slack's auth.test never delays
         # UI startup.
-        slack_config = await asyncio.to_thread(resolve_slack_bridge_config)
+        try:
+            slack_config = await asyncio.to_thread(resolve_slack_bridge_config)
+        except CredentialError as exc:
+            logger.warning("Slack bridge not started: %s", exc)
+            return
         if slack_config is None:
             logger.warning(
                 "CLAUZ3_SLACK_BRIDGE=1 but SLACK_BOT_TOKEN and an operator "
@@ -1373,6 +1381,7 @@ def install_chat(
                             list_approval_requests, decide_approval_request
                         )
                     )
+                    slack_task.add_done_callback(log_bridge_failure)
                 yield state
             finally:
                 if slack_task is not None:

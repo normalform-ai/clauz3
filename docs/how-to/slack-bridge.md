@@ -10,9 +10,11 @@ server, and its tokens never reach the agent.
 1. Create a Slack app with a bot token (`xoxb-…`). It needs the
    `app_mentions:read`, `channels:history`, `groups:history`, `im:history`,
    `chat:write`, `channels:read`, `groups:read` and `im:write` scopes.
-   Optionally, enable Socket Mode and create an app-level token (`xapp-…`)
-   with `connections:write`. Without one, the bridge polls the bot's channels
-   and your direct message with it once a second.
+   Enabling Socket Mode is recommended: create an app-level token (`xapp-…`)
+   with `connections:write` and turn on Interactivity. Without it the bridge
+   polls the bot's channels and your direct message with it every few seconds,
+   and Slack's rate limits on history methods can then delay replies by a
+   minute or more. Card buttons also need Socket Mode.
 2. Save the tokens and your own Slack member ID:
 
     ```
@@ -38,19 +40,20 @@ server, and its tokens never reach the agent.
 ## Use it
 
 - Mention the bot (`@clauz3 list the files in this repo`), or send it a direct
-  message. The reply appears in the same thread.
+  message. The reply appears in the same thread. Only turns started from Slack
+  are posted there; turns you start in the browser stay in the browser.
 - `status` shows the workspace, whether the agent is busy, and the active
   libraries. `stop` ends the current conversation. `new` starts a fresh one,
   unless a browser tab has the workspace open; in that case use the tab.
 - Approval requests arrive as cards in your direct message with the bot. Like
   the web UI, a card lists the guarantees and the program, and flags coverage
-  gaps, simulated tools and profile problems. Use the card's buttons, or reply
-  in that card's own thread with `approve` or `reject`. Words posted anywhere
+  gaps, simulated tools and profile problems. Use the card's buttons (Socket Mode
+  only), or reply in that card's own thread with `approve` or `reject`. Words posted anywhere
   else never count as decisions, and replies in a card's thread never reach
   the agent.
-- Remembering a decision (*Always Allow*) needs the button or the web UI. A
-  card that had to be truncated offers no *Always Allow*; review it in the web
-  UI.
+- Remembering a decision (*Always Allow*) needs the button or the web UI, so
+  in polling mode it needs the web UI. A card that had to be truncated offers
+  no *Always Allow*; review it in the web UI.
 
 ## Security
 
@@ -60,7 +63,7 @@ server, and its tokens never reach the agent.
   with the bot. If the bot cannot open that conversation, it says so in your
   thread and you decide in the web UI.
 - Nothing the bridge posts contains a token or the web UI sign-in link.
-- A text decision counts only if a Slack client sent it, which means it has a
+- The bridge acts only on messages a Slack client sent, which carry a
   `client_msg_id`. A program posting as you through the Web API, for example
-  with `SLACK_USER_TOKEN`, therefore cannot approve its own request. Text can
-  never create a remembered rule.
+  with `SLACK_USER_TOKEN`, therefore cannot prompt the agent or approve its own
+  request. Text can never create a remembered rule.

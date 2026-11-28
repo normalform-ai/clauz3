@@ -60,12 +60,22 @@ ACTION_APPROVE_ONCE = "clauz3_approve_once"
 ACTION_APPROVE_REMEMBER = "clauz3_approve_remember"
 ACTION_REJECT = "clauz3_reject"
 MAX_MESSAGE_TEXT = 3500
+POLL_INTERVAL_SECONDS = 5.0
+THREAD_IDLE_SECONDS = 900.0
 
 logger = logging.getLogger(__name__)
 
 
 class SlackBridgeError(RuntimeError):
     """Raised when a Slack Web API or Socket Mode call fails."""
+
+
+class SlackRateLimited(SlackBridgeError):
+    """Slack answered 429; wait ``retry_after`` seconds before polling again."""
+
+    def __init__(self, method: str, retry_after: float) -> None:
+        super().__init__(f"Slack {method} rate limited; retry in {retry_after:g}s")
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -127,7 +137,14 @@ def _execute_slack_request(method: str, req: Request) -> dict[str, Any]:
     try:
         with urlopen(req, timeout=DEFAULT_HTTP_TIMEOUT) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
-    except (HTTPError, URLError, HTTPClientError, TimeoutError, OSError) as exc:
+    except HTTPError as exc:
+        if exc.code == 429:
+            retry_after = exc.headers.get("Retry-After", "")
+            raise SlackRateLimited(
+                method, float(retry_after) if retry_after.isdigit() else 30.0
+            ) from exc
+        raise SlackBridgeError(f"Slack {method} request failed: {exc}") from exc
+    except (URLError, HTTPClientError, TimeoutError, OSError) as exc:
         raise SlackBridgeError(f"Slack {method} request failed: {exc}") from exc
     try:
         data = json.loads(raw)
@@ -235,12 +252,26 @@ def _warning_lines(record: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _truncated(record: dict[str, Any]) -> bool:
-    summary = "\n".join(_guarantee_lines(record))
-    return (
-        len(str(record.get("program", "")).strip()) > MAX_PROGRAM_SNIPPET
-        or len(summary) > MAX_BLOCK_TEXT - 200
+def _card_texts(record: dict[str, Any]) -> tuple[str, str, str, bool]:
+    """The card's summary, warnings and program, each cut to fit, and whether
+    anything was cut. The truncation flag is measured on exactly what is shown.
+    """
+    target = str(record.get("target", "main"))
+    summary = f"*🔒 Clauz3 Proof Awaiting Approval* (`{target}`)\n" + "\n".join(
+        _guarantee_lines(record)
     )
+    warnings = "\n".join(_warning_lines(record))
+    program = str(record.get("program", "")).strip()
+    truncated = (
+        len(summary) > MAX_BLOCK_TEXT
+        or len(warnings) > MAX_BLOCK_TEXT
+        or len(program) > MAX_PROGRAM_SNIPPET
+    )
+    if len(summary) > MAX_BLOCK_TEXT:
+        summary = summary[: MAX_BLOCK_TEXT - 2] + "\n…"
+    if len(warnings) > MAX_BLOCK_TEXT:
+        warnings = warnings[: MAX_BLOCK_TEXT - 2] + "\n…"
+    return summary, warnings, program[:MAX_PROGRAM_SNIPPET], truncated
 
 
 def can_remember_from_slack(record: dict[str, Any]) -> bool:
@@ -251,7 +282,7 @@ def can_remember_from_slack(record: dict[str, Any]) -> bool:
     >>> can_remember_from_slack({"profile_eligible": True, "program": "x" * 5000})
     False
     """
-    return record.get("profile_eligible") is True and not _truncated(record)
+    return record.get("profile_eligible") is True and not _card_texts(record)[3]
 
 
 def build_approval_blocks(
@@ -260,39 +291,25 @@ def build_approval_blocks(
     decided_label: str | None = None,
     interactive: bool = True,
 ) -> list[dict[str, Any]]:
-    """Build Slack Block Kit blocks for a pending or decided approval request."""
-    request_id = str(record.get("request_id", ""))
-    target = str(record.get("target", "main"))
-    summary_text = f"*🔒 Clauz3 Proof Awaiting Approval* (`{target}`)\n" + "\n".join(
-        _guarantee_lines(record)
-    )
-    if len(summary_text) > MAX_BLOCK_TEXT - 200:
-        summary_text = summary_text[: MAX_BLOCK_TEXT - 220] + "\n…"
-    blocks: list[dict[str, Any]] = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": summary_text}}
-    ]
-    warnings = _warning_lines(record)
-    if warnings:
-        blocks.append(
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": "\n".join(warnings)[:MAX_BLOCK_TEXT],
-                },
-            }
-        )
+    """Build Slack Block Kit blocks for a pending or decided approval request.
 
-    program = str(record.get("program", "")).strip()
+    ``interactive`` adds buttons; only Socket Mode can deliver their clicks.
+    """
+    request_id = str(record.get("request_id", ""))
+    summary, warnings, program, truncated = _card_texts(record)
+    blocks: list[dict[str, Any]] = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": summary}}
+    ]
+    if warnings:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": warnings}})
     if program:
-        snippet = program[:MAX_PROGRAM_SNIPPET]
         blocks.append(
             {
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": f"```python\n{snippet}\n```"},
+                "text": {"type": "mrkdwn", "text": f"```python\n{program}\n```"},
             }
         )
-    if _truncated(record):
+    if truncated:
         blocks.append(
             {
                 "type": "context",
@@ -356,8 +373,13 @@ def build_approval_blocks(
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": "👉 *Or reply in this thread:* `approve` (allow once) "
-                "or `reject`. Remembering needs the button or the web UI.",
+                "text": (
+                    "👉 *Or reply in this thread:* `approve` (allow once) or "
+                    "`reject`. Remembering needs the button or the web UI."
+                    if interactive
+                    else "👉 *Reply in this thread:* `approve` (allow once) or "
+                    "`reject`. To remember a decision, use the web UI."
+                ),
             },
         }
     )
@@ -392,7 +414,9 @@ class SlackSocketBridge:
 
         self.bot_user_id: str = ""
         self.active_target: SlackThreadTarget | None = None
-        self.active_threads: set[tuple[str, str]] = set()
+        # Threads polled for replies -> when they were last active (monotonic).
+        self.active_threads: dict[tuple[str, str], float] = {}
+        self._socket_connected = False
         self.seen_events: set[tuple[str, str]] = set()
         self.initialized_channels: set[str] = set()
         self.member_channels: list[str] = []
@@ -493,7 +517,9 @@ class SlackSocketBridge:
         elif method == "clauz3/turn_end":
             text = "".join(self.turn_chunks).strip()
             self.turn_chunks.clear()
-            target = self.active_target
+            # Only the turn a Slack prompt started is mirrored; later turns from
+            # the browser stay out of Slack.
+            target, self.active_target = self.active_target, None
             if target is not None and text:
                 await self._post_text(target, text)
         elif method == "clauz3/notice":
@@ -524,7 +550,16 @@ class SlackSocketBridge:
         lock keeps one request from being carded twice.
         """
         async with self._cards_lock:
-            for record in self.list_requests():
+            records = self.list_requests()
+            listed = {str(record.get("request_id", "")) for record in records}
+            # A workspace switch drops its requests; close their cards.
+            for request_id in [r for r in self.posted_cards if r not in listed]:
+                channel, ts, saved_record = self.posted_cards.pop(request_id)
+                self.active_threads.pop((channel, ts), None)
+                await self._update_card(
+                    channel, ts, saved_record, "ℹ️ *Cancelled* (workspace switched)"
+                )
+            for record in records:
                 request_id = str(record.get("request_id", ""))
                 if not request_id:
                     continue
@@ -534,6 +569,7 @@ class SlackSocketBridge:
                         await self._post_card(request_id, record)
                 elif request_id in self.posted_cards:
                     channel, ts, saved_record = self.posted_cards.pop(request_id)
+                    self.active_threads.pop((channel, ts), None)
                     label = {
                         "approved": "✅ *Approved*",
                         "denied": "❌ *Rejected*",
@@ -555,14 +591,14 @@ class SlackSocketBridge:
         resp = await self._post_message(
             SlackThreadTarget(channel=channel),
             f"Clauz3 proof awaiting approval ({record.get('target', 'main')})",
-            blocks=build_approval_blocks(record),
+            blocks=build_approval_blocks(record, interactive=bool(self.app_token)),
         )
         ts = resp.get("ts")
         if isinstance(ts, str) and ts:
             # Text decisions count only as replies in this card's own thread.
             self.posted_cards[request_id] = (channel, ts, record)
             self.card_threads[(channel, ts)] = request_id
-            self.active_threads.add((channel, ts))
+            self.active_threads[(channel, ts)] = time.monotonic()
 
     async def _update_card(
         self, channel: str, ts: str, record: dict[str, Any], label: str
@@ -600,6 +636,7 @@ class SlackSocketBridge:
                 )
                 return
             del self.posted_cards[request_id]
+            self.active_threads.pop((channel, ts), None)
             await self._update_card(channel, ts, saved_record, label)
 
     async def _handle_card_reply(
@@ -614,12 +651,6 @@ class SlackSocketBridge:
             await self._post_message(
                 thread, "Reply `approve` or `reject` to decide this proof."
             )
-            return
-        # Slack sets client_msg_id only on messages typed in a Slack client.
-        # A program posting through the Web API with the operator's user
-        # token has none, so it cannot decide its own approval.
-        if not event.get("client_msg_id"):
-            logger.warning("Ignoring a text decision posted through the Slack API")
             return
         decision, base_label = parsed
         if decision is Decision.APPROVED_REMEMBER:
@@ -653,6 +684,11 @@ class SlackSocketBridge:
             return
         # Fail closed: only the configured operator can drive the Clauz3 session.
         if user != self.operator_user_id:
+            return
+        # Slack sets client_msg_id only on messages typed in a Slack client. A
+        # program posting through the Web API with the operator's user token
+        # has none, so it can neither prompt the agent nor decide an approval.
+        if not event.get("client_msg_id"):
             return
 
         event_type = str(event.get("type", "message"))
@@ -696,7 +732,7 @@ class SlackSocketBridge:
             return
 
         target = SlackThreadTarget(channel=channel, thread_ts=thread_ts)
-        self.active_threads.add((channel, thread_ts))
+        self.active_threads[(channel, thread_ts)] = time.monotonic()
 
         lowered = prompt.lower().strip().rstrip("?.!")
         conv = self.get_conversation()
@@ -815,6 +851,8 @@ class SlackSocketBridge:
                 hist = await self._api_get(
                     "conversations.history", {"channel": cid, "limit": 6}
                 )
+            except SlackRateLimited:
+                raise
             except SlackBridgeError:
                 continue
             raw_msgs = hist.get("messages")
@@ -854,12 +892,19 @@ class SlackSocketBridge:
                     continue
                 await self._handle_slack_event({**m, "channel": cid})
 
+        now = time.monotonic()
+        pending_cards = {(c, t) for c, t, _ in self.posted_cards.values()}
+        for key, last_active in tuple(self.active_threads.items()):
+            if key not in pending_cards and now - last_active > THREAD_IDLE_SECONDS:
+                del self.active_threads[key]
         for cid, thread_ts in tuple(self.active_threads):
             try:
                 rep = await self._api_get(
                     "conversations.replies",
                     {"channel": cid, "ts": thread_ts, "limit": 10},
                 )
+            except SlackRateLimited:
+                raise
             except SlackBridgeError:
                 continue
             raw_replies = rep.get("messages")
@@ -878,15 +923,20 @@ class SlackSocketBridge:
     async def _poll_loop(self) -> None:
         # One failed iteration (a Slack outage, a refused command) must not end
         # polling for the rest of the session, so each is logged and retried.
+        # While Socket Mode is connected, Slack pushes events, so only the
+        # local card sync runs; Slack's history methods are tightly rate limited.
         while not self._closed:
             try:
                 await self.sync_approval_cards()
-                await self.poll_channels_once()
-                await self.sync_approval_cards()
+                if not self._socket_connected:
+                    await self.poll_channels_once()
+            except SlackRateLimited as exc:
+                logger.warning("%s", exc)
+                await asyncio.sleep(exc.retry_after)
             except Exception:
                 logger.exception("Slack poll failed; retrying")
-                await asyncio.sleep(5.0)
-            await asyncio.sleep(1.0)
+                await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
     async def run_forever(self) -> None:
         """Connect to Slack Socket Mode and poll joined channels until closed."""
@@ -913,6 +963,7 @@ class SlackSocketBridge:
                         await asyncio.sleep(5.0)
                         continue
                     async with websockets.connect(wss_url) as ws:
+                        self._socket_connected = True
                         async for raw in ws:
                             if self._closed:
                                 break
@@ -931,7 +982,8 @@ class SlackSocketBridge:
                                 await ws.send(json.dumps({"envelope_id": envelope_id}))
                             try:
                                 await self.handle_socket_envelope(envelope)
-                            except SlackBridgeError:
+                            except Exception:
+                                # One bad event must not drop the connection.
                                 logger.exception("Slack event handling failed")
                 except asyncio.CancelledError:
                     raise
@@ -943,6 +995,9 @@ class SlackSocketBridge:
                             type(exc).__name__,
                         )
                         await asyncio.sleep(3.0)
+                finally:
+                    # Poll again whenever the socket is down, however it ended.
+                    self._socket_connected = False
         finally:
             poll_task.cancel()
             with suppress(asyncio.CancelledError, Exception):

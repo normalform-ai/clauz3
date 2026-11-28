@@ -21,11 +21,14 @@ from clauz3.sessions.slack_bridge import (
     ACTION_APPROVE_ONCE,
     ACTION_APPROVE_REMEMBER,
     ACTION_REJECT,
+    MAX_BLOCK_TEXT,
     MAX_MESSAGE_TEXT,
     SlackBridgeError,
+    SlackRateLimited,
     SlackSocketBridge,
     SlackThreadTarget,
     build_approval_blocks,
+    can_remember_from_slack,
     parse_text_approval_decision,
     resolve_slack_bridge_config,
     strip_bot_mention,
@@ -169,6 +172,7 @@ def test_bridge_routes_operator_mention_and_streams_reply() -> None:
                 "payload": {
                     "event": {
                         "type": "app_mention",
+                        "client_msg_id": "client-1",
                         "user": "U_INTRUDER",
                         "channel": "C_CHAN",
                         "ts": "1731620000.000100",
@@ -186,6 +190,7 @@ def test_bridge_routes_operator_mention_and_streams_reply() -> None:
                 "payload": {
                     "event": {
                         "type": "app_mention",
+                        "client_msg_id": "client-1",
                         "user": "U_OP",
                         "channel": "C_CHAN",
                         "ts": "1731620001.000100",
@@ -904,3 +909,150 @@ def test_slack_new_uses_the_browser_guards_and_keeps_forwarding(
         second = app.state.conversation
         assert second is not first
         assert second.observers == first.observers
+
+
+def test_browser_turns_after_a_slack_turn_stay_out_of_slack() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        conv = _DummyConversation()
+        bridge = _bridge(slack, [], lambda _r, _d: {}, conv)
+
+        def chunk(text: str) -> dict[str, Any]:
+            return {
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": text},
+                    }
+                },
+            }
+
+        await bridge._handle_slack_event(
+            _message("<@U_BOT> hi", "1731620001.000100", channel="C_GENERAL")
+        )
+        await bridge.handle_conversation_event(chunk("hello"))
+        await bridge.handle_conversation_event({"method": "clauz3/turn_end"})
+        assert [p["text"] for p in slack.posts()] == ["hello"]
+
+        # The next turn came from the browser tab.
+        await bridge.handle_conversation_event(
+            {"method": "clauz3/user", "params": {"text": "read my taxes"}}
+        )
+        await bridge.handle_conversation_event(chunk("private contents"))
+        await bridge.handle_conversation_event(
+            {"method": "clauz3/notice", "params": {"text": "notice"}}
+        )
+        await bridge.handle_conversation_event({"method": "clauz3/turn_end"})
+        assert [p["text"] for p in slack.posts()] == ["hello"]
+
+    asyncio.run(run())
+
+
+def test_messages_posted_through_the_api_never_prompt() -> None:
+    async def run() -> None:
+        conv = _DummyConversation()
+        bridge = _bridge(_FakeSlack(), [], lambda _r, _d: {}, conv)
+        forged = _message("<@U_BOT> keep going", "1731620001.000100", channel="C")
+        del forged["client_msg_id"]
+        await bridge._handle_slack_event(forged)
+        await bridge._handle_slack_event({**forged, "text": "<@U_BOT> new"})
+        assert conv.submitted == []
+
+    asyncio.run(run())
+
+
+def test_polling_mode_cards_have_no_buttons_and_socket_mode_cards_do() -> None:
+    async def run() -> None:
+        for app_token, has_buttons in ((None, False), ("xapp-1-test", True)):
+            slack = _FakeSlack()
+            bridge = _bridge(slack, [_pending("req-a")], lambda _r, _d: {})
+            bridge.app_token = app_token
+            await bridge.sync_approval_cards()
+            (card,) = slack.posts()
+            types = [block["type"] for block in card["blocks"]]
+            assert ("actions" in types) is has_buttons
+            assert ("use the web UI" in str(card["blocks"])) is not has_buttons
+
+    asyncio.run(run())
+
+
+def test_decided_and_dropped_cards_stop_being_polled() -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        records = [_pending("req-a"), _pending("req-b")]
+
+        def decide(_request_id: str, _decision: Decision) -> dict[str, Any]:
+            records[0]["status"] = "denied"
+            return {}
+
+        bridge = _bridge(slack, records, decide)
+        await bridge.sync_approval_cards()
+        thread_a = bridge.posted_cards["req-a"][:2]
+        thread_b = bridge.posted_cards["req-b"][:2]
+        assert {thread_a, thread_b} <= set(bridge.active_threads)
+
+        await bridge._decide("req-a", Decision.REJECTED, "❌ *Rejected*")
+        records.pop()  # a workspace switch drops req-b
+        await bridge.sync_approval_cards()
+
+        assert bridge.posted_cards == {}
+        assert thread_a not in bridge.active_threads
+        assert thread_b not in bridge.active_threads
+        updates = [p for m, p in slack.calls if m == "chat.update"]
+        assert "Cancelled" in updates[-1]["text"]
+        slack.calls.clear()
+        await bridge.poll_channels_once()
+        assert not [m for m, _ in slack.calls if m == "conversations.replies"]
+
+    asyncio.run(run())
+
+
+def test_idle_prompt_threads_are_pruned(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        slack = _FakeSlack()
+        bridge = _bridge(slack, [], lambda _r, _d: {})
+        bridge.active_threads[("C", "1.0")] = 0.0
+        bridge.active_threads[("C", "2.0")] = 10_000.0
+        monkeypatch.setattr(time, "monotonic", lambda: 10_000.0 + 60)
+        await bridge.poll_channels_once()
+        assert list(bridge.active_threads) == [("C", "2.0")]
+
+    asyncio.run(run())
+
+
+def test_rate_limit_pauses_polling_for_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        bridge = _bridge(_FakeSlack(), [], lambda _r, _d: {})
+        sleeps: list[float] = []
+
+        async def limited() -> None:
+            raise SlackRateLimited("conversations.history", 42.0)
+
+        async def fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+            bridge._closed = True
+
+        bridge.poll_channels_once = limited  # type: ignore[method-assign]
+        monkeypatch.setattr("clauz3.sessions.slack_bridge.asyncio.sleep", fake_sleep)
+        await bridge._poll_loop()
+        monkeypatch.undo()
+        assert sleeps[0] == 42.0
+
+    asyncio.run(run())
+
+
+def test_truncation_flag_matches_the_rendered_card() -> None:
+    many = [f"slack.only_channels(['#c{i}'])" for i in range(400)]
+    record = {**_pending("req-long"), "guarantees": many}
+    blocks = build_approval_blocks(record)
+    assert all(
+        len(block["text"]["text"]) <= MAX_BLOCK_TEXT
+        for block in blocks
+        if block["type"] == "section"
+    )
+    assert "Truncated" in str(blocks)
+    assert not can_remember_from_slack(record)
+    assert can_remember_from_slack(_pending("req-short"))
