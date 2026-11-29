@@ -859,8 +859,8 @@ class Conversation:
             self.history_limited = True
             self.changed()
             return
-        self.queue.pop(0)
         self.publish(message)
+        self.queue.pop(0)
         self.turn += 1
         self.saw_turn_output = False
         self.bridge_calls.clear()

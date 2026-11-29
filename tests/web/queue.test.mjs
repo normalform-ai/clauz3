@@ -87,6 +87,19 @@ test("Edit survives state updates and saves the new text", () => {
   assert.equal(bubble.body.textContent, "first, edited");
 });
 
+test("a repeated state update never moves the bubbles, so an edit keeps focus", () => {
+  const { container, send } = setup();
+  queue.render(container, items, send, document);
+  let moves = 0;
+  const replace = container.replaceChildren.bind(container);
+  container.replaceChildren = (...children) => { moves += 1; replace(...children); };
+  queue.render(container, items, send, document);
+  queue.render(container, items.map((i) => ({ ...i, text: `${i.text}!` })), send, document);
+  assert.equal(moves, 0);
+  queue.render(container, [items[1]], send, document);
+  assert.equal(moves, 1);
+});
+
 test("a bubble whose message was sent or cancelled is dropped", () => {
   const { container, send } = setup();
   queue.render(container, items, send, document);

@@ -81,7 +81,11 @@ globalThis.clauz3Queue = {
       node.label.textContent = `Queued · ${item.position}`;
       return node;
     });
-    container.replaceChildren(...rendered);
+    // Moving a node drops focus, so only reorder when the set changed.
+    const unchanged =
+      container.children.length === rendered.length &&
+      rendered.every((node, index) => container.children[index] === node);
+    if (!unchanged) container.replaceChildren(...rendered);
     container.hidden = rendered.length === 0;
   },
 };

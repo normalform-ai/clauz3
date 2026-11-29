@@ -18,7 +18,8 @@
     currentTurn,
     assistant,
     connected = false,
-    replaying = false;
+    replaying = false,
+    submitting = false;
   let draftKey = "clauz3-draft",
     pollBusy = false,
     retry;
@@ -167,6 +168,8 @@
       currentTurn = null;
       assistant = null;
       state = p;
+      // The Stop offer belonged to the conversation being replaced.
+      $("queue-clear").hidden = true;
       replaying = true;
       for (const item of p.history || []) display(item);
       replaying = false;
@@ -181,6 +184,7 @@
       return;
     }
     if (message.method === "clauz3/notice") {
+      submitting = false;
       document.dispatchEvent(new CustomEvent("clauz3:workspace-notice", { detail: p.text }));
       notice(p.text);
       return;
@@ -216,6 +220,7 @@
     }
     if (message.method === "clauz3/queued") {
       // The server took this tab's message: started or queued, it is sent.
+      submitting = false;
       $("prompt").value = "";
       storage.set(draftKey, "");
       return;
@@ -545,6 +550,7 @@
     ws.onclose = (event) => {
       if (ws !== socket) return;
       connected = false;
+      submitting = false;
       controls();
       if (clauz3SignedOut.close(event.code)) {
         clauz3SignedOut.enter();
@@ -575,8 +581,11 @@
   });
   $("composer").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!$("send").disabled) {
+    // One message in flight: a second Enter before the reply would queue
+    // the same text twice.
+    if (!$("send").disabled && !submitting) {
       notice("");
+      submitting = connected;
       send("session/prompt", { prompt: $("prompt").value });
     }
   });

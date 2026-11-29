@@ -302,6 +302,30 @@ def test_the_transcript_budget_refuses_without_freezing_the_queue(
     run(check)
 
 
+def test_output_that_fills_the_transcript_keeps_the_next_message_queued(
+    config: ChatConfig, store: ConversationStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        conversation = Conversation(config, store)
+        agent = Agent(conversation)
+        conversation.submit("first")
+        await asyncio.sleep(0)
+        conversation.submit("second")
+        # The running turn's output leaves no room for the queued message.
+        monkeypatch.setattr(
+            "clauz3.sessions.chat.MAX_HISTORY", conversation.history_bytes + 10
+        )
+        await agent.finish()
+        assert agent.prompts == ["first"]
+        assert conversation.history_limited
+        assert queued_text(conversation) == ["second"]
+        with pytest.raises(ValueError, match="storage limit"):
+            conversation.submit("third")
+        await conversation.close()
+
+    run(check)
+
+
 def test_the_mailbox_has_a_cap(config: ChatConfig, store: ConversationStore) -> None:
     async def check() -> None:
         conversation = Conversation(config, store)
