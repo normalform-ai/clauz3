@@ -1218,8 +1218,11 @@ def _render_coverage(value: object) -> str:
 def _render_notices(value: object) -> str:
     """The fixed lines of the domains a program uses, such as a hand-off's.
 
-    They come from the trusted layer's domain policy, never from the agent, and
-    show whatever the program's guarantees say.
+    Each comes from a trusted layer's domain policy by way of the request's
+    ``coverage``, which the runner computes and profile verification re-derives
+    (a mismatch makes the request unrememberable). Like the rest of coverage,
+    the card shows the submitted copy. A notice shows whatever the program's
+    guarantees say.
     """
     notices = sorted(
         {

@@ -125,8 +125,12 @@ def _own_dispatch(task_id: str, dispatch_id: str) -> dict[str, object]:
 
     Orca routes a worker's mail to the coordinator that dispatched it, so
     checking that the task and dispatch are the caller's own is what makes
-    every protocol message go to *this task's* coordinator.
+    every protocol message go to *this task's* coordinator. It also re-checks
+    the ids' shape, so no protocol body relies on Deal's optional run-time
+    preconditions for them.
     """
+    if not (is_selector(task_id) and is_selector(dispatch_id)):
+        raise ValueError("task_id and dispatch_id must be single, non-flag values")
     result = _result(
         _orca(["orchestration", "dispatch-show", "--task", task_id, "--json"])
     )
@@ -430,8 +434,8 @@ def worker_done(
     """
     if outcome not in ("succeeded", "failed"):
         raise ValueError("outcome must be succeeded or failed")
-    if not is_one_line(subject):
-        raise ValueError("subject must be one non-flag line")
+    if not (is_one_line(subject) and summary):
+        raise ValueError("subject must be one non-flag line and summary non-empty")
     _own_dispatch(task_id, dispatch_id)
     return _send(task_id, dispatch_id, "worker_done", subject, summary, outcome)
 
@@ -463,8 +467,8 @@ def report_to_coordinator(
     """
     if msg_type not in ("status", "escalation", "question", "merge_ready"):
         raise ValueError("msg_type must be status, escalation, question or merge_ready")
-    if not is_one_line(subject):
-        raise ValueError("subject must be one non-flag line")
+    if not (is_one_line(subject) and body):
+        raise ValueError("subject must be one non-flag line and body non-empty")
     _own_dispatch(task_id, dispatch_id)
     return _send(task_id, dispatch_id, msg_type, subject, body, "")
 
@@ -548,6 +552,8 @@ def reply_to_coordinator(
     ``message_id`` in this task's Run and refuses it unless its sender is the
     task's coordinator (the Run itself, or the session that dispatched it).
     """
+    if not (is_selector(message_id) and body):
+        raise ValueError("message_id must be a single value and body non-empty")
     dispatch = _own_dispatch(task_id, dispatch_id)
     coordinator = _coordinator_handles(dispatch)
     found = [

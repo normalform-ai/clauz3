@@ -114,6 +114,32 @@ def test_each_clause_is_load_bearing(clause: str, body: str) -> None:
     assert _decide(program, approval_policy_from_dict(data)) == Decision.AUTO_APPROVED
 
 
+def test_layers_the_policy_does_not_name_are_not_bounded() -> None:
+    """Documents the limitation the README warns about.
+
+    With gh also selected, a gh call next to worker_done is approved: the rule
+    proves nothing about a layer it does not name. Sessions with more layers
+    must add a clause for each of their effects.
+    """
+    gh = STDLIB / "gh"
+    layer = ApprovedLayer((*TRUSTED, gh / "cz3tools/gh/trusted"), (*IMPORTS, gh))
+    program = (
+        HEADER
+        + "from cz3tools.gh.trusted.effects import gh\n\n\n"
+        + "@clauz3.guarantee(orca.only_to_coordinator())\ndef main() -> None:\n"
+        + '    gh("pr", "comment", ["1", "--body", "x"], "o/r")\n'
+        + DONE
+    )
+    request = {
+        "program": program,
+        "target": "main",
+        "trusted_roots": [str(p) for p in layer.trusted_roots],
+        "import_roots": [str(p) for p in layer.import_roots],
+    }
+    decision = evaluate_policy(POLICY, request, authorized_layers=(layer,))
+    assert decision is not None and decision.decision == Decision.AUTO_APPROVED
+
+
 def test_hand_off_card_shows_the_delegate_line() -> None:
     program = (
         "from cz3tools.orca.trusted import contracts as orca\n"

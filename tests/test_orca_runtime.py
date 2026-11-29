@@ -436,3 +436,26 @@ def test_doctests(effects: ModuleType) -> None:
     for module in (effects, delegation):
         result = doctest.testmod(module, optionflags=doctest.NORMALIZE_WHITESPACE)
         assert result.attempted > 0 and result.failed == 0, module.__name__
+
+
+BAD_PROTOCOL_CALLS: dict[str, ProtocolCall] = {
+    "flag_task_id": lambda m, d: m.worker_done("--to", d, "failed", "x", "y"),
+    "flag_dispatch_id": lambda m, d: m.read_task("task_abc", "--all"),
+    "empty_summary": lambda m, d: m.worker_done("task_abc", d, "failed", "x", ""),
+    "empty_body": lambda m, d: m.report_to_coordinator(
+        "task_abc", d, "status", "x", ""
+    ),
+    "flag_question": lambda m, d: m.ask_coordinator("task_abc", d, "--wait"),
+    "flag_message_id": lambda m, d: m.reply_to_coordinator("task_abc", d, "--id", "y"),
+    "empty_reply": lambda m, d: m.reply_to_coordinator("task_abc", d, "msg_run", ""),
+}
+
+
+@pytest.mark.parametrize("name", BAD_PROTOCOL_CALLS)
+def test_protocol_bodies_recheck_preconditions(
+    effects: ModuleType, fake_orca: FakeOrca, contracts_checked: object, name: str
+) -> None:
+    """Refused before any orca call, with or without Deal's run-time checks."""
+    with pytest.raises((ValueError, deal.PreContractError)):
+        BAD_PROTOCOL_CALLS[name](effects, "ctx_123")
+    assert fake_orca.calls == []
