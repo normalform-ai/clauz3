@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 
+from clauz3.interp import import_bindings, library_origins
 from clauz3.interp.errors import TrustedBoundaryError
 from clauz3.interp.import_bindings import (
     ImportComponent,
@@ -188,3 +189,155 @@ def test_copied_context_cannot_reuse_another_threads_resolved_path(
         link.symlink_to(second, target_is_directory=True)
         with ThreadPoolExecutor(max_workers=1) as pool:
             assert pool.submit(copied.run, resolve_path, link).result() == second
+
+
+def _write_module(root: Path, name: str) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    source = root / f"{name}.py"
+    source.write_text("raise AssertionError('initializer ran')\n")
+    return source
+
+
+def test_plan_is_computed_once_per_name_and_window_within_a_phase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"memo_{uuid4().hex}"
+    _write_module(tmp_path, name)
+    searched: list[str] = []
+    real = import_bindings._plan_import
+
+    def counting(requested: str, search_paths: list[str]) -> Any:
+        searched.append(requested)
+        return real(requested, search_paths)
+
+    monkeypatch.setattr(import_bindings, "_plan_import", counting)
+    with resolution_phase():
+        first = plan_import(name, import_roots=[tmp_path])
+        assert plan_import(name, import_roots=[tmp_path]) is first
+        with resolution_phase():
+            assert plan_import(name, import_roots=[tmp_path]) is first
+    assert searched == [name]
+    with resolution_phase():
+        assert plan_import(name, import_roots=[tmp_path]) == first
+    plan_import(name, import_roots=[tmp_path])
+    plan_import(name, import_roots=[tmp_path])
+    assert searched == [name] * 4
+
+
+def test_memoized_plan_follows_a_changed_search_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"window_{uuid4().hex}"
+    first = _write_module(tmp_path / "first", name)
+    second = _write_module(tmp_path / "second", name)
+    with resolution_phase():
+        assert (
+            plan_import(name, import_roots=[first.parent]).components[-1].origin
+            == first.resolve()
+        )
+        assert (
+            plan_import(name, import_roots=[second.parent]).components[-1].origin
+            == second.resolve()
+        )
+        monkeypatch.setattr(sys, "path", [str(second.parent), *sys.path])
+        assert (
+            plan_import(name, import_roots=[]).components[-1].origin == second.resolve()
+        )
+        monkeypatch.setattr(sys, "path", [str(first.parent), *sys.path])
+        assert (
+            plan_import(name, import_roots=[]).components[-1].origin == first.resolve()
+        )
+
+
+def test_relative_search_entries_follow_the_current_directory_within_a_phase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"relative_{uuid4().hex}"
+    first = _write_module(tmp_path / "first", name)
+    second = _write_module(tmp_path / "second", name)
+    monkeypatch.setattr(sys, "path", ["", *sys.path])
+    with resolution_phase():
+        monkeypatch.chdir(first.parent)
+        assert (
+            plan_import(name, import_roots=[]).components[-1].origin == first.resolve()
+        )
+        monkeypatch.chdir(second.parent)
+        assert (
+            plan_import(name, import_roots=[]).components[-1].origin == second.resolve()
+        )
+
+
+def test_failed_lookup_is_not_memoized_within_a_phase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"absent_{uuid4().hex}"
+    searched: list[str] = []
+    real = import_bindings._plan_import
+
+    def counting(requested: str, search_paths: list[str]) -> Any:
+        searched.append(requested)
+        return real(requested, search_paths)
+
+    monkeypatch.setattr(import_bindings, "_plan_import", counting)
+    with resolution_phase():
+        with pytest.raises(ModuleNotFoundError):
+            plan_import(name, import_roots=[tmp_path])
+        with pytest.raises(ModuleNotFoundError):
+            plan_import(name, import_roots=[tmp_path])
+    assert searched == [name, name]
+
+
+def test_namespace_locations_are_memoized_only_within_a_phase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"portion_{uuid4().hex}"
+    (tmp_path / name).mkdir()
+    searched: list[str] = []
+    real = import_bindings._find_spec
+
+    def counting(requested: str, paths: Any) -> Any:
+        searched.append(requested)
+        return real(requested, paths)
+
+    monkeypatch.setattr(library_origins, "_find_spec", counting)
+    paths = (str(tmp_path),)
+    with resolution_phase():
+        first = library_origins._namespace_locations(name, paths)
+        assert first == ((tmp_path / name).resolve(),)
+        assert library_origins._namespace_locations(name, paths) is first
+    assert searched == [name]
+    (tmp_path / name).rmdir()
+    with resolution_phase():
+        assert library_origins._namespace_locations(name, paths) is None
+    assert searched == [name, name]
+
+
+def test_relative_namespace_lookup_follows_the_current_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"portion_{uuid4().hex}"
+    first, second = tmp_path / "first", tmp_path / "second"
+    (first / name).mkdir(parents=True)
+    second.mkdir()
+    with resolution_phase():
+        monkeypatch.chdir(first)
+        assert library_origins._namespace_locations(name, ("",)) == (
+            (first / name).resolve(),
+        )
+        monkeypatch.chdir(second)
+        assert library_origins._namespace_locations(name, ("",)) is None
+
+
+def test_absent_namespace_portion_is_memoized_until_the_next_phase(
+    tmp_path: Path,
+) -> None:
+    name = f"portion_{uuid4().hex}"
+    paths = (str(tmp_path),)
+    with resolution_phase():
+        assert library_origins._namespace_locations(name, paths) is None
+        (tmp_path / name).mkdir()
+        assert library_origins._namespace_locations(name, paths) is None
+    with resolution_phase():
+        assert library_origins._namespace_locations(name, paths) == (
+            (tmp_path / name).resolve(),
+        )

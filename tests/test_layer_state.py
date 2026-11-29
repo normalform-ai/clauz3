@@ -644,22 +644,22 @@ else:
 
 
 def test_resolution_cache_does_not_span_trusted_python(tmp_path: Path) -> None:
-    from clauz3.interp.import_bindings import _PHASE_FINDERS
+    from clauz3.interp.import_bindings import _PHASE
 
     name, root, _ = _layers(tmp_path)
     with (root / "effects.py").open("a") as stream:
         stream.write(
-            "from clauz3.interp.import_bindings import _PHASE_FINDERS\n"
-            "assert _PHASE_FINDERS.get() is None\n"
+            "from clauz3.interp.import_bindings import _PHASE\n"
+            "assert _PHASE.get() is None\n"
             "def check_phase():\n"
-            "    assert _PHASE_FINDERS.get() is None\n"
+            "    assert _PHASE.get() is None\n"
         )
     with selected_layer(trusted_roots=[root], import_paths=[root.parent]) as image:
-        assert _PHASE_FINDERS.get() is None
+        assert _PHASE.get() is None
         module = importlib.import_module(f"{name}.effects")
         image.refresh_registrations()
         module.check_phase()
-    assert _PHASE_FINDERS.get() is None
+    assert _PHASE.get() is None
     with image.activate():
         module.check_phase()
 
