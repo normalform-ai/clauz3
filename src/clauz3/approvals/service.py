@@ -534,6 +534,16 @@ def create_approval_app(
             record.pop("contract_documentation", None)
             record.pop("contract_descriptions", None)
             record.pop("contract_identities", None)
+            record.pop("domain_notices", None)
+            if metadata_layer is not None:
+                # Only from the independently verified coverage: a notice the
+                # verifier did not re-derive is never shown as a fixed line.
+                record["domain_notices"] = domain_notices(
+                    presentation.get("coverage") if presentation else None
+                )
+            else:
+                # Manual-only service: nothing is verified, as for coverage.
+                record["domain_notices"] = domain_notices(payload.get("coverage"))
             if presentation is not None:
                 for field in (
                     "contract_documentation",
@@ -926,7 +936,7 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
       <a class="request-link" href="/ui/requests/{escape(request_id)}">
         {escape(request_id)}</a>
       <h3>Verified limits</h3><ul class="contract-list">{guarantees}</ul>
-      {_render_notices(record.get("coverage"))}
+      {_render_notices(record.get("domain_notices"))}
       {_render_mock_declarations(record.get("library_mock_declarations"))}
       {_render_coverage(record.get("coverage"))}
       {_render_auto_decision(record.get("auto_decision"))}
@@ -1218,22 +1228,30 @@ def _render_coverage(value: object) -> str:
     return f"<ul class='coverage'>{''.join(items)}</ul>"
 
 
+def domain_notices(coverage: object) -> list[str]:
+    """The distinct fixed lines of the domains in a coverage report.
+
+    >>> domain_notices([{"notice": "b"}, {"domain": "x"}, {"notice": "a"},
+    ...                 {"notice": "b"}, {"notice": 3}, "junk"])
+    ['a', 'b']
+    >>> domain_notices(None)
+    []
+    """
+    notices = (entry.get("notice") for entry in map(_mapping, _list(coverage)))
+    return sorted({notice for notice in notices if isinstance(notice, str) and notice})
+
+
 def _render_notices(value: object) -> str:
     """The fixed lines of the domains a program uses, such as a hand-off's.
 
-    Each comes from a trusted layer's domain policy by way of the request's
-    ``coverage``, which the runner computes and profile verification re-derives
-    (a mismatch makes the request unrememberable). Like the rest of coverage,
-    the card shows the submitted copy. A notice shows whatever the program's
+    ``create_request`` fills ``domain_notices`` from the independently
+    verified coverage when the request's layer is authorized, and shows none
+    when verification fails, so a submitter cannot forge one. A manual-only
+    service verifies nothing and shows the submitted coverage's notices, as
+    it does the rest of coverage. A notice shows whatever the program's
     guarantees say.
     """
-    notices = sorted(
-        {
-            str(entry["notice"])
-            for entry in map(_mapping, _list(value))
-            if entry.get("notice")
-        }
-    )
+    notices = [str(notice) for notice in _list(value) if isinstance(notice, str)]
     if not notices:
         return ""
     lines = "".join(f"<p>{escape(notice)}</p>" for notice in notices)

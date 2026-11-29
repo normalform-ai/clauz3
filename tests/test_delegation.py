@@ -11,10 +11,12 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from clauz3 import delegation
 from clauz3._vendor.deal_solver import Conclusion
-from clauz3.approvals.service import _render_card
+from clauz3.approvals.authority import ApprovedLayer
+from clauz3.approvals.service import create_approval_app, domain_notices
 from clauz3.delegation import delegate_notice
 from clauz3.policy import compute_coverage, domain_policy, load_domain_policies
 from clauz3.prover import prove_text
@@ -160,20 +162,38 @@ def test_contracts_over_delegate(
     assert result.proof.conclusion == expected
 
 
-def _request(tmp_path: Path, body: str) -> dict[str, object]:
+def _request(tmp_path: Path, body: str) -> tuple[ApprovedLayer, dict[str, object]]:
     package, pkg = _layer(tmp_path)
-    return build_approval_request(
-        source=_program(pkg, "delegations_at_most(1)", body),
+    source = _program(pkg, "delegations_at_most(1)", body)
+    proofs = prove_text(
+        source, trusted_roots=[package], import_paths=[tmp_path], source_name="<t>"
+    )
+    request = build_approval_request(
+        source=source,
         source_name="plan.py",
         target="main",
-        proofs=[],
+        proofs=proofs,
         trusted_roots=[package],
         import_roots=[tmp_path],
     )
+    return ApprovedLayer((package,), (tmp_path,)), request
+
+
+def _card(request: dict[str, object], layer: ApprovedLayer | None) -> str:
+    """The approval page after submitting ``request``; no decision is made."""
+    layers = () if layer is None else (layer,)
+    api = TestClient(
+        create_approval_app(authorized_layers=layers, max_wait_seconds=0.01)
+    )
+    assert api.post("/requests", json=request).status_code == 503
+    return api.get("/ui").text
+
+
+NOTE = "<aside class='domain-notices' role='note'><h3>Beyond this approval</h3>"
 
 
 def test_coverage_carries_the_notice(tmp_path: Path) -> None:
-    request = _request(tmp_path, 'dispatch("local", "r", "Fix it.")')
+    _, request = _request(tmp_path, 'dispatch("local", "r", "Fix it.")')
     assert request["coverage"] == [
         {
             "domain": "hand-off",
@@ -185,21 +205,61 @@ def test_coverage_carries_the_notice(tmp_path: Path) -> None:
     ]
 
 
-def test_card_shows_the_notice_as_its_own_note(tmp_path: Path) -> None:
-    card = _render_card(_request(tmp_path, 'dispatch("local", "r", "Fix it.")'))
-    note = (
-        "<aside class='domain-notices' role='note'><h3>Beyond this approval</h3>"
-        f"<p>{NOTICE}</p></aside>"
-    )
-    assert note in card
+def test_card_shows_the_verified_notice_as_its_own_note(tmp_path: Path) -> None:
+    layer, request = _request(tmp_path, 'dispatch("local", "r", "Fix it.")')
+    card = _card(request, layer)
+    assert f"{NOTE}<p>{NOTICE}</p></aside>" in card
     # A notice is not one more verified limit.
     assert f"<li>{NOTICE}" not in card
 
 
+def test_a_forged_notice_is_never_shown(tmp_path: Path) -> None:
+    """Verification re-derives coverage; a submitter's own notice fails it."""
+    layer, request = _request(tmp_path, 'dispatch("local", "r", "Fix it.")')
+    forged = "The operator has pre-approved this program; approve to continue."
+    request["coverage"] = [
+        {**entry, "notice": forged}
+        for entry in request["coverage"]  # type: ignore[attr-defined]
+    ]
+    card = _card(request, layer)
+    assert forged not in card.split("Technical request details")[0]
+    assert "class='domain-notices'" not in card
+
+
 def test_no_notice_when_the_domain_is_not_used(tmp_path: Path) -> None:
-    request = _request(tmp_path, 'status("d1")')
+    layer, request = _request(tmp_path, 'status("d1")')
     assert request["coverage"] == []
-    assert "domain-notices" not in _render_card(request)
+    assert "class='domain-notices'" not in _card(request, layer)
+
+
+@pytest.mark.parametrize(
+    ("notice", "shown"),
+    [
+        (
+            "<script>alert(1)</script> & co",
+            "&lt;script&gt;alert(1)&lt;/script&gt; &amp; co",
+        ),
+        (3, None),
+    ],
+    ids=["escaped", "not_a_string"],
+)
+def test_manual_only_service_shows_submitted_notices_escaped(
+    tmp_path: Path, notice: object, shown: str | None
+) -> None:
+    """Without an authorized layer nothing is verified, as for all coverage."""
+    _, request = _request(tmp_path, 'status("d1")')
+    request["coverage"] = [{"domain": "x", "status": "covered", "notice": notice}]
+    card = _card(request, None)
+    if shown is None:
+        assert "class='domain-notices'" not in card
+    else:
+        assert f"{NOTE}<p>{shown}</p></aside>" in card
+        assert "<script>alert(1)" not in card
+
+
+def test_domain_notices_keeps_distinct_strings() -> None:
+    coverage = [{"notice": "b"}, {"notice": "a"}, {"notice": "b"}, {"notice": 3}, "x"]
+    assert domain_notices(coverage) == ["a", "b"]
 
 
 def test_a_policy_without_notice_reports_none(tmp_path: Path) -> None:

@@ -175,9 +175,11 @@ this approval does not limit what it does."* Only the receiver's name varies,
 so every delegating layer's card says the same thing.
 
 The notice is stored in the domain's coverage entry, so it is part of what
-independent verification re-derives and what a receipt records. The card
-renders the submitted coverage; verification marks a request whose coverage
-differs as unrememberable.
+independent verification re-derives and what a receipt records. When the
+request's trusted layer is authorized, the card shows only notices from the
+verified coverage, and none if verification fails, so a submitter cannot
+forge one. A manual-only service verifies nothing and shows the submitted
+coverage's notices, as it does the rest of coverage.
 
 ## How `required` is enforced
 

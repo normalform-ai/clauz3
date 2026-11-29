@@ -174,7 +174,7 @@ What the receiver does after the hand-off is outside the proof. By
 convention, the layer's domain policy carries
 `notice=delegate_notice("<receiver>")`, the fixed card line saying so (see
 [Coverage policies](coverage-policies.md#fixed-notices)). The
-`clauz3-tools-agents` libraries (`cz3tools.agents.core` and `cz3tools.agents.orca`) are the first
+`clauz3-tools-agents` libraries (a private repository) (`cz3tools.agents.core` and `cz3tools.agents.orca`) are the first
 to use it.
 
 ## Relation to fluents
