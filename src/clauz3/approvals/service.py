@@ -1356,7 +1356,13 @@ def serve_approval_service(
     privately for ``clauz3 login-url``, or, with ``approver_key_fd``, written
     to a descriptor inherited from a trusted parent process instead.
     """
+    approver_token = decision_token if decision_token is not None else auth_token
     if approver_key_fd is not None:
+        if not approver_token:
+            # The host would wait forever for a key that does not exist.
+            raise ValueError(
+                "--approver-key-fd needs auth; it has no key with --no-auth"
+            )
         check_handoff_fd(approver_key_fd)
 
     allowed_hosts = sorted({host, "127.0.0.1", "localhost", "::1"})
@@ -1375,7 +1381,6 @@ def serve_approval_service(
         print(f"{APPROVAL_SERVICE_ENV}={origin}", flush=True)
         if auth_token:
             print(f"CLAUZ3_APPROVAL_TOKEN={auth_token}", flush=True)
-        approver_token = decision_token if decision_token is not None else auth_token
         login_url = f"{origin}/ui/login?key={approver_token}"
         saved = False
         if approver_token and approver_key_fd is not None:

@@ -23,7 +23,6 @@ when that matters. Nothing else reads or prints these files.
 8765
 """
 
-import fcntl
 import json
 import os
 import secrets
@@ -74,6 +73,8 @@ def check_handoff_fd(fd: int) -> None:
         raise ValueError(
             "--approver-key-fd must not be standard input, output or error"
         )
+    import fcntl  # POSIX only; keep `import clauz3.cli` working elsewhere.
+
     # Raises OSError (bad file descriptor) when the parent passed nothing.
     flags = fcntl.fcntl(fd, fcntl.F_GETFL)
     if os.isatty(fd):

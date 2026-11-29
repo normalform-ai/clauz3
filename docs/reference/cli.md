@@ -541,8 +541,8 @@ browser still opens unless `--no-browser` is given.
 
 The descriptor must be open for writing and must not be standard input, output
 or error, or a terminal; otherwise the command fails before starting anything.
-The key is never passed through arguments, environment variables or standard
-output, which other processes, logs and terminal readers can see. The
+The handoff never passes the key through arguments, environment variables or
+standard output, which other processes, logs and terminal readers can see. The
 descriptor is closed before the agent starts, so the agent never inherits it.
 
 Who can read what:
@@ -552,7 +552,7 @@ Who can read what:
 | Terminal output (stdout, stderr) | Anyone reading the terminal: other agents in a multi-agent IDE, tmux scrollback, CI logs, screen sharing. Never carries the key. |
 | `login/<port>.url` (`0600` in a `0700` directory) | Processes running as your OS user. |
 | `--approver-key-fd` pipe | Only the parent that created the pipe. |
-| Browser | You. |
+| Browser | You. While the browser launches, the link is on the launcher command's (`open`, `xdg-open`) argument list, which `ps` shows to other local users. Use `--approver-key-fd` on shared hosts. |
 
 Agents running inside a clauz3 session reach the host only through clauz3
 tools. An agent with an ordinary shell running as your OS user can read your

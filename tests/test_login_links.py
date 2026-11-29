@@ -347,6 +347,19 @@ def test_approval_service_logs_no_request_lines(
     assert [config.access_log for config in configs] == [False]
 
 
+def test_handoff_needs_an_approver_key(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    read, write = os.pipe()
+    ports = fake_serve(monkeypatch, lambda port: None)
+    args = ["approval-service", "--port", "0", "--no-auth", "--approver-key-fd"]
+    assert main([*args, str(write)]) == 2
+    os.close(read)
+    os.close(write)
+    assert ports == []
+    assert "--no-auth" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("fd", ["0", "1", "2", "999"])
 def test_cli_refuses_an_unsafe_key_fd(
     fd: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
