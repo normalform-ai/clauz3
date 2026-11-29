@@ -491,8 +491,10 @@ def start_session(
     # The terminal chat bridge reads what the operator types here, relayed
     # by this process; otherwise the service gets no input at all.
     relay: tuple[int, int] | None = None
+    operator_terminal = None
     if browser_ui and "terminal" in enabled_bridge_names():
         if _foreground_terminal():
+            operator_terminal = os.ttyname(sys.stdin.fileno())
             relay = os.pipe()
         else:
             print(
@@ -549,9 +551,9 @@ def start_session(
                 SIGNING_KEY_ENV: signing,
                 "CLAUZ3_SERVICE_ALLOWED_HOSTS": json.dumps(configured_hosts),
             }
-            if relay is not None:
+            if operator_terminal is not None:
                 # Where the bridge writes; it reads only the relayed input.
-                service_env[TERMINAL_ENV] = os.ttyname(sys.stdin.fileno())
+                service_env[TERMINAL_ENV] = operator_terminal
             if use_acp:
                 config_path = Path(session_directory) / "ui.json"
                 config_path.write_text(
@@ -622,6 +624,7 @@ def start_session(
                         args=(sys.stdin.fileno(), relay[1]),
                         daemon=True,
                     ).start()
+                    relay = None  # the relay thread owns the write end now
                 login_url = f"{url}/ui/login?key={decision}"
                 if not env_decision_token and keep_link(login_url):
                     saved_link = login_url
@@ -727,6 +730,11 @@ def start_session(
         return 130
     except _Terminated:
         return 143
+    finally:
+        if relay is not None:
+            # Startup failed before the relay began.
+            os.close(relay[0])
+            os.close(relay[1])
 
 
 def resume_session(

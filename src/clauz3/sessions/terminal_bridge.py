@@ -357,6 +357,17 @@ class TerminalBridge:
                 "is no operator at it"
             )
             return
+        try:
+            await self.write_to(terminal)
+        finally:
+            if not self.stdin.isatty():
+                # Ending the relay tells clauz3 ui to stop reading the
+                # terminal; /dev/null keeps descriptor 0 from being reused.
+                devnull = os.open(os.devnull, os.O_RDONLY)
+                os.dup2(devnull, self.stdin.fileno())
+                os.close(devnull)
+
+    async def write_to(self, terminal: str) -> None:
         with ExitStack() as stack:
             if self.given_out is None:
                 # O_NOCTTY: writing must not make it the server's controlling
@@ -372,9 +383,6 @@ class TerminalBridge:
             else:
                 self.out = self.given_out
             await self.attach()
-        if not self.stdin.isatty():
-            # Closing the relay tells clauz3 ui to stop reading the terminal.
-            os.close(self.stdin.fileno())
 
     async def attach(self) -> None:
         self.say("Terminal bridge attached. Type a prompt, or /help.")
@@ -551,7 +559,13 @@ class TerminalBridge:
             printed = self.shown.get(request_id)
             # A request whose card fields changed is printed again, so the
             # decision is always bound to the latest card on screen.
-            if again or printed is None or bound(printed) != bound(record):
+            changed = printed is not None and bound(printed) != bound(record)
+            if changed:
+                self.say(
+                    f"Request {plain(request_id)} changed; the card below "
+                    "replaces the one printed earlier."
+                )
+            if again or printed is None or changed:
                 self.shown[request_id] = record
                 self.say(render_request(record))
         if again and not pending:

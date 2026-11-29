@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from clauz3.approvals.decisions import Decision
 from clauz3.sessions import terminal_bridge
 from clauz3.sessions.bridges import BridgeHost, bridge_factories
+from clauz3.sessions.chat import agent_environment
 from clauz3.sessions.terminal_bridge import TerminalBridge, create_bridge
 
 REQUEST = {
@@ -265,6 +266,9 @@ def test_a_changed_request_is_printed_again_and_bound_to_the_new_card(
         await harness.until("  | send(to='a@example.org')")
         harness.requests["clr_1"]["program"] = "send(to='b@example.org')\n"
         await harness.until("  | send(to='b@example.org')")
+        assert (
+            "Request clr_1 changed; the card below replaces" in harness.out.getvalue()
+        )
         # Every printed field is bound, not only the program.
         harness.requests["clr_1"]["approvals_paused"] = True
         await harness.until("Automatic approvals are paused")
@@ -341,9 +345,10 @@ def test_reads_the_relay_and_writes_to_the_terminal_it_names(
         await asyncio.wait_for(running, 5)
 
     asyncio.run(main())
-    # The bridge closed its end, which tells clauz3 ui to stop relaying.
-    with pytest.raises(OSError):
-        os.fstat(relay_read)
+    # The bridge ended the relay, which tells clauz3 ui to stop reading, and
+    # left /dev/null on the descriptor so nothing else reuses it.
+    assert os.fstat(relay_read).st_rdev == os.stat(os.devnull).st_rdev
+    os.close(relay_read)
     assert harness.conversation.submitted == ["hello"]
     assert "Terminal bridge detached" in harness.terminal.screen()
 
@@ -421,6 +426,11 @@ def test_refuses_a_named_terminal_that_is_not_one(
     assert "is not a terminal" in caplog.text
     assert target.read_text() == "keep me"
     assert harness.conversation.submitted == []
+
+
+def test_the_agent_never_learns_the_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(terminal_bridge.TERMINAL_ENV, "/dev/ttys-operator")
+    assert terminal_bridge.TERMINAL_ENV not in agent_environment()
 
 
 def test_registered_like_a_third_party_bridge(harness: Harness) -> None:
