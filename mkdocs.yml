@@ -85,6 +85,7 @@ nav:
     - git: stdlib/git.md
     - gh: stdlib/gh.md
     - rsync: stdlib/rsync.md
+    - orca: stdlib/orca.md
   - Explanation:
     - How ClauZ3 compares: explanation/comparison.md
     - Concepts: explanation/concepts.md

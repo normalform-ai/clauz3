@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "imports": {
+    "orca": "cz3tools.orca.trusted.contracts",
+    "git": "cz3tools.git.trusted.contracts",
+    "fs": "cz3tools.filesystem.trusted.contracts"
+  },
+  "rules": [
+    {
+      "name": "orca-routine-protocol",
+      "decision": "auto_approved",
+      "reason": "routine Orca worker mail: worker_done, reports and replies to this worker's own coordinator, and nothing else",
+      "when_proven": [
+        "orca.only_to_coordinator()",
+        "orca.protocol_messages_at_most(3)",
+        "git.no_git()",
+        "fs.no_reads()",
+        "fs.read_only()"
+      ]
+    }
+  ]
+}

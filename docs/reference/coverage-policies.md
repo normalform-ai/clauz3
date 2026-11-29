@@ -145,6 +145,30 @@ section on the request detail page — gaps sorted above covered domains, with
 `silent_gap` and `required_gap` styled loudest — and a per-request badge on the
 index showing the worst status, so a reviewer sees a flag at a glance.
 
+### Fixed notices
+
+A policy may also carry a `notice`: one sentence the approval card shows,
+above the coverage list, whenever the domain is used, whatever the agent
+states. It is for facts about the domain that no contract can change. A layer
+that hands work to another agent uses it for the hand-off line:
+
+```python
+# cz3tools/orca/trusted/policy.py
+from clauz3.delegation import delegate_notice
+from clauz3.policy import domain_policy
+
+POLICY = domain_policy(
+    when_used="dispatch",
+    recommended=["only_hosts", "only_repos", "only_agents",
+                 "dispatches_at_most", "exact_task_text"],
+    label="Orca hand-off",
+    notice=delegate_notice("the Orca worker"),
+)
+```
+
+The notice is stored in the domain's coverage entry, so it is part of what
+independent verification re-derives and what a receipt records.
+
 ## How `required` is enforced
 
 When a target function uses a `required` contract's triggering effect, the

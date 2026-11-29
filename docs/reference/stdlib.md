@@ -54,6 +54,7 @@ and `clauz3 test stdlib:<name>` does the same for a single tool.
 | `git` | Run local `git` subcommands and pushes with subcommand / location / push-target policies. | [git](../stdlib/git.md) |
 | `gh` | Run the GitHub CLI with verb / object / repository policies. | [gh](../stdlib/gh.md) |
 | `rsync` | Sync files with destination / source / no-delete policies. | [rsync](../stdlib/rsync.md) |
+| `orca` | Hand tasks to Orca workers, and speak Orca's worker protocol from a restricted session, with host / repo / agent / exact-task and coordinator-only policies. | [orca](../stdlib/orca.md) |
 
 Each per-tool doc page renders the tool's `README.md` and inlines the
 trusted layer's source, so the doc tracks the code without a hand-maintained

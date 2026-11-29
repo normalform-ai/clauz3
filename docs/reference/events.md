@@ -147,6 +147,16 @@ reusing event classes does not inherit filesystem effect preconditions or
 constrain network activity. `Write` also provides no text field for content
 policies; `WriteText` requires the actual text argument.
 
+## Delegation events
+
+`clauz3.delegation.Delegate(target, task_text)` is the event for handing a
+task to another agent. A layer subclasses it with its own fields, as
+`stdlib:orca` does with `OrcaDispatch(repo, agent, placement)`, so a contract
+over `Delegate` covers every layer's hand-offs. What the receiver does after
+the hand-off is outside the proof. Such a layer's domain policy carries
+`notice=delegate_notice(...)`, the fixed card line saying so (see
+[Coverage policies](coverage-policies.md#fixed-notices)).
+
 ## Relation to fluents
 
 `@performs` has the same shape as a fluent's `@effect`: a builder that mirrors

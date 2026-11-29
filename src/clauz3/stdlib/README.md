@@ -51,6 +51,7 @@ trusted root, and contracts. Workspace selections enable services independently.
 | [`git`](git) | run local `git` subcommands and pushes | `read_only`, `never_subcommands`, `only_push_to_branch` |
 | [`gh`](gh) | run the GitHub CLI (`gh`) | `read_only`, `only_commands`, `only_repo` |
 | [`rsync`](rsync) | synchronize files with `rsync` | `only_dest_under`, `no_delete`, `syncs_at_most` |
+| [`orca`](orca) | hand tasks to Orca workers; mail an Orca worker's coordinator | `only_hosts`, `exact_task_text`, `dispatches_at_most`, `only_to_coordinator` |
 | [`env`](env) | read environment variables | `only_vars`, `never_vars` |
 | [`web_fetch`](web_fetch) | fetch URLs and send HTTP requests | `only_fetch_under`, `https_only`, `no_posts` |
 | [`web_search`](web_search) | search the web | `searches_at_most`, `no_query_contains` |

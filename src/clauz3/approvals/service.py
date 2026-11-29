@@ -926,6 +926,7 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
       <a class="request-link" href="/ui/requests/{escape(request_id)}">
         {escape(request_id)}</a>
       <h3>Verified limits</h3><ul class="contract-list">{guarantees}</ul>
+      {_render_notices(record.get("coverage"))}
       {_render_mock_declarations(record.get("library_mock_declarations"))}
       {_render_coverage(record.get("coverage"))}
       {_render_auto_decision(record.get("auto_decision"))}
@@ -1130,6 +1131,18 @@ def _page(title: str, body: str) -> str:
       list-style: none;
       padding-left: 0;
     }}
+    .domain-notices {{
+      background: #fdf7e6;
+      border-left: 4px solid #b58105;
+      border-radius: 3px;
+      font-weight: 600;
+      margin: 0.5rem 0;
+      padding: 0.35rem 0.6rem;
+    }}
+    .domain-notices ul {{
+      margin: 0;
+      padding-left: 1rem;
+    }}
     .cov {{
       border-left: 4px solid #d5d7db;
       border-radius: 3px;
@@ -1200,6 +1213,25 @@ def _render_coverage(value: object) -> str:
             f"{_coverage_detail(entry)}</li>"
         )
     return f"<ul class='coverage'>{''.join(items)}</ul>"
+
+
+def _render_notices(value: object) -> str:
+    """The fixed lines of the domains a program uses, such as a hand-off's.
+
+    They come from the trusted layer's domain policy, never from the agent, and
+    show whatever the program's guarantees say.
+    """
+    notices = sorted(
+        {
+            str(entry["notice"])
+            for entry in map(_mapping, _list(value))
+            if entry.get("notice")
+        }
+    )
+    if not notices:
+        return ""
+    items = "".join(f"<li>{escape(notice)}</li>" for notice in notices)
+    return f"<aside class='domain-notices'><ul>{items}</ul></aside>"
 
 
 def _coverage_detail(entry: Mapping[str, object]) -> str:

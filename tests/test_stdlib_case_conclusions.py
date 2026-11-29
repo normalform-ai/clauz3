@@ -176,6 +176,34 @@ FAILS_BY: dict[str, dict[str, str]] = {
         "subject_must_contain_fail": "guarantee",
         "unique_recipients_fail": "guarantee",
     },
+    "orca": {
+        "dispatches_at_most_fail": "guarantee",
+        "dispatches_at_most_loop_fail": "guarantee",
+        "empty_task_fail": "assertion",  # empty task text
+        "exact_task_text_computed_fail": "guarantee",
+        "exact_task_text_fail": "guarantee",
+        "flag_host_fail": "assertion",  # host spelled as a flag
+        "no_denials_fail": "guarantee",
+        "no_dispatch_fail": "guarantee",
+        "no_questions_fail": "guarantee",
+        "no_questions_report_fail": "guarantee",
+        "no_replies_fail": "guarantee",
+        "no_worker_done_fail": "guarantee",
+        "only_agents_fail": "guarantee",
+        "only_hosts_fail": "guarantee",
+        "only_report_types_fail": "guarantee",
+        "only_repos_fail": "guarantee",
+        "only_task_fail": "guarantee",
+        "only_to_coordinator_deny_fail": "guarantee",
+        "only_to_coordinator_dispatch_fail": "guarantee",
+        "placement_current_fail": "assertion",  # current shares the caller's checkout
+        "protocol_messages_at_most_fail": "guarantee",
+        "read_only_fail": "guarantee",
+        "read_output_limit_fail": "assertion",  # limit above 500
+        "report_type_fail": "assertion",  # handoff is not a report type
+        "worker_done_flag_subject_fail": "assertion",  # subject spelled as a flag
+        "worker_done_outcome_fail": "assertion",  # outcome must be succeeded or failed
+    },
     "rsync": {
         "never_dest_under_fail": "guarantee",
         "no_delete_fail": "guarantee",
