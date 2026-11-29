@@ -1,6 +1,5 @@
 """Check import existence without executing a module or its parent packages."""
 
-import os
 import sys
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -300,7 +299,7 @@ def _search_window(entries: tuple[str, ...], phase: _Phase | None) -> tuple[str,
     if phase is not None and entries in phase.windows:
         return phase.windows[entries]
     window = tuple(dict.fromkeys(str(resolve_path(path or ".")) for path in entries))
-    if phase is not None and all(os.path.isabs(path) for path in entries):
+    if phase is not None and all(Path(path).is_absolute() for path in entries):
         phase.windows[entries] = window
     return window
 

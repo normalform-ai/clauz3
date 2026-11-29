@@ -7,7 +7,6 @@ this check; it must never initialize a module selected by an entry program.
 
 from __future__ import annotations
 
-import os
 import site
 import sys
 import sysconfig
@@ -324,7 +323,7 @@ def _namespace_locations(name: str, paths: tuple[str, ...]) -> tuple[Path, ...] 
         if spec is None or spec.loader is not None or spec.origin is not None
         else _cached_paths(spec.submodule_search_locations)
     )
-    if phase is not None and all(os.path.isabs(path) for path in paths):
+    if phase is not None and all(Path(path).is_absolute() for path in paths):
         phase.namespaces[key] = locations
     return locations
 

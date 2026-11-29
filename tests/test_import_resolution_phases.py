@@ -267,13 +267,24 @@ def test_relative_search_entries_follow_the_current_directory_within_a_phase(
         )
 
 
-def test_failed_lookup_is_not_memoized_within_a_phase(tmp_path: Path) -> None:
+def test_failed_lookup_is_not_memoized_within_a_phase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     name = f"absent_{uuid4().hex}"
+    searched: list[str] = []
+    real = import_bindings._plan_import
+
+    def counting(requested: str, search_paths: list[str]) -> Any:
+        searched.append(requested)
+        return real(requested, search_paths)
+
+    monkeypatch.setattr(import_bindings, "_plan_import", counting)
     with resolution_phase():
         with pytest.raises(ModuleNotFoundError):
             plan_import(name, import_roots=[tmp_path])
         with pytest.raises(ModuleNotFoundError):
             plan_import(name, import_roots=[tmp_path])
+    assert searched == [name, name]
 
 
 def test_namespace_locations_are_memoized_only_within_a_phase(
