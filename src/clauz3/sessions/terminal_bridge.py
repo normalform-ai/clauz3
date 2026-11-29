@@ -13,8 +13,9 @@ commands (the server refuses agent slash commands, so ``/`` is free). Run
 Security:
 
 - The terminal's user is the operator. The bridge refuses to start unless
-  stdin is a terminal, so a piped or daemonised server is never driven by
-  whatever happens to be on its stdin.
+  stdin is a terminal, or is ``clauz3 ui`` relaying its own foreground
+  terminal, so a piped or daemonised server is never driven by whatever
+  happens to be on its stdin.
 - A request is decided only by a command naming it, and only after its card
   (guarantees, coverage gaps and the full program) was printed here. The
   decision is bound to that card through ``shown``.
@@ -22,10 +23,10 @@ Security:
   cannot move the cursor, recolour or rewrite what the operator sees. Every
   line of agent text starts with ``> ``, so it cannot pass for a card or a
   confirmation from the bridge.
-- Input stops when the terminal hangs up or the process that started the
-  server exits, so an orphaned server never reads what is typed into the
-  shell. ``clauz3 ui`` hands the server its terminal only while it holds the
-  terminal in the foreground, and ignores Ctrl-Z while the server reads it.
+- Under ``clauz3 ui`` the server never reads the terminal itself. The
+  launcher, which the shell's job control governs, reads it and relays the
+  lines, so a suspended or backgrounded ``clauz3 ui`` stops reading and the
+  shell gets its input back; when the launcher exits, input ends.
 - Remembered decisions stay in the web UI, which also shows each contract's
   resolved identity and source, and the profile they would change.
 - Nothing printed carries a token or the web UI sign-in link.
@@ -53,8 +54,22 @@ from clauz3.sessions.bridges import BridgeHost, DecisionRefused
 
 logger = logging.getLogger(__name__)
 
-#: The request fields a decision is bound to: the ones the card prints.
-SHOWN_FIELDS = ("program_sha256", "program", "guarantees", "coverage", "target")
+#: The request fields a decision is bound to: every one the card prints.
+SHOWN_FIELDS = (
+    "program_sha256",
+    "program",
+    "target",
+    "guarantees",
+    "contract_descriptions",
+    "contract_documentation",
+    "contract_identities",
+    "coverage",
+    "library_mock_declarations",
+    "approvals_paused",
+    "profile_error",
+)
+#: Set by ``clauz3 ui`` when it relays its terminal: where to write.
+TERMINAL_ENV = "CLAUZ3_TERMINAL"
 #: How often to look for new approval requests, in seconds.
 POLL_INTERVAL = 1.0
 
@@ -118,6 +133,7 @@ def _guarantee_lines(record: Mapping[str, Any]) -> list[str]:
         return ["  (none declared)"]
     descriptions = record.get("contract_descriptions")
     documentation = record.get("contract_documentation")
+    identities = record.get("contract_identities")
     lines = []
     for expression in guarantees:
         details = (
@@ -133,10 +149,33 @@ def _guarantee_lines(record: Mapping[str, Any]) -> list[str]:
         )
         if not sentence and isinstance(doc, str) and doc.strip():
             sentence = doc.strip().split("\n\n", 1)[0]
+        identity = (
+            identities.get(str(expression)) if isinstance(identities, dict) else None
+        )
         lines.append(f"  - {plain(expression)}")
         if sentence:
             lines.append(f"    {plain(sentence)}")
+        lines.append(f"    {_identity_line(identity)}")
     return lines
+
+
+def _identity_line(identity: object) -> str:
+    """Which contract a guarantee resolved to, as the web UI states it.
+
+    >>> _identity_line({"symbol": "email.only", "call": "only(...)",
+    ...                 "library": "email", "mock": "mock"})
+    'Resolved contract: email.only (email, mock)'
+    >>> _identity_line(None)
+    'Resolved identity not recorded.'
+    """
+    if not isinstance(identity, dict) or not all(
+        isinstance(identity.get(key), str) for key in ("symbol", "call")
+    ):
+        return "Resolved identity not recorded."
+    origin = identity.get("title") or identity.get("library") or "library"
+    mock = identity.get("mock")
+    badge = f", {mock}" if mock in ("mock", "mixed") else ""
+    return f"Resolved contract: {plain(identity['symbol'])} ({plain(origin)}{badge})"
 
 
 def _warning_lines(record: Mapping[str, Any]) -> list[str]:
@@ -156,6 +195,9 @@ def _warning_lines(record: Mapping[str, Any]) -> list[str]:
     declared = mocks.get("declared_mock") if isinstance(mocks, dict) else None
     if declared:
         lines.append("  ! Includes simulated tools: " + plain(", ".join(declared)))
+    errors = mocks.get("errors") if isinstance(mocks, dict) else None
+    if errors:
+        lines.append("  ! Could not inspect all sources: " + plain("; ".join(errors)))
     if record.get("approvals_paused"):
         lines.append("  ! Automatic approvals are paused in this conversation.")
     if record.get("profile_error"):
@@ -174,6 +216,12 @@ def render_request(record: Mapping[str, Any]) -> str:
     ...     "contract_descriptions": {
     ...         "only_to(['a@example.org'])": {"text": "Mail goes only to a."}
     ...     },
+    ...     "contract_identities": {
+    ...         "only_to(['a@example.org'])": {
+    ...             "symbol": "email.contracts.only_to", "call": "only_to(...)",
+    ...             "library": "email",
+    ...         }
+    ...     },
     ...     "coverage": [
     ...         {"domain": "fs", "status": "required_gap",
     ...          "missing_required": ["no_writes"]},
@@ -184,6 +232,7 @@ def render_request(record: Mapping[str, Any]) -> str:
     Guarantees:
       - only_to(['a@example.org'])
         Mail goes only to a.
+        Resolved contract: email.contracts.only_to (email)
     Warnings:
       ! fs: required missing: no_writes not proved
     Program:
@@ -219,15 +268,13 @@ async def read_lines(fd: int) -> AsyncGenerator[str]:
 
     The event loop watches the descriptor and reads only when input is ready,
     so no thread is left blocked on stdin when the bridge stops. Input ends at
-    end of file, on a hangup, or when the process that started this one
-    exits: an orphaned server must not read what is typed into the shell.
+    end of file or when the terminal hangs up.
     """
     loop = asyncio.get_running_loop()
     chunks: asyncio.Queue[bytes] = asyncio.Queue()
-    parent = os.getppid()
 
     def readable() -> None:
-        chunk = read_input(fd) if os.getppid() == parent else b""
+        chunk = read_input(fd)
         if not chunk:
             loop.remove_reader(fd)
         chunks.put_nowait(chunk)
@@ -243,6 +290,18 @@ async def read_lines(fd: int) -> AsyncGenerator[str]:
             yield pending.decode(errors="replace")
     finally:
         loop.remove_reader(fd)
+
+
+def operator_terminal(stdin: Terminal) -> str | None:
+    """The terminal the operator types at, or ``None`` when there is none.
+
+    Either stdin is that terminal, or ``clauz3 ui`` relays it to stdin and
+    names it in ``CLAUZ3_TERMINAL``; the launcher sets that only while it is
+    the foreground job of an interactive terminal.
+    """
+    if relayed := os.environ.get(TERMINAL_ENV):
+        return relayed
+    return os.ttyname(stdin.fileno()) if stdin.isatty() else None
 
 
 class Terminal(Protocol):
@@ -285,20 +344,19 @@ class TerminalBridge:
         self.out.flush()
 
     async def run(self) -> None:
-        if not self.stdin.isatty():
+        terminal = operator_terminal(self.stdin)
+        if terminal is None:
             logger.warning(
                 "Terminal bridge not started: stdin is not a terminal, so there "
                 "is no operator at it"
             )
             return
         with ExitStack() as stack:
-            # `clauz3 ui` sends the service's stdout to its log, so by default
-            # the bridge writes to the terminal itself.
             # O_NOCTTY: writing must not make it the server's controlling
-            # terminal, which would send it the terminal's Ctrl-C and hangup.
+            # terminal, which would send the server its Ctrl-C and hangup.
             self.out = self.given_out or stack.enter_context(
                 open(
-                    os.open(os.ttyname(self.stdin.fileno()), os.O_WRONLY | os.O_NOCTTY),
+                    os.open(terminal, os.O_WRONLY | os.O_NOCTTY),
                     "w",
                     encoding="utf-8",
                 )

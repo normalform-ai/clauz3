@@ -143,6 +143,7 @@ def agent_environment() -> dict[str, str]:
             "CLAUZ3_BROWSER_URL",
             "CLAUZ3_ALLOWED_HOSTS",
             "CLAUZ3_DOT_DECISION_TOKEN",
+            "CLAUZ3_TERMINAL",
         }
     }
     env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"

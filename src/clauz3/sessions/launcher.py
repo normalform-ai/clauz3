@@ -15,10 +15,11 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import webbrowser
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
 from urllib.error import URLError
@@ -48,6 +49,7 @@ from clauz3.sessions.records import (
 )
 from clauz3.sessions.runs import PROOF_TIMEOUT_ENV, proof_timeout
 from clauz3.sessions.skills import snapshot_skills
+from clauz3.sessions.terminal_bridge import TERMINAL_ENV, read_input
 
 STARTUP_TIMEOUT = 15.0
 # The native-command configuration below was verified with this CLI version.
@@ -87,8 +89,7 @@ class StartError(Exception):
 
 
 class _Terminated(BaseException):
-    def __init__(self, signum: int) -> None:
-        self.signum = signum
+    pass
 
 
 def _check_claude_version(executable: str) -> None:
@@ -119,27 +120,17 @@ def _check_claude_version(executable: str) -> None:
 @contextmanager
 def _handle_termination() -> Iterator[None]:
     def terminate(signum: int, frame: FrameType | None) -> None:
-        raise _Terminated(signum)
+        raise _Terminated
 
-    # A hangup (closed window, dropped ssh) stops the service too, rather than
-    # leave it running in its own session with nobody at the terminal.
-    previous = {
-        signum: signal.signal(signum, terminate)
-        for signum in (signal.SIGTERM, signal.SIGHUP)
-    }
+    previous = signal.signal(signal.SIGTERM, terminate)
     try:
         yield
     finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _foreground_terminal() -> bool:
-    """Whether stdin is this process's terminal and this process holds it.
-
-    Only then may the terminal chat bridge read it: a backgrounded launcher
-    would let the service read what is typed into the shell.
-    """
+    """Whether stdin is this process's terminal and it is the foreground job."""
     if not sys.stdin.isatty():
         return False
     try:
@@ -150,14 +141,17 @@ def _foreground_terminal() -> bool:
     return foreground == os.getpgrp()
 
 
-@contextmanager
-def _unsuspendable() -> Iterator[None]:
-    """Ignore Ctrl-Z, which would give the shell a terminal the service reads."""
-    previous = signal.signal(signal.SIGTSTP, signal.SIG_IGN)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGTSTP, previous)
+def _relay(source: int, target: int) -> None:
+    """Copy the operator's typing to the service until end of input or hangup.
+
+    The launcher, which the shell's job control governs, is the only process
+    that reads the terminal. Stopped (Ctrl-Z) or put in the background, it
+    stops reading, so the service never takes what is typed into the shell;
+    if it exits, the service's input ends.
+    """
+    while chunk := read_input(source):
+        os.write(target, chunk)
+    os.close(target)
 
 
 def _stop(process: subprocess.Popen[bytes] | None) -> None:
@@ -479,6 +473,7 @@ def start_session(
             "CLAUZ3_BROWSER_URL",
             "CLAUZ3_ALLOWED_HOSTS",
             "CLAUZ3_DOT_DECISION_TOKEN",
+            TERMINAL_ENV,
         }
     }
     # Both urllib and harness transports must reach the local service directly,
@@ -488,15 +483,21 @@ def start_session(
     service: subprocess.Popen[bytes] | None = None
     harness: subprocess.Popen[bytes] | None = None
     saved_link: str | None = None
-    # The terminal chat bridge reads the operator's terminal from the
-    # service's stdin; otherwise nothing typed here reaches the service.
-    terminal = (
-        browser_ui and "terminal" in enabled_bridge_names() and _foreground_terminal()
-    )
+    # The terminal chat bridge reads what the operator types here, relayed
+    # by this process; otherwise the service gets no input at all.
+    relay: tuple[int, int] | None = None
+    if browser_ui and "terminal" in enabled_bridge_names():
+        if _foreground_terminal():
+            relay = os.pipe()
+        else:
+            print(
+                "The terminal bridge is off: clauz3 ui is not the foreground "
+                "job of an interactive terminal.",
+                file=sys.stderr,
+            )
     try:
         with (
             _handle_termination(),
-            _unsuspendable() if terminal else nullcontext(),
             session_lease(record.session_id),
             tempfile.TemporaryDirectory(prefix="clauz3-session-") as session_directory,
             socket.socket() as listener,
@@ -543,6 +544,9 @@ def start_session(
                 SIGNING_KEY_ENV: signing,
                 "CLAUZ3_SERVICE_ALLOWED_HOSTS": json.dumps(configured_hosts),
             }
+            if relay is not None:
+                # Where the bridge writes; it reads only the relayed input.
+                service_env[TERMINAL_ENV] = os.ttyname(sys.stdin.fileno())
             if use_acp:
                 config_path = Path(session_directory) / "ui.json"
                 config_path.write_text(
@@ -587,7 +591,7 @@ def start_session(
                     service_command,
                     cwd=cwd,
                     env=service_env,
-                    stdin=None if terminal else subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL if relay is None else relay[0],
                     stdout=log,
                     stderr=log,
                     pass_fds=(listener.fileno(),),
@@ -606,6 +610,13 @@ def start_session(
                         ) from None
                     raise
                 listener.close()
+                if relay is not None:
+                    os.close(relay[0])
+                    threading.Thread(
+                        target=_relay,
+                        args=(sys.stdin.fileno(), relay[1]),
+                        daemon=True,
+                    ).start()
                 login_url = f"{url}/ui/login?key={decision}"
                 if not env_decision_token and keep_link(login_url):
                     saved_link = login_url
@@ -709,8 +720,8 @@ def start_session(
                     )
     except KeyboardInterrupt:
         return 130
-    except _Terminated as exc:
-        return 128 + exc.signum
+    except _Terminated:
+        return 143
 
 
 def resume_session(

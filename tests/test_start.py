@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from http.cookiejar import CookieJar
@@ -456,8 +457,7 @@ def test_occupied_port_does_not_launch_agent(
 
 
 @pytest.mark.parametrize(
-    "signum, expected",
-    [(signal.SIGINT, 130), (signal.SIGTERM, 143), (signal.SIGHUP, 129)],
+    "signum, expected", [(signal.SIGINT, 130), (signal.SIGTERM, 143)]
 )
 def test_interrupt_cleans_up(
     project: Path,
@@ -1038,15 +1038,19 @@ def test_ui_project_lease_conflict_is_actionable_and_does_not_create_history(
     "bridges, foreground, inherits",
     [("terminal", True, True), ("terminal", False, False), ("", True, False)],
 )
-def test_ui_hands_the_terminal_to_the_service_only_for_the_terminal_bridge(
+def test_ui_relays_the_terminal_to_the_service_only_for_the_terminal_bridge(
     project: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     bridges: str,
     foreground: bool,
     inherits: bool,
 ) -> None:
-    """Otherwise the service's stdin is /dev/null, so nothing typed reaches it."""
+    """Otherwise the service's stdin is /dev/null, so nothing typed reaches it.
+
+    The service never gets the terminal itself: only the launcher reads it.
+    """
     from clauz3.libraries.discovery import global_library_root
     from clauz3.sessions.history import ConversationStore
 
@@ -1058,14 +1062,15 @@ def test_ui_hands_the_terminal_to_the_service_only_for_the_terminal_bridge(
     )
     monkeypatch.setenv("CLAUZ3_BRIDGES", bridges)
     monkeypatch.setattr(launcher, "_foreground_terminal", lambda: foreground)
-    stdins: list[object] = []
-    suspend: list[object] = []
+    monkeypatch.setattr(os, "ttyname", lambda fd: "/dev/ttys-operator")
+    monkeypatch.setattr(sys.stdin, "fileno", lambda: 0)
+    services: list[dict[str, Any]] = []
     original = subprocess.Popen
 
     def record(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
         if "clauz3.sessions.service" in args[0]:
-            stdins.append(kwargs["stdin"])
-            suspend.append(signal.getsignal(signal.SIGTSTP))
+            services.append(kwargs)
+            kwargs = {**kwargs, "stdin": subprocess.DEVNULL}
         return original(*args, **kwargs)
 
     monkeypatch.setattr("clauz3.sessions.launcher.subprocess.Popen", record)
@@ -1075,10 +1080,32 @@ def test_ui_hands_the_terminal_to_the_service_only_for_the_terminal_bridge(
     # The held lease makes the service exit as soon as it starts.
     with store.lease():
         assert main(["ui", "--no-browser"]) == 2
-    assert stdins == [None if inherits else subprocess.DEVNULL]
-    # While the service reads the terminal, Ctrl-Z cannot hand it to the shell.
-    assert (suspend == [signal.SIG_IGN]) is inherits
-    assert signal.getsignal(signal.SIGTSTP) is not signal.SIG_IGN
+    (service,) = services
+    terminal = service["env"].get("CLAUZ3_TERMINAL")
+    if inherits:
+        # A pipe the launcher writes, and the terminal the bridge writes to.
+        assert isinstance(service["stdin"], int)
+        assert terminal == "/dev/ttys-operator"
+    else:
+        assert service["stdin"] == subprocess.DEVNULL
+        assert terminal is None
+    declined = "The terminal bridge is off" in capsys.readouterr().err
+    assert declined is (bridges == "terminal" and not foreground)
+
+
+def test_the_relay_copies_typing_until_the_terminal_hangs_up() -> None:
+    keyboard, terminal = os.openpty()
+    service_end, relay_end = os.pipe()
+    os.write(keyboard, b"hello\n")
+    relaying = threading.Thread(target=launcher._relay, args=(terminal, relay_end))
+    relaying.start()
+    assert os.read(service_end, 100) == b"hello\n"
+    os.close(keyboard)  # hang up
+    relaying.join(5)
+    assert not relaying.is_alive()
+    assert os.read(service_end, 100) == b""  # the service's input ended
+    os.close(terminal)
+    os.close(service_end)
 
 
 class _Stdin:

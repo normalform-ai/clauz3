@@ -135,8 +135,10 @@ Using the email tools, send a one-line hello email to alice@example.com.
 Guarantees:
   - rules.only(['alice@example.com'])
     Every simulated email targets one of ["alice@example.com"].
+    Resolved contract: tools.email.trusted.contracts.only (Mock email, mock)
   - rules.at_most(1)
     At most 1 simulated emails may be sent.
+    Resolved contract: tools.email.trusted.contracts.at_most (Mock email, mock)
 Warnings:
   ! Includes simulated tools: tools/email/trusted/effects.py:send_email
 Program:
@@ -173,14 +175,18 @@ them:
 The bridge runs only when its stdin is a terminal. A piped or daemonised
 server logs `Terminal bridge not started` and carries on without it, so
 whatever is on a non-interactive stdin can never prompt the agent or approve a
-program. `clauz3 ui` normally gives the session server no stdin. It hands its
-terminal over only when `CLAUZ3_BRIDGES` names `terminal` and `clauz3 ui` is
-the terminal's foreground job, so `clauz3 ui &` never lets the server read what
-is typed into the shell. While the server reads the terminal, `clauz3 ui`
-ignores Ctrl-Z (stop it with Ctrl-C). Closing the terminal stops the server,
-and a server whose `clauz3 ui` has gone stops reading. The server's own logs
-still go to its private log file, so the bridge writes to the terminal device
-directly.
+program.
+
+Under `clauz3 ui` the session server never reads the terminal itself.
+`clauz3 ui` normally gives the server no stdin. When `CLAUZ3_BRIDGES` names
+`terminal` and `clauz3 ui` is the foreground job of an interactive terminal,
+`clauz3 ui` reads the terminal and relays each line to the server over a pipe,
+and names the terminal in `CLAUZ3_TERMINAL` so the bridge can write to it.
+Otherwise it prints `The terminal bridge is off` and the server gets no
+input. Because the shell's job control governs the reader, Ctrl-Z (also
+under `uv run`) or `bg` stops the relay and the shell gets its input back;
+`fg` resumes it. When `clauz3 ui` exits, the server's input ends and the
+bridge detaches. The server's own logs still go to its private log file.
 
 ### Walk-through
 
@@ -199,17 +205,18 @@ terminal = "clauz3.sessions.terminal_bridge:create_bridge"
 
 **Identity.** `TerminalBridge.run` decides who it acts for before doing
 anything else. A chat bridge must check each message's sender against the
-configured operator (the Slack bridge compares user IDs). Here the only
-sender is whoever types at the terminal, so the check is that stdin is a
-terminal at all. If it is not, `run` logs and returns, which stops the bridge
-without affecting the server.
+configured operator (a Slack bridge, for example, compares Slack user IDs). Here the only
+sender is whoever types at the terminal, so the check is that there is an
+interactive terminal at all: `operator_terminal` returns stdin's terminal, or
+the one `clauz3 ui` relays. If there is none, `run` logs and returns, which
+stops the bridge without affecting the server.
 
 **Reading input.** `read_lines` asks the event loop to watch the terminal's
 file descriptor (`loop.add_reader`) and reads only when a line is ready. It
 never blocks the server's loop, and it leaves no thread stuck in `readline`
 when the bridge detaches or the server shuts down. Input ends at end of file
-(Ctrl-D), when the terminal hangs up (`read_input` turns the hangup's `EIO`
-into end of input), or when the process that started the server has exited.
+(Ctrl-D, or `clauz3 ui` exiting and closing the relay) or when the terminal
+hangs up (`read_input` turns the hangup's `EIO` into end of input).
 `read_commands` consumes the lines inside `contextlib.aclosing`, so `/quit`
 releases the descriptor at once. A chat bridge reads its service's socket or
 webhook here instead.
@@ -241,10 +248,10 @@ terminal.
 (off the event loop, because it takes the approval service's lock) and
 `print_requests` prints each new pending request with `render_request`. The
 card has what the web UI shows before a decision: the guarantees with their
-descriptions; under `Warnings`, coverage gaps worst first (using
+descriptions and the contract each resolved to; under `Warnings`, coverage gaps worst first (using
 `coverage_detail`, `COVERAGE_LABEL` and `coverage_severity` from
-`clauz3.approvals.descriptions`), simulated tools, paused automatic approvals
-and profile errors; and the whole program. If a printed request's fields
+`clauz3.approvals.descriptions`), simulated tools, source inspection errors,
+paused automatic approvals and profile errors; and the whole program. If a printed request's fields
 change, its card is printed again. Listing and deciding take turns under one
 lock, so a request decided here is never printed again from a listing taken
 just before the decision.
@@ -253,8 +260,8 @@ control characters, so a program cannot hide a line or redraw the screen.
 
 **Decisions.** `decide` acts only on a request whose card this terminal
 printed, and only when the operator names it: `/approve <id>`. It passes the
-printed card's fields as `shown` (`bound` picks `program_sha256`, `program`,
-`guarantees`, `coverage` and `target`). The service compares them with the
+printed card's fields as `shown`: `bound` picks every field in `SHOWN_FIELDS`,
+which lists each one the card prints, including `program_sha256`. The service compares them with the
 request under the lock that signs the receipt. `decide_request` runs through
 `asyncio.to_thread` because it may write the profile store. A refusal is a
 `DecisionRefused`, printed with its status: 404 for an unknown request, 409
@@ -264,7 +271,7 @@ was printed, 400 for a decision the service does not allow. After a 404 or
 
 **What it leaves to the web UI.** The terminal offers only one-off decisions.
 Approve and remember (Always Allow) stays in the web UI, which also shows each
-contract's resolved identity, source and documentation, and lets the operator
+contract's source and documentation, and lets the operator
 manage the remembered decision afterwards. A remembered decision applies to
 future requests too, so it should be made where all of that is visible. The
 bridge never prints the approver sign-in link or any token; `/status` leaves
@@ -289,6 +296,7 @@ out the state's browser URL.
 a pseudo-terminal: prompting, mirroring only the bridge's own turns, marked
 agent text, a busy agent, an approval round trip, a 409 when the browser
 decided first, a changed request, the non-terminal refusal, `/quit`, Ctrl-D, a
-hangup, an orphaned server and a failing watcher. `tests/test_bridges.py`
-loads it from its entry point inside the real session server. Use the same
+hangup, the relayed terminal and a failing watcher. `tests/test_bridges.py`
+loads it from its entry point inside the real session server, and
+`tests/test_start.py` checks the launcher's relay. Use the same
 fakes for your own bridge.

@@ -237,7 +237,7 @@ def test_approval_round_trip(harness: Harness) -> None:
     assert "  | send(to='a@example.org')" in out
     ((request_id, decision, shown),) = harness.decisions
     assert (request_id, decision) == ("clr_1", Decision.APPROVED_ONCE)
-    assert shown == {key: REQUEST[key] for key in terminal_bridge.SHOWN_FIELDS}
+    assert shown == {key: REQUEST.get(key) for key in terminal_bridge.SHOWN_FIELDS}
 
 
 def test_a_request_decided_elsewhere_is_refused_with_409(harness: Harness) -> None:
@@ -264,6 +264,9 @@ def test_a_changed_request_is_printed_again_and_bound_to_the_new_card(
         await harness.until("  | send(to='a@example.org')")
         harness.requests["clr_1"]["program"] = "send(to='b@example.org')\n"
         await harness.until("  | send(to='b@example.org')")
+        # Every printed field is bound, not only the program.
+        harness.requests["clr_1"]["approvals_paused"] = True
+        await harness.until("Automatic approvals are paused")
         harness.terminal.type("/reject clr_1\n")
         await harness.until("Rejected clr_1.")
 
@@ -271,6 +274,7 @@ def test_a_changed_request_is_printed_again_and_bound_to_the_new_card(
     ((_, decision, shown),) = harness.decisions
     assert decision is Decision.REJECTED
     assert shown["program"] == "send(to='b@example.org')\n"
+    assert shown["approvals_paused"] is True
 
 
 def test_refuses_to_start_without_a_terminal(
@@ -310,24 +314,35 @@ def test_a_hang_up_detaches_without_errors(
     assert "Exception in callback" not in caplog.text
 
 
-def test_an_orphaned_server_stops_reading_the_terminal(
+def test_reads_the_relay_and_writes_to_the_terminal_it_names(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Once ``clauz3 ui`` is gone, typing belongs to the shell again."""
-    parent = [os.getppid()]
-    monkeypatch.setattr(os, "getppid", lambda: parent[0])
+    """Under ``clauz3 ui`` the launcher reads the terminal and relays it."""
+    relay_read, relay_write = os.pipe()
+    monkeypatch.setenv(
+        terminal_bridge.TERMINAL_ENV, os.ttyname(harness.terminal.terminal)
+    )
+
+    class Relay:
+        def isatty(self) -> bool:
+            return False
+
+        def fileno(self) -> int:
+            return relay_read
 
     async def main() -> None:
-        bridge = TerminalBridge(harness.host, harness.terminal, harness.out)
+        bridge = TerminalBridge(harness.host, Relay())
         running = asyncio.create_task(bridge.run())
-        await harness.until("Terminal bridge attached")
-        parent[0] = 1
-        harness.terminal.type("rm -rf build\n")
+        await harness.wait(lambda: "attached" in harness.terminal.screen())
+        os.write(relay_write, b"hello\n")
+        await harness.wait(lambda: harness.conversation.submitted)
+        os.close(relay_write)  # the launcher exited
         await asyncio.wait_for(running, 5)
 
     asyncio.run(main())
-    assert harness.conversation.submitted == []
-    assert "Terminal bridge detached" in harness.out.getvalue()
+    os.close(relay_read)
+    assert harness.conversation.submitted == ["hello"]
+    assert "Terminal bridge detached" in harness.terminal.screen()
 
 
 def test_a_failing_watcher_stops_the_bridge_visibly(harness: Harness) -> None:
