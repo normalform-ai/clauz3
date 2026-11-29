@@ -459,3 +459,13 @@ def test_protocol_bodies_recheck_preconditions(
     with pytest.raises((ValueError, deal.PreContractError)):
         BAD_PROTOCOL_CALLS[name](effects, "ctx_123")
     assert fake_orca.calls == []
+
+
+def test_read_result_without_a_run_is_refused(
+    effects: ModuleType, fake_orca: FakeOrca, tmp_path: Path
+) -> None:
+    replies = dict(REPLIES)
+    replies["orchestration worker-show"] = {"ok": True, "result": {"state": "ready"}}
+    (tmp_path / "replies.json").write_text(json.dumps(replies))
+    with pytest.raises(RuntimeError, match="no Run"):
+        effects.read_result("ctx_123")

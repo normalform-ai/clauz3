@@ -175,15 +175,17 @@ nothing and touches no file (`git.no_git()`, `git.no_push()`,
 `fs.no_reads()`, `fs.read_only()`). A dispatch, a denial, inspecting a worker
 or any other work still goes to a person.
 
+**Use it only with exactly that selection.** A policy proves things only
+about the layers it names. If the session selects other layers too (`gh`,
+`web_fetch`, ...), copy the file and add a clause for every effect they have
+(a layer may split effects, as git does with `git` and `git_push`).
+Otherwise a program that pairs `worker_done` with, say, a merge is approved
+with it (`tests/test_orca_policy.py` pins this). If a named layer is not
+selected, the rule cannot be evaluated and every request goes to a person.
+
 ```bash
 clauz3 start claude --policy .clauz3/cz3tools/orca/worker-approval-policy.json
 ```
-
-A policy proves things only about the layers it names. If the session selects
-other layers too (`gh`, `web_fetch`, ...), add a clause for every effect they
-have (a layer may split effects, as git does with `git` and `git_push`), or a program that pairs `worker_done` with, say, a merge would be
-approved with it. If a named layer is not selected, the rule cannot be
-evaluated and every request goes to a person.
 
 ## Tests
 
