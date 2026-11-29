@@ -62,6 +62,8 @@ def resolution_phase() -> Iterator[None]:
     resolved search window is the plan every later lookup in the same phase
     would compute. A new phase creates fresh directory snapshots even if an
     earlier mutation restored directory timestamps, and starts with no plans.
+    A failed plan is never memoized; an absent namespace portion is, for the
+    rest of the phase.
     Copied contexts cannot share these mutable memos with another thread.
     Provenance decisions about cached modules are never memoized; callers still
     read current module fields and path lists before each check.

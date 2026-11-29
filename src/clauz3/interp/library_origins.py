@@ -311,7 +311,10 @@ def _namespace_locations(name: str, paths: tuple[str, ...]) -> tuple[Path, ...] 
     """Namespace portions for ``name`` under ``paths``, memoized per pure phase.
 
     Like import plans, only lookups over absolute paths are memoized; a
-    relative entry follows the current directory.
+    relative entry follows the current directory. Unlike a failed import plan,
+    an absent result (``None``) is memoized too: it relies on the phase's
+    no-writes invariant, so a portion created inside a phase is seen only by
+    the next phase.
     """
     phase = _current_phase()
     key = (name, paths)

@@ -326,3 +326,18 @@ def test_relative_namespace_lookup_follows_the_current_directory(
         )
         monkeypatch.chdir(second)
         assert library_origins._namespace_locations(name, ("",)) is None
+
+
+def test_absent_namespace_portion_is_memoized_until_the_next_phase(
+    tmp_path: Path,
+) -> None:
+    name = f"portion_{uuid4().hex}"
+    paths = (str(tmp_path),)
+    with resolution_phase():
+        assert library_origins._namespace_locations(name, paths) is None
+        (tmp_path / name).mkdir()
+        assert library_origins._namespace_locations(name, paths) is None
+    with resolution_phase():
+        assert library_origins._namespace_locations(name, paths) == (
+            (tmp_path / name).resolve(),
+        )
