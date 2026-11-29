@@ -255,8 +255,11 @@ paused automatic approvals and profile errors; and the whole program. If a print
 change, its card is printed again. Listing and deciding take turns under one
 lock, so a request decided here is never printed again from a listing taken
 just before the decision.
-Every string from the agent or a program goes through `plain`, which escapes
-control characters, so a program cannot hide a line or redraw the screen.
+Every value from the agent or a program goes through `plain`, which escapes
+newlines and every other control or format character, so no value can start
+a line of its own, hide a line or redraw the screen. Multi-line text (the
+program and the agent's reply) is split into lines first, and each line is
+marked: `  | ` for the program, `> ` for the agent.
 
 **Decisions.** `decide` acts only on a request whose card this terminal
 printed, and only when the operator names it: `/approve <id>`. It passes the

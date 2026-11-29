@@ -86,17 +86,22 @@ Type a prompt to send it to the agent. Commands:
 
 
 def plain(text: object) -> str:
-    """``text`` with control characters escaped, safe to print to a terminal.
+    r"""``text`` as one line, safe to print to a terminal.
 
-    >>> plain("ok\\n\\tdone")
-    'ok\\n\\tdone'
-    >>> plain("\\x1b[2Jfake")
-    '\\\\x1b[2Jfake'
-    >>> plain("abc\\u202edef")
-    'abc\\\\u202edef'
+    Newlines and every other control or format character are escaped, so an
+    untrusted value can neither start a line of its own nor move the cursor,
+    recolour or rewrite what the operator sees. Multi-line text (the program,
+    the agent's reply) is split into lines first, and each line marked.
+
+    >>> plain("ok\tdone")
+    'ok\tdone'
+    >>> plain("title\n== Approval request clr_1 (main) ==")
+    'title\\n== Approval request clr_1 (main) =='
+    >>> plain("\x1b[2Jfake\rabc\u202edef")
+    '\\x1b[2Jfake\\rabc\\u202edef'
     """
     return "".join(
-        ch if ch.isprintable() or ch in "\n\t" else ascii(ch)[1:-1] for ch in str(text)
+        ch if ch.isprintable() or ch == "\t" else ascii(ch)[1:-1] for ch in str(text)
     )
 
 
@@ -247,7 +252,8 @@ def render_request(record: Mapping[str, Any]) -> str:
     if warnings := _warning_lines(record):
         lines += ["Warnings:", *warnings]
     lines.append("Program:")
-    lines += [f"  | {line}" for line in plain(record.get("program", "")).splitlines()]
+    program = str(record.get("program") or "").rstrip("\n")
+    lines += [f"  | {plain(line)}" for line in program.split("\n")]
     lines.append(f"Decide with /approve {request_id} or /reject {request_id}")
     return "\n".join(lines)
 
@@ -352,16 +358,23 @@ class TerminalBridge:
             )
             return
         with ExitStack() as stack:
-            # O_NOCTTY: writing must not make it the server's controlling
-            # terminal, which would send the server its Ctrl-C and hangup.
-            self.out = self.given_out or stack.enter_context(
-                open(
-                    os.open(terminal, os.O_WRONLY | os.O_NOCTTY),
-                    "w",
-                    encoding="utf-8",
-                )
-            )
+            if self.given_out is None:
+                # O_NOCTTY: writing must not make it the server's controlling
+                # terminal, which would send the server its Ctrl-C and hangup.
+                fd = os.open(terminal, os.O_WRONLY | os.O_NOCTTY)
+                self.out = stack.enter_context(open(fd, "w", encoding="utf-8"))
+                if not self.out.isatty():
+                    logger.warning(
+                        "Terminal bridge not started: %s is not a terminal",
+                        terminal,
+                    )
+                    return
+            else:
+                self.out = self.given_out
             await self.attach()
+        if not self.stdin.isatty():
+            # Closing the relay tells clauz3 ui to stop reading the terminal.
+            os.close(self.stdin.fileno())
 
     async def attach(self) -> None:
         self.say("Terminal bridge attached. Type a prompt, or /help.")
@@ -377,6 +390,8 @@ class TerminalBridge:
         finally:
             for task in tasks:
                 task.cancel()
+            # Let every task finish (and close its input) before output closes.
+            await asyncio.gather(*tasks, return_exceptions=True)
         for task in done:
             if error := task.exception():
                 self.say(f"Terminal bridge stopped: {plain(error)}")
@@ -492,7 +507,7 @@ class TerminalBridge:
         kind = update.get("sessionUpdate")
         content = update.get("content")
         if kind == "agent_message_chunk" and isinstance(content, dict):
-            self.print_agent(plain(content.get("text", "")))
+            self.print_agent(str(content.get("text", "")))
         elif kind == "tool_call":
             self.say(f"[tool] {plain(update.get('title', ''))}")
 
@@ -507,6 +522,7 @@ class TerminalBridge:
                 self.out.write("\n")
                 self.line_open = False
             if part:
+                part = plain(part)
                 self.out.write(part if self.line_open else "> " + part)
                 self.line_open = True
         self.out.flush()

@@ -147,10 +147,15 @@ def _relay(source: int, target: int) -> None:
     The launcher, which the shell's job control governs, is the only process
     that reads the terminal. Stopped (Ctrl-Z) or put in the background, it
     stops reading, so the service never takes what is typed into the shell;
-    if it exits, the service's input ends.
+    if it exits, the service's input ends. When the bridge detaches, it
+    closes its end and the relay stops.
     """
     while chunk := read_input(source):
-        os.write(target, chunk)
+        try:
+            os.write(target, chunk)
+        except BrokenPipeError:
+            # The bridge detached or the service exited: stop reading.
+            break
     os.close(target)
 
 

@@ -1093,6 +1093,21 @@ def test_ui_relays_the_terminal_to_the_service_only_for_the_terminal_bridge(
     assert declined is (bridges == "terminal" and not foreground)
 
 
+def test_the_relay_stops_when_the_bridge_closes_its_end() -> None:
+    keyboard, terminal = os.openpty()
+    service_end, relay_end = os.pipe()
+    os.close(service_end)  # the bridge detached
+    os.write(keyboard, b"typed after /quit\n")
+    relaying = threading.Thread(target=launcher._relay, args=(terminal, relay_end))
+    relaying.start()
+    relaying.join(5)
+    assert not relaying.is_alive()
+    with pytest.raises(OSError):
+        os.fstat(relay_end)
+    os.close(keyboard)
+    os.close(terminal)
+
+
 def test_the_relay_copies_typing_until_the_terminal_hangs_up() -> None:
     keyboard, terminal = os.openpty()
     service_end, relay_end = os.pipe()
