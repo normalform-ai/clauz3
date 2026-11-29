@@ -5,7 +5,6 @@ sources:
   - stdlib:gh
   - stdlib:git
   - stdlib:google_workspace
-  - stdlib:orca
   - stdlib:rsync
   - stdlib:web_fetch
   - stdlib:web_search

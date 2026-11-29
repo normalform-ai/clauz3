@@ -149,25 +149,35 @@ index showing the worst status, so a reviewer sees a flag at a glance.
 
 A policy may also carry a `notice`: one sentence the approval card shows,
 above the coverage list, whenever the domain is used, whatever the agent
-states. It is for facts about the domain that no contract can change. A layer
-that hands work to another agent uses it for the hand-off line:
+states. It is for facts about the domain that no contract can change. The card
+shows it as its own note, headed "Beyond this approval", not as a verified
+limit.
+
+The convention for a layer that hands work to another agent (see
+[Delegation events](events.md#delegation-events)) is the fixed hand-off line
+from `clauz3.delegation.delegate_notice`:
 
 ```python
-# cz3tools/orca/trusted/policy.py
+# cz3tools/<domain>/trusted/policy.py
 from clauz3.delegation import delegate_notice
 from clauz3.policy import domain_policy
 
 POLICY = domain_policy(
     when_used="dispatch",
-    recommended=["only_hosts", "only_repos", "only_agents",
-                 "dispatches_at_most", "exact_task_text"],
-    label="Orca hand-off",
-    notice=delegate_notice("the Orca worker"),
+    recommended=["exact_task_text"],
+    label="hand-off",
+    notice=delegate_notice("the worker"),
 )
 ```
 
+which reads: *"After hand-off, the worker acts under its own permissions;
+this approval does not limit what it does."* Only the receiver's name varies,
+so every delegating layer's card says the same thing.
+
 The notice is stored in the domain's coverage entry, so it is part of what
-independent verification re-derives and what a receipt records.
+independent verification re-derives and what a receipt records. The card
+renders the submitted coverage; verification marks a request whose coverage
+differs as unrememberable.
 
 ## How `required` is enforced
 

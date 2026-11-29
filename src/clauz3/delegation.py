@@ -1,17 +1,34 @@
 """Delegation: handing work to another agent, as an event every layer shares.
 
-A trusted layer that hands a task to another agent (an Orca worker today;
-Academy or A2A agents later) declares that its effect performs a
-:class:`Delegate` event, or a subclass carrying the layer's own fields::
+A trusted layer whose effect hands a task to another agent (a coding worker,
+a remote agent service, another clauz3 session) declares that the effect
+performs a :class:`Delegate` event, or a subclass carrying the layer's own
+fields::
 
-    class OrcaDispatch(Delegate):
+    class WorkerDispatch(Delegate):
         repo: str
-        agent: str
 
-A contract over ``Delegate`` then covers every layer's hand-offs. What the
-receiver does afterwards is outside the proof: it acts under its own
-permissions. The approval card says so with :func:`delegate_notice`, which a
-layer attaches to its domain policy (``domain_policy(notice=...)``).
+    @clauz3.trusted
+    @performs(lambda host, repo, task: WorkerDispatch(
+        target=host, task_text=task, repo=repo))
+    def dispatch(host: str, repo: str, task: str) -> str: ...
+
+A contract over ``Delegate`` then covers every layer's hand-offs, for
+example ``Delegate.count() <= 1`` or
+``Delegate.all(lambda e: e.task_text == "...")``.
+
+What the receiver does afterwards is outside the proof: it acts under its own
+permissions. By convention every delegating layer says so on the approval
+card, with the fixed line from :func:`delegate_notice` attached to the
+layer's domain policy::
+
+    POLICY = domain_policy(
+        when_used="dispatch",
+        label="hand-off",
+        notice=delegate_notice("the worker"),
+    )
+
+``clauz3-tools-agents`` (``cz3tools.agents.*``) is the first such layer.
 """
 
 from clauz3.events import Event
@@ -31,8 +48,11 @@ class Delegate(Event):
 def delegate_notice(target: str) -> str:
     """The fixed approval-card line for a hand-off to ``target``.
 
-    >>> print(delegate_notice("an Orca worker"))  # doctest: +NORMALIZE_WHITESPACE
-    After hand-off, an Orca worker acts under its own permissions;
+    The wording is fixed so that every delegating layer's card says the same
+    thing; ``target`` names the receiver as the person approving would.
+
+    >>> print(delegate_notice("the worker"))  # doctest: +NORMALIZE_WHITESPACE
+    After hand-off, the worker acts under its own permissions;
     this approval does not limit what it does.
     """
     return (
