@@ -4,6 +4,45 @@ import re
 from collections.abc import Mapping
 from html import escape
 
+COVERAGE_SEVERITY = {
+    "required_gap": 3,
+    "silent_gap": 2,
+    "recommended_gap": 1,
+    "covered": 0,
+}
+COVERAGE_LABEL = {
+    "covered": "covered",
+    "recommended_gap": "recommended gap",
+    "silent_gap": "no guarantees",
+    "required_gap": "required missing",
+}
+
+
+def coverage_severity(entry: Mapping[str, object]) -> int:
+    return COVERAGE_SEVERITY.get(str(entry.get("status")), 0)
+
+
+def coverage_detail(entry: Mapping[str, object]) -> str:
+    """Plain-text detail for one coverage entry; callers escape it.
+
+    >>> coverage_detail({"status": "required_gap", "missing_required": ["fs"]})
+    ': fs not proved'
+    """
+    status = str(entry.get("status"))
+    if status == "silent_gap":
+        return ": used, but the agent stated no guarantee about it"
+    if status == "required_gap":
+        missing = _strings(entry.get("missing_required"))
+        return ": " + ", ".join(missing) + " not proved" if missing else ""
+    if status == "recommended_gap":
+        missing = _strings(entry.get("missing_recommended"))
+        return ": " + ", ".join(missing) + " not stated" if missing else ""
+    return ""
+
+
+def _strings(value: object) -> list[str]:
+    return [str(item) for item in value] if isinstance(value, list) else []
+
 
 def render_guarantees(record: Mapping[str, object]) -> str:
     guarantees = record.get("guarantees")
