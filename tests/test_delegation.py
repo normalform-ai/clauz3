@@ -8,6 +8,7 @@ approval request and the rendered card, for the workspace UI too.
 
 import doctest
 import textwrap
+from html import escape
 from pathlib import Path
 
 import pytest
@@ -15,8 +16,13 @@ from fastapi.testclient import TestClient
 
 from clauz3 import delegation
 from clauz3._vendor.deal_solver import Conclusion
+from clauz3.approvals import service
 from clauz3.approvals.authority import ApprovedLayer
-from clauz3.approvals.service import create_approval_app, domain_notices
+from clauz3.approvals.service import (
+    UNVERIFIED_NOTICE,
+    create_approval_app,
+    domain_notices,
+)
 from clauz3.delegation import delegate_notice
 from clauz3.policy import compute_coverage, domain_policy, load_domain_policies
 from clauz3.prover import prove_text
@@ -100,7 +106,7 @@ NOTICE = (
 def _layer(tmp_path: Path) -> tuple[Path, str]:
     pkg = tmp_path.name.replace("-", "_")
     package = tmp_path / pkg
-    package.mkdir()
+    package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
     sources = {
         "events": EVENTS,
@@ -223,7 +229,32 @@ def test_a_forged_notice_is_never_shown(tmp_path: Path) -> None:
     ]
     card = _card(request, layer)
     assert forged not in card.split("Technical request details")[0]
-    assert "class='domain-notices'" not in card
+    # The claim is not dropped silently either.
+    assert f"{NOTE}<p>{escape(UNVERIFIED_NOTICE)}</p></aside>" in card
+
+
+def test_an_unverifiable_honest_notice_is_marked_not_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verification timing out must not make a hand-off look like no hand-off."""
+
+    def unavailable(*args: object, **kwargs: object) -> dict[str, object]:
+        raise ValueError("independent verification timed out")
+
+    monkeypatch.setattr(service, "verify_profile", unavailable)
+    layer, request = _request(tmp_path, 'dispatch("local", "r", "Fix it.")')
+    card = _card(request, layer)
+    assert f"{NOTE}<p>{escape(UNVERIFIED_NOTICE)}</p></aside>" in card
+    assert f"<p>{NOTICE}</p>" not in card
+
+
+def test_a_notice_from_an_unauthorized_layer_is_marked(tmp_path: Path) -> None:
+    """A layered service does not show a notice from roots it did not authorize."""
+    other, _ = _request(tmp_path / "other", 'status("d1")')
+    _, request = _request(tmp_path / "mine", 'dispatch("local", "r", "Fix it.")')
+    card = _card(request, other)
+    assert f"{NOTE}<p>{escape(UNVERIFIED_NOTICE)}</p></aside>" in card
+    assert f"<p>{NOTICE}</p>" not in card
 
 
 def test_no_notice_when_the_domain_is_not_used(tmp_path: Path) -> None:
