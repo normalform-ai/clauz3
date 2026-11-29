@@ -1,10 +1,11 @@
 """Check import existence without executing a module or its parent packages."""
 
+import os
 import sys
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from importlib.machinery import (
     BYTECODE_SUFFIXES,
     EXTENSION_SUFFIXES,
@@ -26,71 +27,89 @@ from clauz3.libraries.layout import TOOLS_PACKAGE, alternate_tools_module
 
 from .errors import TrustedBoundaryError
 
-# Only pure resolution batches opt in. The cache never spans a call to trusted
+
+@dataclass
+class _Phase:
+    """Memos owned by one thread for the duration of one pure resolution batch."""
+
+    thread: int
+    finders: dict[str, FileFinder] = field(default_factory=dict)
+    paths: dict[str, Path] = field(default_factory=dict)
+    windows: dict[tuple[str, ...], tuple[str, ...]] = field(default_factory=dict)
+    plans: dict[tuple[str, tuple[str, ...]], "ImportPlan"] = field(default_factory=dict)
+    namespaces: dict[tuple[str, tuple[str, ...]], tuple[Path, ...] | None] = field(
+        default_factory=dict
+    )
+
+
+# Only pure resolution batches opt in. The memos never span a call to trusted
 # Python, proof contract construction, approval I/O, or entry execution.
-_PHASE_FINDERS: ContextVar[
-    tuple[int, dict[str, FileFinder], dict[str, Path]] | None
-] = ContextVar("clauz3_import_resolution_finders", default=None)
+_PHASE: ContextVar[_Phase | None] = ContextVar(
+    "clauz3_import_resolution_phase", default=None
+)
+
+
+def _current_phase() -> _Phase | None:
+    phase = _PHASE.get()
+    return phase if phase is not None and phase.thread == get_ident() else None
 
 
 @contextmanager
 def resolution_phase() -> Iterator[None]:
-    """Reuse finders and absolute path normalization within one pure batch.
+    """Reuse finders, path normalization and import plans within one pure batch.
 
-    Every lookup still runs the real finder and every authority/cache check is
-    unchanged. A new phase creates fresh directory snapshots even if an earlier
-    mutation restored directory timestamps. Copied contexts cannot share these
-    mutable finder instances with another thread. Resolved paths also expire at
-    the phase boundary; import plans and provenance decisions are never cached.
+    A phase treats the file system as one snapshot: nothing inside it runs
+    trusted Python or writes files, so an import plan computed for a name and a
+    resolved search window is the plan every later lookup in the same phase
+    would compute. A new phase creates fresh directory snapshots even if an
+    earlier mutation restored directory timestamps, and starts with no plans.
+    Copied contexts cannot share these mutable memos with another thread.
+    Provenance decisions about cached modules are never memoized; callers still
+    read current module fields and path lists before each check.
     """
-    previous = _PHASE_FINDERS.get()
-    if previous is not None and previous[0] == get_ident():
+    if _current_phase() is not None:
         yield
         return
-    token = _PHASE_FINDERS.set((get_ident(), {}, {}))
+    token = _PHASE.set(_Phase(get_ident()))
     try:
         yield
     finally:
-        _PHASE_FINDERS.reset(token)
+        _PHASE.reset(token)
 
 
 def resolve_path(value: str | Path) -> Path:
     """Normalize an absolute path once per pure phase, without caching metadata.
 
-    Callers still read current module fields and path lists before each call.
     Relative paths are always fresh, including when the current directory
     changes. The normalization memo is discarded before trusted execution and
     each later phase.
+
+    >>> resolve_path("/") == Path("/").resolve()
+    True
     """
+    key = str(value)
+    phase = _current_phase()
+    if phase is not None and key in phase.paths:
+        return phase.paths[key]
     path = Path(value)
-    phase = _PHASE_FINDERS.get()
-    cache = (
-        phase[2]
-        if phase is not None and phase[0] == get_ident() and path.is_absolute()
-        else None
-    )
-    key = str(path)
-    if cache is not None and key in cache:
-        return cache[key]
     resolved = path.resolve()
-    if cache is not None:
-        cache[key] = resolved
+    if phase is not None and path.is_absolute():
+        phase.paths[key] = resolved
     return resolved
 
 
 def _file_finder(path: str) -> FileFinder:
-    phase = _PHASE_FINDERS.get()
-    cache = phase[1] if phase is not None and phase[0] == get_ident() else None
-    if cache is not None and path in cache:
-        return cache[path]
+    phase = _current_phase()
+    if phase is not None and path in phase.finders:
+        return phase.finders[path]
     finder = FileFinder(
         path,
         (ExtensionFileLoader, EXTENSION_SUFFIXES),
         (SourceFileLoader, SOURCE_SUFFIXES),
         (SourcelessFileLoader, BYTECODE_SUFFIXES),
     )
-    if cache is not None:
-        cache[path] = finder
+    if phase is not None:
+        phase.finders[path] = finder
     return finder
 
 
@@ -249,15 +268,44 @@ def plan_import(name: str, *, import_roots: Iterable[Path]) -> ImportPlan:
     import hooks nor reads cached modules. In particular, looking up a dotted
     name must not import its parent to obtain ``__path__``.
 
-    Zip archives and custom loaders are outside this validation subset.
+    Zip archives and custom loaders are outside this validation subset. Inside
+    a :func:`resolution_phase`, the plan for a name and its resolved search
+    window is computed once; outside one, every call searches afresh.
     """
-    search_paths = list(
-        dict.fromkeys(
-            str(resolve_path(path or "."))
-            for path in [*(str(root) for root in import_roots), *sys.path]
-            if type(path) is str
-        )
+    entries = tuple(
+        path
+        for path in [*(str(root) for root in import_roots), *sys.path]
+        if type(path) is str
     )
+    phase = _current_phase()
+    search_paths = _search_window(entries, phase)
+    key = (name, search_paths)
+    if phase is not None and key in phase.plans:
+        return phase.plans[key]
+    plan = _plan_import(name, list(search_paths))
+    if phase is not None:
+        phase.plans[key] = plan
+    return plan
+
+
+def _search_window(entries: tuple[str, ...], phase: _Phase | None) -> tuple[str, ...]:
+    """Resolved, de-duplicated search roots, memoized per phase.
+
+    Only windows of absolute entries are memoized: like :func:`resolve_path`,
+    a window with a relative entry follows the current directory.
+
+    >>> _search_window(("/", "/"), None) == (str(Path("/").resolve()),)
+    True
+    """
+    if phase is not None and entries in phase.windows:
+        return phase.windows[entries]
+    window = tuple(dict.fromkeys(str(resolve_path(path or ".")) for path in entries))
+    if phase is not None and all(os.path.isabs(path) for path in entries):
+        phase.windows[entries] = window
+    return window
+
+
+def _plan_import(name: str, search_paths: list[str]) -> ImportPlan:
     # These public names are standard-library aliases. collections.abc has
     # no separate source file on Python 3.14; its package initializer installs
     # the alias. Map existence without executing that initializer or consulting

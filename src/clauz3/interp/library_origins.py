@@ -7,6 +7,7 @@ this check; it must never initialize a module selected by an entry program.
 
 from __future__ import annotations
 
+import os
 import site
 import sys
 import sysconfig
@@ -20,6 +21,7 @@ from .errors import TrustedBoundaryError
 from .import_bindings import (
     ImportComponent,
     ImportPlan,
+    _current_phase,
     _find_spec,
     plan_import,
     resolve_path,
@@ -307,10 +309,24 @@ def _revalidate_and_restamp_namespace_path(
 
 
 def _namespace_locations(name: str, paths: tuple[str, ...]) -> tuple[Path, ...] | None:
+    """Namespace portions for ``name`` under ``paths``, memoized per pure phase.
+
+    Like import plans, only lookups over absolute paths are memoized; a
+    relative entry follows the current directory.
+    """
+    phase = _current_phase()
+    key = (name, paths)
+    if phase is not None and key in phase.namespaces:
+        return phase.namespaces[key]
     spec = _find_spec(name, paths)
-    if spec is None or spec.loader is not None or spec.origin is not None:
-        return None
-    return _cached_paths(spec.submodule_search_locations)
+    locations = (
+        None
+        if spec is None or spec.loader is not None or spec.origin is not None
+        else _cached_paths(spec.submodule_search_locations)
+    )
+    if phase is not None and all(os.path.isabs(path) for path in paths):
+        phase.namespaces[key] = locations
+    return locations
 
 
 def _cached_paths(value: object) -> tuple[Path, ...] | None:
