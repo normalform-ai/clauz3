@@ -162,19 +162,96 @@ def test_a_port_reused_by_another_program_is_not_running(
             login_url(port)
 
 
-def test_cli_prints_the_link(server: int, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.fixture
+def browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """URLs the CLI opened in a (fake) browser."""
+    opened: list[str] = []
+
+    def open_url(url: str) -> bool:
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr("clauz3.approvals.login_links.webbrowser.open", open_url)
+    return opened
+
+
+def terminal(monkeypatch: pytest.MonkeyPatch, isatty: bool) -> None:
+    import sys
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: isatty)
+
+
+def test_cli_opens_the_link_without_printing_it(
+    server: int, browser: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
     save_login_url(link(server))
     assert main(["login-url"]) == 0
+    assert browser == [link(server)]
+    captured = capsys.readouterr()
+    assert "key=" not in captured.out + captured.err
+
+
+def test_cli_reports_a_missing_browser(
+    server: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    save_login_url(link(server))
+    monkeypatch.setattr(
+        "clauz3.approvals.login_links.webbrowser.open", lambda url: False
+    )
+    assert main(["login-url"]) == 2
+    captured = capsys.readouterr()
+    assert "login-url --print" in captured.err
+    assert "key=" not in captured.out + captured.err
+
+
+def test_cli_prints_the_link_only_to_a_terminal(
+    server: int,
+    browser: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    save_login_url(link(server))
+    terminal(monkeypatch, True)
+    assert main(["login-url", "--print"]) == 0
     assert capsys.readouterr().out == link(server) + "\n"
+    terminal(monkeypatch, False)
+    assert main(["login-url", "--print"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "standard output is not a terminal" in captured.err
+    assert "key=" not in captured.err
+    assert browser == []
 
 
-def test_cli_honours_port(server: int, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_print_refuses_a_pipe(server: int) -> None:
+    """Run as an agent's shell tool would: stdout captured by a pipe."""
+    import subprocess
+    import sys
+
+    save_login_url(link(server))
+    result = subprocess.run(
+        [sys.executable, "-m", "clauz3", "login-url", "--print"],
+        capture_output=True,
+        text=True,
+        env={**os.environ},
+        timeout=60,
+    )
+    assert result.returncode == 2
+    assert "key=" not in result.stdout + result.stderr
+
+
+def test_cli_honours_port(
+    server: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     other = free_port()
     save_login_url(link(server, "chosen"))
     save_login_url(link(other, "other"))
-    assert main(["login-url", "--port", str(server)]) == 0
+    terminal(monkeypatch, True)
+    assert main(["login-url", "--print", "--port", str(server)]) == 0
     assert capsys.readouterr().out == link(server, "chosen") + "\n"
-    assert main(["login-url", "--port", str(other)]) == 2
+    assert main(["login-url", "--print", "--port", str(other)]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
     assert f"error: the clauz3 server on port {other} is not running" in captured.err
@@ -190,7 +267,7 @@ def test_cli_errors_without_a_server(capsys: pytest.CaptureFixture[str]) -> None
     )
 
 
-def test_cli_only_reads(server: int) -> None:
+def test_cli_only_reads(server: int, browser: list[str]) -> None:
     path = save_login_url(link(server))
     before = path.stat()
     assert main(["login-url"]) == 0
@@ -224,8 +301,62 @@ def test_approval_service_saves_its_link_while_serving(
     assert not (login_links_dir() / f"{port}.url").exists()
     captured = capsys.readouterr()
     assert "clauz3 login-url" in captured.out
-    assert captured.out.count("key=decide") == 1
-    assert captured.err == ""
+    assert "decide" not in captured.out + captured.err
+
+
+def test_approval_service_hands_the_key_to_the_host(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    read, write = os.pipe()
+    ports = fake_serve(monkeypatch, lambda port: None)
+    serve_approval_service(
+        host="127.0.0.1",
+        port=0,
+        auth_token="submit",
+        decision_token="decide",
+        approver_key_fd=write,
+    )
+    with os.fdopen(read) as stream:
+        handed = json.loads(stream.read())
+    [port] = ports
+    assert handed == {
+        "origin": f"http://127.0.0.1:{port}",
+        "key": "decide",
+        "login_url": link(port, "decide"),
+    }
+    # The host owns delivery: no copy is kept on disk.
+    assert not login_links_dir().exists()
+    captured = capsys.readouterr()
+    assert "decide" not in captured.out + captured.err
+    assert "handed to the host process" in captured.out
+
+
+def test_approval_service_logs_no_request_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configs: list[uvicorn.Config] = []
+
+    def run(self: uvicorn.Server, sockets: list[socket.socket]) -> None:
+        configs.append(self.config)
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    serve_approval_service(
+        host="127.0.0.1", port=0, auth_token="submit", decision_token="decide"
+    )
+    # An access log would record each GET /ui/login?key=<token>.
+    assert [config.access_log for config in configs] == [False]
+
+
+@pytest.mark.parametrize("fd", ["0", "1", "2", "999"])
+def test_cli_refuses_an_unsafe_key_fd(
+    fd: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ports = fake_serve(monkeypatch, lambda port: None)
+    assert main(["approval-service", "--port", "0", "--approver-key-fd", fd]) == 2
+    assert ports == []
+    captured = capsys.readouterr()
+    assert captured.err.startswith("error: ")
+    assert "key=" not in captured.out + captured.err
 
 
 def test_a_busy_port_leaves_the_running_servers_link(
@@ -280,8 +411,8 @@ def test_unwritable_store_only_warns(
             home.chmod(0o700)
     assert served == ports and len(ports) == 1
     captured = capsys.readouterr()
-    # The link is still printed once, in the usual private line only.
-    assert captured.out.count("key=decide") == 1
+    # The key is never printed, even when it could not be saved.
+    assert "decide" not in captured.out
     [warning] = captured.err.splitlines()
     assert warning.startswith("warning: could not save the sign-in link")
     assert "key=" not in warning
@@ -324,7 +455,7 @@ def _ipv6_available() -> bool:
 
 @pytest.mark.skipif(not _ipv6_available(), reason="no IPv6 loopback")
 def test_ipv6_host_saves_a_bracketed_link(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, browser: list[str]
 ) -> None:
     servers: list[uvicorn.Server] = []
     original = uvicorn.Server.run
@@ -354,7 +485,7 @@ def test_ipv6_host_saves_a_bracketed_link(
         expected = f"http://[::1]:{port}/ui/login?key=decide"
         assert path.read_text() == expected + "\n"
         assert main(["login-url", "--port", str(port)]) == 0
-        assert capsys.readouterr().out.splitlines()[-1] == expected
+        assert browser == [expected]
     finally:
         if servers:
             servers[0].should_exit = True

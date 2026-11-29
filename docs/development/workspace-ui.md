@@ -60,8 +60,10 @@ decision credential. The agent environment strips approval credentials; its
 MCP configuration includes only submission credentials and the verification
 key. No secrets are placed in the page or chat event history by the host.
 
-The launcher prints the private sign-in link and saves it, mode 0600, as
-`login/<port>.url` in the user-wide clauz3 store for `clauz3 login-url`. Every
+The launcher never prints the private sign-in link. It opens it in the browser
+and saves it, mode 0600, as `login/<port>.url` in the user-wide clauz3 store
+for `clauz3 login-url`, or hands it to an embedding host with
+`--approver-key-fd`. Every
 start mints a new approver key, so a tab left open across a restart holds a
 stale session cookie. `web/signed-out.js` loads before the other scripts and
 wraps `fetch`: the first 401 from any request, or a chat socket closed with

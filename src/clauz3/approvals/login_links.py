@@ -1,9 +1,20 @@
-"""Private per-port copies of each running server's approver sign-in link.
+"""Deliver a running server's approver sign-in link only to the approver.
 
-Every server start mints a new approver key, so browser tabs signed in to the
-previous server are signed out. The new link used to exist only in the
-server's terminal output; it is also kept here, readable only by the user,
-for ``clauz3 login-url`` to print. Nothing else reads or prints these files.
+The link carries the approver (decision) key, so whoever reads it can approve
+any program. Terminal output is not private: other agents can read a terminal
+(``orca terminal read``), and so can tmux scrollback, CI logs and screen
+sharing. Servers therefore never print the key. They deliver it in one of
+three ways:
+
+- by opening the browser directly;
+- by a per-port copy kept here, in a 0700 directory as a 0600 file, for
+  ``clauz3 login-url`` to open in the browser, or to print only to a terminal;
+- by :func:`hand_off_key`, which writes it to a file descriptor inherited from
+  a trusted parent process such as an IDE (``--approver-key-fd``).
+
+Processes running as the same OS user can read the saved copy, just as they
+can read the rest of the user's files; run untrusted agents as another user
+when that matters. Nothing else reads or prints these files.
 
 >>> url = "http://127.0.0.1:8765/ui/login?key=secret"
 >>> _port(url)
@@ -12,10 +23,12 @@ for ``clauz3 login-url`` to print. Nothing else reads or prints these files.
 8765
 """
 
+import fcntl
 import json
 import os
 import secrets
 import sys
+import webbrowser
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -39,12 +52,67 @@ def http_origin(host: str, port: int) -> str:
     return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
 
 
+def check_handoff_fd(fd: int) -> None:
+    """Refuse a key handoff descriptor that could put the key on a terminal.
+
+    The descriptor must be open for writing, and must be neither standard
+    input, output or error nor a terminal.
+
+    >>> check_handoff_fd(1)
+    Traceback (most recent call last):
+    ...
+    ValueError: --approver-key-fd must not be standard input, output or error
+    >>> read, write = os.pipe()
+    >>> check_handoff_fd(read)
+    Traceback (most recent call last):
+    ...
+    ValueError: --approver-key-fd must be open for writing
+    >>> check_handoff_fd(write)
+    >>> os.close(read); os.close(write)
+    """
+    if fd in (0, 1, 2):
+        raise ValueError(
+            "--approver-key-fd must not be standard input, output or error"
+        )
+    # Raises OSError (bad file descriptor) when the parent passed nothing.
+    flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+    if os.isatty(fd):
+        raise ValueError("--approver-key-fd must not be a terminal")
+    if flags & os.O_ACCMODE == os.O_RDONLY:
+        raise ValueError("--approver-key-fd must be open for writing")
+
+
+def hand_off_key(fd: int, origin: str, key: str) -> None:
+    """Write the approver key to a trusted parent's descriptor, then close it.
+
+    One JSON line: ``{"origin": ..., "key": ..., "login_url": ...}``. The
+    parent reads to end of file.
+
+    >>> read, write = os.pipe()
+    >>> hand_off_key(write, "http://127.0.0.1:8765", "secret")
+    >>> with os.fdopen(read) as stream:
+    ...     json.loads(stream.read())["login_url"]
+    'http://127.0.0.1:8765/ui/login?key=secret'
+    """
+    check_handoff_fd(fd)
+    record = {"origin": origin, "key": key, "login_url": f"{origin}/ui/login?key={key}"}
+    with os.fdopen(fd, "w") as stream:
+        stream.write(json.dumps(record) + "\n")
+
+
+def open_in_browser(url: str) -> bool:
+    """Open ``url`` in the user's browser; whether a browser accepted it."""
+    try:
+        return webbrowser.open(url)
+    except (webbrowser.Error, OSError):
+        return False
+
+
 def keep_link(url: str) -> bool:
     """Save ``url`` if the user store allows it; otherwise warn and go on.
 
-    The saved file is only a convenience copy of a link the server already
-    printed, so a read-only or broken store must not stop the server. The
-    warning never includes the link.
+    A read-only or broken store must not stop the server, which may still open
+    the browser itself. The warning never includes the link.
     """
     try:
         save_login_url(url)

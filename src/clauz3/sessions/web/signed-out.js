@@ -12,7 +12,7 @@ globalThis.clauz3SignedOut = (() => {
     [
       "Run ",
       { code: "clauz3 login-url" },
-      " in a terminal on this computer and open the link it prints, or find the link where the server was started.",
+      " in a terminal on this computer to sign in again in your browser.",
     ],
     [
       "Actions waiting for your approval are still waiting, but they cannot be approved from this tab until you sign in again.",

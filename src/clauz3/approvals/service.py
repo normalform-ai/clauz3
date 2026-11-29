@@ -25,6 +25,7 @@ from clauz3.approvals.authority import (
     authorize_layer,
 )
 from clauz3.approvals.client import (
+    APPROVAL_DECISION_TOKEN_ENV,
     APPROVAL_SERVICE_ENV,
     APPROVAL_TOKEN_ENV,
     request_id_from_payload,
@@ -45,7 +46,13 @@ from clauz3.approvals.descriptions import (
     notice_lines,
     render_guarantees,
 )
-from clauz3.approvals.login_links import forget_link, http_origin, keep_link
+from clauz3.approvals.login_links import (
+    check_handoff_fd,
+    forget_link,
+    hand_off_key,
+    http_origin,
+    keep_link,
+)
 from clauz3.approvals.policy import (
     ApprovalPolicy,
     auto_approval_response,
@@ -870,9 +877,7 @@ def _approver_login_required() -> HTMLResponse:
             clauz3 server restarts, which changes its private sign-in
             link.</p>
             <p>Run <code>clauz3 login-url</code> in a terminal on this computer
-            and open the link it prints, or find the
-            <code>/ui/login?key=...</code> link where the server was
-            started.</p>
+            to sign in again in your browser.</p>
             """,
         ),
         status_code=401,
@@ -1340,15 +1345,19 @@ def serve_approval_service(
     authorized_layers: Sequence[ApprovedLayer] = (),
     auth_token: str | None = None,
     decision_token: str | None = None,
+    approver_key_fd: int | None = None,
 ) -> None:
     """Start a blocking localhost FastAPI approval service.
 
     Authenticates submissions with ``auth_token`` (the runner's credential) and
     decisions with ``decision_token`` (the approver's credential), and rejects
     requests whose ``Host`` header is not the bound host or a localhost alias,
-    to defeat DNS-rebinding. The approver sign-in URL is printed for the
-    operator; give it only to the person or tool that decides requests.
+    to defeat DNS-rebinding. The approver key is never printed: it is saved
+    privately for ``clauz3 login-url``, or, with ``approver_key_fd``, written
+    to a descriptor inherited from a trusted parent process instead.
     """
+    if approver_key_fd is not None:
+        check_handoff_fd(approver_key_fd)
 
     allowed_hosts = sorted({host, "127.0.0.1", "localhost", "::1"})
     app = create_approval_app(
@@ -1368,13 +1377,24 @@ def serve_approval_service(
             print(f"CLAUZ3_APPROVAL_TOKEN={auth_token}", flush=True)
         approver_token = decision_token if decision_token is not None else auth_token
         login_url = f"{origin}/ui/login?key={approver_token}"
-        saved = bool(approver_token) and keep_link(login_url)
-        if approver_token:
-            print(f"approver UI (keep private): {login_url}")
-        if saved:
-            print("Run `clauz3 login-url` to print this link again.", flush=True)
+        saved = False
+        if approver_token and approver_key_fd is not None:
+            hand_off_key(approver_key_fd, origin, approver_token)
+            print("approver UI: sign-in key handed to the host process", flush=True)
+        elif approver_token:
+            saved = keep_link(login_url)
+            print(
+                "approver UI: run `clauz3 login-url` to open it in your browser"
+                if saved
+                else "approver UI: sign in at /ui/login?key=<approver-token>; set "
+                f"{APPROVAL_DECISION_TOKEN_ENV} to choose the token yourself",
+                flush=True,
+            )
         try:
-            uvicorn.Server(uvicorn.Config(app)).run(sockets=[listener])
+            # The access log would record each /ui/login?key=<token> request.
+            uvicorn.Server(uvicorn.Config(app, access_log=False)).run(
+                sockets=[listener]
+            )
         finally:
             if saved:
                 forget_link(login_url)

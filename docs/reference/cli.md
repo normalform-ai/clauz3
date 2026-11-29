@@ -142,14 +142,15 @@ Run from the project directory. The command uses the same selected skill
 snapshots, approval policies, and remembered approval profile as `clauz3 start`.
 Library setup happens in the browser; an empty folder or `--setup` opens
 **Libraries** directly. Supported flags are `--setup`, `--skills-dir` (repeatable),
-`--policy`, `--model`, `--prompt`, `--host`, `--port`, `--allowed-host` (repeatable, or `$CLAUZ3_ALLOWED_HOSTS`), `--browser-url` (or `$CLAUZ3_BROWSER_URL`), `--unrestricted`, and `--no-browser`. The last flag
-prints the private login URL instead of opening it. By default the server binds only to
+`--policy`, `--model`, `--prompt`, `--host`, `--port`, `--allowed-host` (repeatable, or `$CLAUZ3_ALLOWED_HOSTS`), `--browser-url` (or `$CLAUZ3_BROWSER_URL`), `--unrestricted`, `--no-browser` and `--approver-key-fd`. The sign-in key is
+never printed: `--no-browser` skips opening the browser, and you sign in later
+with [`clauz3 login-url`](#clauz3-login-url). By default the server binds only to
 `127.0.0.1`. Press Ctrl-C in the terminal to stop it.
 
 Each start creates a new sign-in key, so browser tabs opened before a restart
 are signed out: they replace the conversation with a message saying so, and
 pending approvals cannot be decided from them. Run
-[`clauz3 login-url`](#clauz3-login-url) to print the current link, then open it.
+[`clauz3 login-url`](#clauz3-login-url) to open the current link in your browser.
 
 The workspace shows streaming answers, tool input/output, plans, and action
 cards with actual runner phases. Each approval card includes guarantees,
@@ -255,7 +256,8 @@ provider and conversation with fresh bridge credentials.
 
 | Option | Description |
 | --- | --- |
-| `--no-browser` | Print the private approver URL without opening a browser. |
+| `--no-browser` | Do not open the approver UI; sign in later with `clauz3 login-url`. The key is never printed. |
+| `--approver-key-fd FD` | Hand the approver key to a trusted parent process; see [Approver key handoff](#approver-key-handoff). |
 | `--host HOST` | Bind address for the approval service; defaults to `127.0.0.1`. |
 | `--port PORT` | Bind on this port; default `0` chooses a free port. |
 | `--allowed-host HOST` | Additional allowed `Host` header for container or reverse-proxy deployment (repeatable, or comma-separated in `$CLAUZ3_ALLOWED_HOSTS`). |
@@ -460,7 +462,7 @@ conversations each own their own approval service. Missing or invalid metadata
 fails before starting a service. The original `--unrestricted` choice is retained
 and displayed as debug mode when applicable.
 
-`--no-browser`, `--port` and `--prompt` are supported on resume. Service endpoints
+`--no-browser`, `--approver-key-fd`, `--port` and `--prompt` are supported on resume. Service endpoints
 and credentials are never recovered from conversation history. Ordinary `start`
 sessions persist approval history and remembered decisions in
 `approval-history.sqlite` under the user-wide clauz3 store. The **Profile and
@@ -472,19 +474,28 @@ that policy alone and retain in-memory history.
 ## `clauz3 login-url`
 
 ```bash
-clauz3 login-url [--port PORT]
+clauz3 login-url [--port PORT] [--print]
 ```
 
-Print the private approver sign-in link of a running `clauz3 ui`,
-`clauz3 start`, `clauz3 resume` or `clauz3 approval-service`. Use it when a
-browser tab says it is signed out, usually after the server restarted, or when
-the server was started by an agent or in the background and its terminal output
-is hard to find. Without `--port` it prints the link of the most recently
-started server that is still listening.
+Open the private approver sign-in link of a running `clauz3 ui`,
+`clauz3 start`, `clauz3 resume` or `clauz3 approval-service` in your browser.
+Use it when a browser tab says it is signed out, usually after the server
+restarted, after `--no-browser`, or when the server was started by an agent or
+in the background. Without `--port` it uses the most recently started server
+that is still listening.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--port PORT` | most recent server | Print the link of the server on this port. |
+| `--port PORT` | most recent server | Use the server on this port. |
+| `--print` | off | Show the link instead of opening it. Refused, with status `2`, unless standard output is a terminal. |
+
+The link carries the approver key: anyone who reads it can approve any program.
+Servers therefore never print it, and `login-url` writes it only to a browser,
+or with `--print` only to a terminal. A pipe, a file, a log or an agent's shell
+tool never receives it. Use `--print` only in a terminal that nobody else can
+read: other agents can read terminals in multi-agent IDEs, and so can tmux
+scrollback, CI logs and screen sharing. In a container, use
+`docker exec -it <container> clauz3 login-url --print`.
 
 Each server writes its link to `login/<port>.url` in the user-wide clauz3 store
 (`$CLAUZ3_HOME`, default `~/.local/share/clauz3`) once it has bound its port,
@@ -493,14 +504,60 @@ it stops. A server that cannot bind a busy port leaves the running server's
 link alone. The directory is mode `0700` and each file mode `0600`, so only
 your user account can read them; nothing is written to the project. Saving is
 best-effort: if the store cannot be written, the server prints one warning
-(without the link) and keeps running, and the link is only in its terminal
-output. The command only reads these files and asks the server's
-unauthenticated `/health` endpoint, without the key, whether a clauz3 server
-still answers on that port. It exits with status `2` and an error when no saved
-link belongs to a running server. Treat the printed link like a password.
+(without the link). `clauz3 start` and `clauz3 ui` then keep running only if
+they opened the browser, and otherwise stop with an error; set
+`CLAUZ3_DOT_DECISION_TOKEN` to choose the key yourself. No file is written when
+the key is handed to a host with `--approver-key-fd`. The command only reads
+these files and asks the server's unauthenticated `/health` endpoint, without
+the key, whether a clauz3 server still answers on that port. It exits with
+status `2` and an error when no saved link belongs to a running server.
 
 Browser sessions and the sign-in key are not kept across restarts, so a
 restart always signs out open tabs.
+
+### Approver key handoff
+
+A program that embeds clauz3, such as an IDE with its own approval panel, can
+receive the approver key directly. Open a pipe, let the child inherit its write
+end, and pass that descriptor number, for example
+`clauz3 ui --no-browser --approver-key-fd 3`. The
+[approval service guide](../how-to/approval-service.md#hand-the-approver-key-to-a-host-application)
+has a Python example.
+
+`clauz3 ui`, `start`, `resume` and `approval-service` accept
+`--approver-key-fd FD`. Once the service is ready, clauz3 writes one JSON line
+to `FD` and closes it:
+
+```json
+{"origin": "http://127.0.0.1:49152", "key": "<approver-key>", "login_url": "http://127.0.0.1:49152/ui/login?key=<approver-key>"}
+```
+
+Read to end of file. If the process exits first, the read returns nothing.
+Use `key` as `Authorization: Bearer <key>` on the decision endpoint, or load
+`login_url` in a browser view to get an approver session cookie. With a
+handoff, clauz3 saves no `login/<port>.url` file, so `clauz3 login-url` does
+not know this server, and it prints only that the key was handed over. The
+browser still opens unless `--no-browser` is given.
+
+The descriptor must be open for writing and must not be standard input, output
+or error, or a terminal; otherwise the command fails before starting anything.
+The key is never passed through arguments, environment variables or standard
+output, which other processes, logs and terminal readers can see. The
+descriptor is closed before the agent starts, so the agent never inherits it.
+
+Who can read what:
+
+| Channel | Readable by |
+| --- | --- |
+| Terminal output (stdout, stderr) | Anyone reading the terminal: other agents in a multi-agent IDE, tmux scrollback, CI logs, screen sharing. Never carries the key. |
+| `login/<port>.url` (`0600` in a `0700` directory) | Processes running as your OS user. |
+| `--approver-key-fd` pipe | Only the parent that created the pipe. |
+| Browser | You. |
+
+Agents running inside a clauz3 session reach the host only through clauz3
+tools. An agent with an ordinary shell running as your OS user can read your
+files, including the saved link, so run such agents as a different OS user,
+or use `--approver-key-fd`, when they must not be able to approve programs.
 
 ## `clauz3 libraries`
 
@@ -640,7 +697,7 @@ UI.
 clauz3 approval-service [--host HOST] [--port PORT] [--policy POLICY]
                         [--trusted-root PATH ...] [--trusted-roots PATH ...]
                         [--import-root PATH ...] [--import-roots PATH ...]
-                        [--no-auth]
+                        [--no-auth] [--approver-key-fd FD]
 ```
 
 | Option | Default | Description |
@@ -651,6 +708,7 @@ clauz3 approval-service [--host HOST] [--port PORT] [--policy POLICY]
 | `--trusted-root` / `--trusted-roots` | _(none)_ | Operator-authorized trusted roots, in supplied order. No automatic discovery. |
 | `--import-root` / `--import-roots` | current directory | Operator-authorized import roots, in supplied order. |
 | `--no-auth` | off | Disable the submission and approver credentials for localhost demos. |
+| `--approver-key-fd FD` | _(none)_ | Hand the approver key to a trusted parent instead of saving it; see [Approver key handoff](#approver-key-handoff). |
 
 With `--policy`, supply at least one explicit trusted-root or import-root flag.
 The two ordered root lists configure one authorized layer. A request must select
