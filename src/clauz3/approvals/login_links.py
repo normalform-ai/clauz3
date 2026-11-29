@@ -26,8 +26,10 @@ when that matters. Nothing else reads or prints these files.
 import json
 import os
 import secrets
+import shutil
+import subprocess
 import sys
-import webbrowser
+from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -75,8 +77,10 @@ def check_handoff_fd(fd: int) -> None:
         )
     import fcntl  # POSIX only; keep `import clauz3.cli` working elsewhere.
 
-    # Raises OSError (bad file descriptor) when the parent passed nothing.
-    flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+    try:
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+    except OSError as exc:
+        raise ValueError(f"--approver-key-fd {fd} is not an open descriptor") from exc
     if os.isatty(fd):
         raise ValueError("--approver-key-fd must not be a terminal")
     if flags & os.O_ACCMODE == os.O_RDONLY:
@@ -102,11 +106,44 @@ def hand_off_key(fd: int, origin: str, key: str) -> None:
 
 
 def open_in_browser(url: str) -> bool:
-    """Open ``url`` in the user's browser; whether a browser accepted it."""
-    try:
-        return webbrowser.open(url)
-    except (webbrowser.Error, OSError):
+    """Hand ``url`` to the desktop's browser opener; whether one was started.
+
+    Python's ``webbrowser`` would let the opener write to this terminal (as
+    ``xdg-open`` does when no browser is configured, quoting the URL) and
+    falls back to console browsers that show it on screen. This uses only the
+    desktop opener (``open`` on macOS, ``xdg-open`` under a graphical session
+    elsewhere) with its standard streams discarded.
+    """
+    command = browser_command(url, sys.platform, os.environ)
+    if command is None or shutil.which(command[0]) is None:
         return False
+    subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return True
+
+
+def browser_command(
+    url: str, platform: str, environ: Mapping[str, str]
+) -> list[str] | None:
+    """The desktop opener command for ``url``, or ``None`` without a desktop.
+
+    >>> browser_command("http://h/", "darwin", {})
+    ['open', 'http://h/']
+    >>> browser_command("http://h/", "linux", {"DISPLAY": ":0"})
+    ['xdg-open', 'http://h/']
+    >>> browser_command("http://h/", "linux", {"TERM": "xterm"}) is None
+    True
+    """
+    if platform == "darwin":
+        return ["open", url]
+    if environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY"):
+        return ["xdg-open", url]
+    return None
 
 
 def keep_link(url: str) -> bool:

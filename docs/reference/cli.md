@@ -489,6 +489,12 @@ that is still listening.
 | `--port PORT` | most recent server | Use the server on this port. |
 | `--print` | off | Show the link instead of opening it. Refused, with status `2`, unless standard output is a terminal. |
 
+The browser is opened with the desktop opener only (`open` on macOS,
+`xdg-open` under a graphical session elsewhere), with its output discarded so
+an opener error cannot quote the link on the terminal. clauz3 never falls back
+to a console browser, and it does not use `$BROWSER`. Without a desktop it
+reports that no browser could be opened.
+
 The link carries the approver key: anyone who reads it can approve any program.
 Servers therefore never print it, and `login-url` writes it only to a browser,
 or with `--print` only to a terminal. A pipe, a file, a log or an agent's shell

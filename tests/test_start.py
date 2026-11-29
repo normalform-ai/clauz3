@@ -566,9 +566,9 @@ def test_browser_failure_still_launches(
 
     def fail(url: str) -> bool:
         assert "/ui/login?key=" in url
-        raise OSError("no browser")
+        return False
 
-    monkeypatch.setattr("clauz3.approvals.login_links.webbrowser.open", fail)
+    monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", fail)
     assert main(["start", "claude"]) == 0
     captured = capsys.readouterr()
     assert "run `clauz3 login-url` to open it" in captured.err
@@ -598,7 +598,7 @@ def test_launch_never_prints_the_approver_key(
         keys.append(url.partition("key=")[2])
         return True
 
-    monkeypatch.setattr("clauz3.approvals.login_links.webbrowser.open", opened)
+    monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", opened)
     monkeypatch.setattr(
         "clauz3.sessions.launcher.forget_link", lambda url: keys.append(saved_key())
     )
@@ -638,7 +638,7 @@ def test_launch_saves_private_login_link_until_it_stops(
         )
         return True
 
-    monkeypatch.setattr("clauz3.approvals.login_links.webbrowser.open", opened)
+    monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", opened)
     assert main(["start", "claude"]) == 0
     [(url, kept, file_mode, directory_mode)] = saved
     assert kept == url
@@ -664,7 +664,7 @@ def test_launch_needs_a_way_to_deliver_the_key(
 
     monkeypatch.setattr("clauz3.approvals.login_links.save_login_url", refuse)
     monkeypatch.setattr(
-        "clauz3.approvals.login_links.webbrowser.open", lambda url: True
+        "clauz3.approvals.login_links.open_in_browser", lambda url: True
     )
     assert main(["start", "claude", *([] if browser else ["--no-browser"])]) == (
         0 if browser else 2
@@ -728,7 +728,7 @@ def test_launch_refuses_an_unsafe_key_fd(
 
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     assert main(["start", "claude", "--approver-key-fd", fd]) == 2
-    assert capsys.readouterr().err.startswith("error: ")
+    assert capsys.readouterr().err.startswith("error: --approver-key-fd ")
 
 
 def test_default_session_accepts_browser_approval(
@@ -788,7 +788,7 @@ assert "approval: approved_once receipt=clz2." in result.stdout, result.stdout
             return True
 
         monkeypatch.setattr(
-            "clauz3.approvals.login_links.webbrowser.open", open_browser
+            "clauz3.approvals.login_links.open_in_browser", open_browser
         )
         assert main(["start", "claude"]) == 0
         assert len(approvals) == 1
@@ -1081,7 +1081,7 @@ def test_ui_launches_workspace_and_cleans_up(
             assert "Hello " in json.dumps(output)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("clauz3.approvals.login_links.webbrowser.open", browser)
+    monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", browser)
     assert main(["ui", "claude"]) == 130
     assert len(opened) == 1
     with pytest.raises((URLError, OSError)):

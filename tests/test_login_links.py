@@ -171,7 +171,7 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         opened.append(url)
         return True
 
-    monkeypatch.setattr("clauz3.approvals.login_links.webbrowser.open", open_url)
+    monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", open_url)
     return opened
 
 
@@ -196,7 +196,7 @@ def test_cli_reports_a_missing_browser(
 ) -> None:
     save_login_url(link(server))
     monkeypatch.setattr(
-        "clauz3.approvals.login_links.webbrowser.open", lambda url: False
+        "clauz3.approvals.login_links.open_in_browser", lambda url: False
     )
     assert main(["login-url"]) == 2
     captured = capsys.readouterr()
@@ -237,7 +237,53 @@ def test_cli_print_refuses_a_pipe(server: int) -> None:
         timeout=60,
     )
     assert result.returncode == 2
+    assert "standard output is not a terminal" in result.stderr
     assert "key=" not in result.stdout + result.stderr
+
+
+def test_browser_opener_cannot_write_to_the_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Openers such as xdg-open quote the URL in their errors; discard them."""
+    import sys
+
+    from clauz3.approvals.login_links import open_in_browser
+
+    seen = tmp_path / "seen"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("open", "xdg-open"):
+        opener = bin_dir / name
+        opener.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "print('opening', sys.argv[1])\n"
+            "print('no method available for', sys.argv[1], file=sys.stderr)\n"
+            f"open({str(seen)!r}, 'w').write(sys.argv[1])\n"
+        )
+        opener.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("DISPLAY", ":0")
+    assert open_in_browser(link(8765, "secret")) is True
+    deadline = time.monotonic() + 30
+    while not (seen.exists() and seen.read_text()):
+        assert time.monotonic() < deadline, "opener did not run"
+        time.sleep(0.05)
+    assert seen.read_text() == link(8765, "secret")
+    captured = capfd.readouterr()
+    assert "secret" not in captured.out + captured.err
+
+
+def test_no_desktop_means_no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a desktop, never fall back to a console browser on the TTY."""
+    import sys
+
+    from clauz3.approvals import login_links
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert login_links.open_in_browser(link(8765, "secret")) is False
 
 
 def test_cli_honours_port(
@@ -368,7 +414,7 @@ def test_cli_refuses_an_unsafe_key_fd(
     assert main(["approval-service", "--port", "0", "--approver-key-fd", fd]) == 2
     assert ports == []
     captured = capsys.readouterr()
-    assert captured.err.startswith("error: ")
+    assert captured.err.startswith("error: --approver-key-fd ")
     assert "key=" not in captured.out + captured.err
 
 
@@ -429,6 +475,20 @@ def test_unwritable_store_only_warns(
     [warning] = captured.err.splitlines()
     assert warning.startswith("warning: could not save the sign-in link")
     assert "key=" not in warning
+
+
+def test_unwritable_store_refuses_a_generated_token(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nobody could ever learn a generated token that was not saved."""
+    home.write_text("not a directory")
+    ports = fake_serve(monkeypatch, lambda port: None)
+    monkeypatch.delenv("CLAUZ3_APPROVAL_DECISION_TOKEN", raising=False)
+    assert main(["approval-service", "--port", "0"]) == 2
+    assert ports == []
+    captured = capsys.readouterr()
+    assert "error: could not save the approver sign-in link" in captured.err
+    assert "key=" not in captured.out + captured.err
 
 
 def test_keeping_and_forgetting_links_only_warn(

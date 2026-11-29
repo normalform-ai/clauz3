@@ -28,6 +28,7 @@ from clauz3.approvals.client import (
     APPROVAL_DECISION_TOKEN_ENV,
     APPROVAL_SERVICE_ENV,
     APPROVAL_TOKEN_ENV,
+    ApprovalServiceError,
     request_id_from_payload,
     sign_approval_receipt,
 )
@@ -1346,6 +1347,7 @@ def serve_approval_service(
     auth_token: str | None = None,
     decision_token: str | None = None,
     approver_key_fd: int | None = None,
+    approver_token_generated: bool = False,
 ) -> None:
     """Start a blocking localhost FastAPI approval service.
 
@@ -1354,7 +1356,9 @@ def serve_approval_service(
     requests whose ``Host`` header is not the bound host or a localhost alias,
     to defeat DNS-rebinding. The approver key is never printed: it is saved
     privately for ``clauz3 login-url``, or, with ``approver_key_fd``, written
-    to a descriptor inherited from a trusted parent process instead.
+    to a descriptor inherited from a trusted parent process instead. When
+    ``approver_token_generated`` and neither works, nobody could ever learn
+    the token, so the service refuses to start.
     """
     approver_token = decision_token if decision_token is not None else auth_token
     if approver_key_fd is not None:
@@ -1388,6 +1392,12 @@ def serve_approval_service(
             print("approver UI: sign-in key handed to the host process", flush=True)
         elif approver_token:
             saved = keep_link(login_url)
+            if not saved and approver_token_generated:
+                raise ApprovalServiceError(
+                    "could not save the approver sign-in link; set "
+                    f"{APPROVAL_DECISION_TOKEN_ENV} to choose the approver "
+                    "token yourself, or pass --approver-key-fd"
+                )
             print(
                 "approver UI: run `clauz3 login-url` to open it in your browser"
                 if saved

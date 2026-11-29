@@ -1084,6 +1084,7 @@ def _approval_service(args: argparse.Namespace) -> int:
             decision_token=decision_token,
             authorized_layers=authorized_layers,
             approver_key_fd=args.approver_key_fd,
+            approver_token_generated=not os.environ.get(APPROVAL_DECISION_TOKEN_ENV),
         )
     except KeyboardInterrupt:
         return 130

@@ -26,6 +26,7 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
+from clauz3.approvals import login_links
 from clauz3.approvals.client import (
     APPROVAL_DECISION_TOKEN_ENV,
     APPROVAL_SERVICE_ENV,
@@ -36,7 +37,6 @@ from clauz3.approvals.login_links import (
     forget_link,
     hand_off_key,
     keep_link,
-    open_in_browser,
 )
 from clauz3.approvals.policy import load_approval_policy
 from clauz3.approvals.receipts import SIGNING_KEY_ENV, VERIFY_KEY_ENV, generate_keypair
@@ -680,7 +680,8 @@ def start_session(
                 elif not env_decision_token and keep_link(login_url):
                     saved_link = login_url
                 print(f"Approval service: {url}", file=sys.stderr)
-                opened = open_browser and open_in_browser(login_url)
+                # Looked up at call time so tests can stand in for the browser.
+                opened = open_browser and login_links.open_in_browser(login_url)
                 if env_decision_token:
                     print(
                         "Approver UI: sign in with your configured "
