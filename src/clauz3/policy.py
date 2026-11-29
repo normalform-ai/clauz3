@@ -73,6 +73,8 @@ class DomainPolicy:
     recommended: tuple[str, ...] = ()
     required: tuple[str, ...] = ()
     label: str | None = None
+    # a fixed line the approval card shows whenever the domain is used
+    notice: str | None = None
     # filled by the loader, e.g. "tools.email.trusted"
     domain_package: str | None = None
 
@@ -83,8 +85,15 @@ def domain_policy(
     recommended: Sequence[str] = (),
     required: Sequence[str] = (),
     label: str | None = None,
+    notice: str | None = None,
 ) -> DomainPolicy:
-    """Author a domain policy in a trusted-root ``policy.py`` manifest."""
+    """Author a domain policy in a trusted-root ``policy.py`` manifest.
+
+    ``notice`` is a fixed sentence the approval card shows whenever the
+    domain is used, whatever the agent states, such as
+    :func:`clauz3.delegation.delegate_notice` for a layer that hands work to
+    another agent.
+    """
 
     triggers = (when_used,) if isinstance(when_used, str) else tuple(when_used)
     return DomainPolicy(
@@ -92,6 +101,7 @@ def domain_policy(
         recommended=tuple(recommended),
         required=tuple(required),
         label=label,
+        notice=notice,
     )
 
 
@@ -233,14 +243,15 @@ def compute_coverage(
         else:
             status = "covered"
 
-        report.append(
-            {
-                "domain": policy.label or " / ".join(policy.when_used),
-                "status": status,
-                "missing_required": missing_required,
-                "missing_recommended": missing_recommended,
-            }
-        )
+        entry: dict[str, object] = {
+            "domain": policy.label or " / ".join(policy.when_used),
+            "status": status,
+            "missing_required": missing_required,
+            "missing_recommended": missing_recommended,
+        }
+        if policy.notice is not None:
+            entry["notice"] = policy.notice
+        report.append(entry)
     return report
 
 

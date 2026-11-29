@@ -809,6 +809,24 @@ header .eyebrow {
   padding-left: 18px;
   line-height: 1.8;
 }
+/* A fixed line from the trusted layer, such as a hand-off's: not a verified limit. */
+.request-card .domain-notices {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-left: 4px solid var(--warning-strong);
+  border-radius: 4px;
+  color: var(--warn-fg);
+  font-weight: 600;
+  margin: 12px 0;
+  padding: 8px 12px;
+}
+.request-card .domain-notices h3 {
+  color: var(--warn-fg);
+  margin: 0 0 4px;
+}
+.request-card .domain-notices p {
+  margin: 0;
+}
 .request-card code {
   font-size: 11px;
   overflow-wrap: anywhere;

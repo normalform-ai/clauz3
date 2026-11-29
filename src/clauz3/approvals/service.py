@@ -613,6 +613,24 @@ def create_approval_app(
             record.pop("contract_documentation", None)
             record.pop("contract_descriptions", None)
             record.pop("contract_identities", None)
+            record.pop("domain_notices", None)
+            record.pop("domain_notices_unverified", None)
+            record.pop("domain_notices_submitted", None)
+            if not request_layers:
+                # Manual-only service: nothing is verified, as for coverage.
+                record["domain_notices"] = domain_notices(payload.get("coverage"))
+                record["domain_notices_submitted"] = True
+            elif presentation is not None:
+                # Only from the independently verified coverage: a notice the
+                # verifier did not re-derive is never shown as a fixed line.
+                record["domain_notices"] = domain_notices(presentation.get("coverage"))
+            else:
+                # Verification failed, timed out or the layer is not one of
+                # the authorized ones. The submitted coverage proves nothing:
+                # it may carry a forged notice or omit a real one. Show
+                # neither, and say the card's notes could not be verified.
+                record["domain_notices"] = []
+                record["domain_notices_unverified"] = True
             if presentation is not None:
                 for field in (
                     "contract_documentation",
@@ -978,6 +996,7 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
       <a class="request-link" href="/ui/requests/{escape(request_id)}">
         {escape(request_id)}</a>
       <h3>Verified limits</h3><ul class="contract-list">{guarantees}</ul>
+      {_render_notices(record)}
       {_render_mock_declarations(record.get("library_mock_declarations"))}
       {_render_coverage(record.get("coverage"))}
       {_render_auto_decision(record.get("auto_decision"))}
@@ -1182,6 +1201,21 @@ def _page(title: str, body: str) -> str:
       list-style: none;
       padding-left: 0;
     }}
+    .domain-notices {{
+      background: #fdf7e6;
+      border-left: 4px solid #b58105;
+      border-radius: 3px;
+      font-weight: 600;
+      margin: 0.5rem 0;
+      padding: 0.35rem 0.6rem;
+    }}
+    .domain-notices h3 {{
+      font-size: 0.85rem;
+      margin: 0 0 0.2rem;
+    }}
+    .domain-notices p {{
+      margin: 0.2rem 0;
+    }}
     .cov {{
       border-left: 4px solid #d5d7db;
       border-radius: 3px;
@@ -1235,6 +1269,50 @@ def _render_coverage(value: object) -> str:
             f"{escape(coverage_detail(entry))}</li>"
         )
     return f"<ul class='coverage'>{''.join(items)}</ul>"
+
+
+def domain_notices(coverage: object) -> list[str]:
+    """The distinct, non-empty string notices in a coverage report, sorted."""
+    notices = (entry.get("notice") for entry in map(_mapping, _list(coverage)))
+    return sorted({notice for notice in notices if isinstance(notice, str) and notice})
+
+
+#: Shown in place of the libraries' fixed notes when they could not be verified.
+UNVERIFIED_NOTICE = (
+    "This request could not be verified, so no library's fixed note is shown "
+    "for it. If the program hands work to another agent, that agent acts under "
+    "its own permissions; this approval does not limit what it does."
+)
+
+
+def _render_notices(record: Mapping[str, object]) -> str:
+    """The fixed lines of the domains a program uses, such as a hand-off's.
+
+    ``create_request`` fills ``domain_notices`` from the independently
+    verified coverage when the service has authorized layers, so a submitter
+    can neither forge nor omit one. When verification fails or times out, or
+    the request's layer is not authorized, it shows ``UNVERIFIED_NOTICE``
+    instead, so a disclosure is never silently dropped. A service with no
+    authorized layers verifies nothing and shows the submitted notices under a
+    "not verified" heading, as it shows the rest of coverage unverified.
+    A notice shows whatever the program's guarantees say.
+    """
+    notices = [
+        notice
+        for notice in _list(record.get("domain_notices"))
+        if isinstance(notice, str)
+    ]
+    if record.get("domain_notices_unverified") is True:
+        notices.append(UNVERIFIED_NOTICE)
+    if not notices:
+        return ""
+    heading = "Beyond this approval"
+    if record.get("domain_notices_submitted") is True:
+        heading += " (stated by the request, not verified)"
+    lines = "".join(f"<p>{escape(notice)}</p>" for notice in notices)
+    return (
+        f"<aside class='domain-notices' role='note'><h3>{heading}</h3>{lines}</aside>"
+    )
 
 
 def _mapping(value: object) -> Mapping[str, object]:

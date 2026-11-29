@@ -147,6 +147,36 @@ reusing event classes does not inherit filesystem effect preconditions or
 constrain network activity. `Write` also provides no text field for content
 policies; `WriteText` requires the actual text argument.
 
+## Delegation events
+
+`clauz3.delegation.Delegate(target, task_text)` is the event for handing a
+task to another agent. A layer subclasses it with its own fields, so a
+contract over `Delegate` covers every layer's hand-offs:
+
+```python
+from clauz3.delegation import Delegate
+
+
+class WorkerDispatch(Delegate):
+    repo: str
+
+
+@clauz3.trusted
+@performs(lambda host, repo, task: WorkerDispatch(target=host, task_text=task, repo=repo))
+def dispatch(host: str, repo: str, task: str) -> str: ...
+```
+
+Build such events with keyword arguments: every field is a `str`, so the
+`@performs` type check cannot catch a positional swap of `target` and
+`task_text`.
+
+What the receiver does after the hand-off is outside the proof. By
+convention, the layer's domain policy carries
+`notice=delegate_notice("<receiver>")`, the fixed card line saying so (see
+[Coverage policies](coverage-policies.md#fixed-notices)). The
+`clauz3-tools-agents` libraries (a private repository) (`cz3tools.agents.core` and `cz3tools.agents.orca`) are the first
+to use it.
+
 ## Relation to fluents
 
 `@performs` has the same shape as a fluent's `@effect`: a builder that mirrors
