@@ -104,7 +104,7 @@ def _result(stdout: str) -> dict[str, object]:
     return result
 
 
-def own_handle() -> str:
+def _own_handle() -> str:
     """This worker's Orca sender handle, from the terminal Orca started it in.
 
     Orca sets ``ORCA_AGENT_SESSION_ID`` (and ``ORCA_TERMINAL_HANDLE``) in each
@@ -328,8 +328,9 @@ def read_result(dispatch_id: str) -> str:
     for message in _run_messages(run_id):
         if message.get("type") != "worker_done":
             continue
-        # Orca 1.4.266 sends the payload as a JSON string.
-        payload = json.loads(str(message.get("payload") or "{}"))
+        # Orca 1.4.266 sends the payload as a JSON string; accept an object too.
+        raw = message.get("payload") or "{}"
+        payload = raw if isinstance(raw, dict) else json.loads(str(raw))
         if not isinstance(payload, dict):
             raise RuntimeError(f"orca message {message.get('id')!r} has no payload")
         if payload.get("dispatchId") == dispatch_id:
@@ -501,7 +502,7 @@ def _send(
         "orchestration",
         "send",
         "--from",
-        own_handle(),
+        _own_handle(),
         "--type",
         msg_type,
         "--subject",
@@ -547,7 +548,7 @@ def ask_coordinator(task_id: str, dispatch_id: str, question: str) -> str:
             "orchestration",
             "ask",
             "--from",
-            own_handle(),
+            _own_handle(),
             "--question",
             question,
             "--json",
@@ -596,7 +597,7 @@ def reply_to_coordinator(
             "orchestration",
             "reply",
             "--from",
-            own_handle(),
+            _own_handle(),
             "--id",
             message_id,
             "--body-file",

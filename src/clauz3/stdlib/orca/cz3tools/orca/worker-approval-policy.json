@@ -13,6 +13,7 @@
       "when_proven": [
         "orca.only_to_coordinator()",
         "orca.no_inspection()",
+        "orca.only_report_types([\"status\", \"escalation\", \"question\"])",
         "orca.protocol_messages_at_most(3)",
         "git.no_git()",
         "git.no_push()",

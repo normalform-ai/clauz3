@@ -469,3 +469,15 @@ def test_read_result_without_a_run_is_refused(
     (tmp_path / "replies.json").write_text(json.dumps(replies))
     with pytest.raises(RuntimeError, match="no Run"):
         effects.read_result("ctx_123")
+
+
+def test_read_result_accepts_an_object_payload(
+    effects: ModuleType, fake_orca: FakeOrca, tmp_path: Path
+) -> None:
+    payload = {"dispatchId": "ctx_123", "outcome": "failed"}
+    message = {**_message("msg_obj", "term_worker", "worker_done"), "payload": payload}
+    replies = dict(REPLIES)
+    replies["orchestration inbox"] = {"ok": True, "result": {"messages": [message]}}
+    (tmp_path / "replies.json").write_text(json.dumps(replies))
+    done = json.loads(effects.read_result("ctx_123"))
+    assert [(m["id"], m["outcome"]) for m in done] == [("msg_obj", "failed")]

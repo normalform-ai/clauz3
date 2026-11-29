@@ -169,7 +169,9 @@ def main() -> None:
 restricted worker whose session selects `stdlib:orca`, `stdlib:git` and
 `stdlib:filesystem` (the spike's setup). It auto-approves a program that
 sends at most three messages to the worker's own coordinator
-(`orca.only_to_coordinator()`, `orca.protocol_messages_at_most(3)`), reads at
+(`orca.only_to_coordinator()`, `orca.protocol_messages_at_most(3)`), none of
+them `merge_ready` (`orca.only_report_types(["status", "escalation",
+"question"])`: a coordinator acts on that one), reads at
 most its own task (`orca.no_inspection()`), and runs no git command, pushes
 nothing and touches no file (`git.no_git()`, `git.no_push()`,
 `fs.no_reads()`, `fs.read_only()`). A dispatch, a denial, inspecting a worker

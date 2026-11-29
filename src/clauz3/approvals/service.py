@@ -1139,9 +1139,12 @@ def _page(title: str, body: str) -> str:
       margin: 0.5rem 0;
       padding: 0.35rem 0.6rem;
     }}
-    .domain-notices ul {{
-      margin: 0;
-      padding-left: 1rem;
+    .domain-notices h3 {{
+      font-size: 0.85rem;
+      margin: 0 0 0.2rem;
+    }}
+    .domain-notices p {{
+      margin: 0.2rem 0;
     }}
     .cov {{
       border-left: 4px solid #d5d7db;
@@ -1233,8 +1236,11 @@ def _render_notices(value: object) -> str:
     )
     if not notices:
         return ""
-    items = "".join(f"<li>{escape(notice)}</li>" for notice in notices)
-    return f"<aside class='domain-notices'><ul>{items}</ul></aside>"
+    lines = "".join(f"<p>{escape(notice)}</p>" for notice in notices)
+    return (
+        "<aside class='domain-notices' role='note'>"
+        f"<h3>Beyond this approval</h3>{lines}</aside>"
+    )
 
 
 def _coverage_detail(entry: Mapping[str, object]) -> str:

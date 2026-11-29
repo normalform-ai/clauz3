@@ -37,7 +37,8 @@ HEADER = (
     "    worker_done\n"
     ")\n"
     "from cz3tools.git.trusted import contracts as git_rules\n"
-    "from cz3tools.git.trusted.effects import git, git_push\n\n"
+    "from cz3tools.git.trusted.effects import git, git_push\n"
+    "from cz3tools.filesystem.trusted.effects import read_file, write_file\n\n"
     "import clauz3\n\n\n"
 )
 DONE = '    worker_done("task_abc", "ctx_123", "succeeded", "Done", "Committed.")\n'
@@ -76,36 +77,43 @@ def test_routine_protocol_is_auto_approved(guarantees: str, body: str) -> None:
     assert _decide(program) == Decision.AUTO_APPROVED
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        '    dispatch("local", "name:x", "claude", "new-child", "Fix it.")\n' + DONE,
-        '    git("commit", ["-m", "x"], "/repo")\n' + DONE,
-        DONE * 4,
-    ],
-    ids=["dispatch", "git", "too_many_messages"],
-)
-def test_anything_else_goes_to_a_person(body: str) -> None:
-    program = (
-        HEADER + "@clauz3.guarantee(orca.no_guarantees())\ndef main() -> None:\n" + body
-    )
-    assert _decide(program) is None
+REPORT = '    report_to_coordinator("task_abc", "ctx_123", "{}", "x", "y")\n'
 
 
 @pytest.mark.parametrize(
     "clause,body",
     [
-        ("git.no_push()", '    git_push("origin", "main", ".")\n' + DONE),
+        (
+            "orca.only_to_coordinator()",
+            '    dispatch("local", "name:x", "claude", "new-child", "Fix it.")\n'
+            + DONE,
+        ),
         ("orca.no_inspection()", '    print(read_output("ctx_999", 50))\n' + DONE),
+        (
+            'orca.only_report_types(["status", "escalation", "question"])',
+            REPORT.format("merge_ready"),
+        ),
+        ("orca.protocol_messages_at_most(3)", DONE * 4),
+        ("git.no_git()", '    print(git("status", [], "."))\n' + DONE),
+        ("git.no_push()", '    git_push("origin", "main", ".")\n' + DONE),
+        ("fs.no_reads()", '    print(read_file("notes.md"))\n' + DONE),
+        ("fs.read_only()", '    write_file("notes.md", "x")\n' + DONE),
     ],
-    ids=["git_push", "inspect_other_worker"],
+    ids=[
+        "dispatch",
+        "inspect_other_worker",
+        "merge_ready",
+        "too_many_messages",
+        "git",
+        "git_push",
+        "read_file",
+        "write_file",
+    ],
 )
 def test_each_clause_is_load_bearing(clause: str, body: str) -> None:
-    """The program proves and goes to a person; without the clause it would not."""
+    """Every clause is needed: removing it alone lets the program through."""
     program = (
-        HEADER
-        + "@clauz3.guarantee(orca.only_to_coordinator())\ndef main() -> None:\n"
-        + body
+        HEADER + "@clauz3.guarantee(orca.no_guarantees())\ndef main() -> None:\n" + body
     )
     assert _decide(program) is None
     data = json.loads(POLICY_PATH.read_text())
@@ -158,7 +166,12 @@ def test_hand_off_card_shows_the_delegate_line() -> None:
         import_roots=[IMPORTS[0]],
     )
     card = _render_card(request)
-    assert "domain-notices" in card
+    # Its own labelled note, not one more bullet under "Verified limits".
+    assert (
+        "<aside class='domain-notices' role='note'><h3>Beyond this approval</h3>"
+        in card
+    )
+    assert "<li>After hand-off" not in card
     assert (
         "After hand-off, the Orca worker acts under its own permissions; "
         "this approval does not limit what it does."
@@ -180,3 +193,9 @@ def test_protocol_card_has_no_delegate_line() -> None:
         import_roots=list(IMPORTS),
     )
     assert "domain-notices" not in _render_card(request)
+
+
+def test_workspace_styles_the_notice() -> None:
+    """Cards in the workspace UI are styled by workspace.css, not the page CSS."""
+    css = (STDLIB.parent / "sessions/web/workspace.css").read_text()
+    assert ".request-card .domain-notices {" in css
