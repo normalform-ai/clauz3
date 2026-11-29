@@ -6,13 +6,19 @@ other layers it names. The approval card shows the fixed Delegate line for
 any program that hands work to an Orca worker.
 """
 
+import json
 from pathlib import Path
 
 import pytest
 
 from clauz3.approvals.authority import ApprovedLayer
 from clauz3.approvals.decisions import Decision
-from clauz3.approvals.policy import evaluate_policy, load_approval_policy
+from clauz3.approvals.policy import (
+    ApprovalPolicy,
+    approval_policy_from_dict,
+    evaluate_policy,
+    load_approval_policy,
+)
 from clauz3.approvals.service import _render_card
 from clauz3.runner import build_approval_request
 
@@ -21,28 +27,30 @@ LIBRARIES = ("orca", "git", "filesystem")
 TRUSTED = tuple(STDLIB / name / f"cz3tools/{name}/trusted" for name in LIBRARIES)
 IMPORTS = tuple(STDLIB / name for name in LIBRARIES)
 LAYER = ApprovedLayer(TRUSTED, IMPORTS)
-POLICY = load_approval_policy(STDLIB / "orca/cz3tools/orca/worker-approval-policy.json")
+POLICY_PATH = STDLIB / "orca/cz3tools/orca/worker-approval-policy.json"
+POLICY = load_approval_policy(POLICY_PATH)
 
 HEADER = (
     "from cz3tools.orca.trusted import contracts as orca\n"
     "from cz3tools.orca.trusted.effects import (\n"
-    "    dispatch, reply_to_coordinator, report_to_coordinator, worker_done\n"
+    "    dispatch, read_output, reply_to_coordinator, report_to_coordinator,\n"
+    "    worker_done\n"
     ")\n"
     "from cz3tools.git.trusted import contracts as git_rules\n"
-    "from cz3tools.git.trusted.effects import git\n\n"
+    "from cz3tools.git.trusted.effects import git, git_push\n\n"
     "import clauz3\n\n\n"
 )
 DONE = '    worker_done("task_abc", "ctx_123", "succeeded", "Done", "Committed.")\n'
 
 
-def _decide(program: str) -> Decision | None:
+def _decide(program: str, policy: ApprovalPolicy = POLICY) -> Decision | None:
     request = {
         "program": program,
         "target": "main",
         "trusted_roots": [str(p) for p in TRUSTED],
         "import_roots": [str(p) for p in IMPORTS],
     }
-    decision = evaluate_policy(POLICY, request, authorized_layers=(LAYER,))
+    decision = evaluate_policy(policy, request, authorized_layers=(LAYER,))
     return None if decision is None else decision.decision
 
 
@@ -82,6 +90,28 @@ def test_anything_else_goes_to_a_person(body: str) -> None:
         HEADER + "@clauz3.guarantee(orca.no_guarantees())\ndef main() -> None:\n" + body
     )
     assert _decide(program) is None
+
+
+@pytest.mark.parametrize(
+    "clause,body",
+    [
+        ("git.no_push()", '    git_push("origin", "main", ".")\n' + DONE),
+        ("orca.no_inspection()", '    print(read_output("ctx_999", 50))\n' + DONE),
+    ],
+    ids=["git_push", "inspect_other_worker"],
+)
+def test_each_clause_is_load_bearing(clause: str, body: str) -> None:
+    """The program proves and goes to a person; without the clause it would not."""
+    program = (
+        HEADER
+        + "@clauz3.guarantee(orca.only_to_coordinator())\ndef main() -> None:\n"
+        + body
+    )
+    assert _decide(program) is None
+    data = json.loads(POLICY_PATH.read_text())
+    [rule] = data["rules"]
+    rule["when_proven"].remove(clause)
+    assert _decide(program, approval_policy_from_dict(data)) == Decision.AUTO_APPROVED
 
 
 def test_hand_off_card_shows_the_delegate_line() -> None:

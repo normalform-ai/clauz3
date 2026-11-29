@@ -80,9 +80,11 @@ def is_one_line(text: str) -> bool:
 
 def _orca(argv: list[str], stdin: str | None = None, timeout: int = 0) -> str:
     """Run ``orca <argv...>`` and return its stdout; a non-zero exit raises."""
+    # Without input, never let orca read (or wait on) the session's stdin.
+    feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
     completed = subprocess.run(  # noqa: S603
         ["orca", *argv],
-        input=stdin,
+        **feed,
         capture_output=True,
         text=True,
         timeout=timeout or DEFAULT_TIMEOUT_SECONDS,

@@ -183,6 +183,7 @@ FAILS_BY: dict[str, dict[str, str]] = {
         "exact_task_text_computed_fail": "guarantee",
         "exact_task_text_fail": "guarantee",
         "flag_host_fail": "assertion",  # host spelled as a flag
+        "no_inspection_fail": "guarantee",
         "no_denials_fail": "guarantee",
         "no_dispatch_fail": "guarantee",
         "no_questions_fail": "guarantee",

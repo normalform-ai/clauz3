@@ -11,13 +11,14 @@ Protocol contracts bound a restricted worker's mail to its coordinator.
 is this worker's own mail to the coordinator of its own task, and it starts,
 denies or mails nothing else. An approval policy can auto-approve it together
 with ``protocol_messages_at_most`` (see the library's
-``approval-policy.json``).
+``worker-approval-policy.json``).
 """
 
 from cz3tools.orca.trusted.events import (
     CoordinatorMessage,
     OrcaDeny,
     OrcaDispatch,
+    OrcaInspect,
     Question,
     Reply,
     Report,
@@ -91,6 +92,15 @@ def exact_task_text(text: str) -> ContractSpec:
 def no_denials() -> ContractSpec:
     """Guarantee the program refuses no worker permission prompt."""
     return OrcaDeny.empty()
+
+
+@contract(description="No Orca worker's state, output or result is read.")
+def no_inspection() -> ContractSpec:
+    """Guarantee no ``status``, ``read_output`` or ``read_result`` call.
+
+    A worker reading its own task with ``read_task`` is still allowed.
+    """
+    return OrcaInspect.empty()
 
 
 @contract(

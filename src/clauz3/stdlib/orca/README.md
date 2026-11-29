@@ -110,8 +110,8 @@ Hand-off:
 - `orca.dispatches_at_most(count)` — per run of the program.
 - `orca.exact_task_text(text)` — every worker gets exactly `text`. Write it as
   a literal, so the card shows the task verbatim.
-- `orca.no_dispatch()`, `orca.no_denials()`, `orca.read_only()` (only
-  inspection and reading the own task).
+- `orca.no_dispatch()`, `orca.no_denials()`, `orca.no_inspection()`,
+  `orca.read_only()` (only inspection and reading the own task).
 
 Worker protocol:
 
@@ -168,17 +168,20 @@ def main() -> None:
 `cz3tools/orca/worker-approval-policy.json` is an approval policy for a
 restricted worker whose session selects `stdlib:orca`, `stdlib:git` and
 `stdlib:filesystem` (the spike's setup). It auto-approves a program that
-entails `orca.only_to_coordinator()` and at most three messages, and that
-uses neither git nor the filesystem. A dispatch, a denial or any other work
-still goes to a person.
+sends at most three messages to the worker's own coordinator
+(`orca.only_to_coordinator()`, `orca.protocol_messages_at_most(3)`), reads at
+most its own task (`orca.no_inspection()`), and runs no git command, pushes
+nothing and touches no file (`git.no_git()`, `git.no_push()`,
+`fs.no_reads()`, `fs.read_only()`). A dispatch, a denial, inspecting a worker
+or any other work still goes to a person.
 
 ```bash
 clauz3 start claude --policy .clauz3/cz3tools/orca/worker-approval-policy.json
 ```
 
 A policy proves things only about the layers it names. If the session selects
-other layers too (`gh`, `web_fetch`, ...), add their `no_*()` contract to the
-rule, or a program that pairs `worker_done` with, say, a merge would be
+other layers too (`gh`, `web_fetch`, ...), add a clause for every effect they
+have (a layer may split effects, as git does with `git` and `git_push`), or a program that pairs `worker_done` with, say, a merge would be
 approved with it. If a named layer is not selected, the rule cannot be
 evaluated and every request goes to a person.
 

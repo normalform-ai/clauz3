@@ -9,11 +9,13 @@
     {
       "name": "orca-routine-protocol",
       "decision": "auto_approved",
-      "reason": "routine Orca worker mail: worker_done, reports and replies to this worker's own coordinator, and nothing else",
+      "reason": "routine Orca worker mail: at most three worker_done, report, question or reply messages to this worker's own coordinator, plus reading its own task, and nothing else",
       "when_proven": [
         "orca.only_to_coordinator()",
+        "orca.no_inspection()",
         "orca.protocol_messages_at_most(3)",
         "git.no_git()",
+        "git.no_push()",
         "fs.no_reads()",
         "fs.read_only()"
       ]
