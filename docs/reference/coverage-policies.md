@@ -177,13 +177,12 @@ so every delegating layer's card says the same thing.
 The notice is stored in the domain's coverage entry, so it is part of what
 independent verification re-derives and what a receipt records. A service
 with authorized layers shows only notices from the verified coverage, so a
-submitter cannot forge one. If the submitted coverage claims a notice that
-could not be verified (verification failed or timed out, or the request names
-a layer the service did not authorize), the card says so instead of
-dropping it: a library's fixed note could not be verified, and a receiver of
-a hand-off acts under its own permissions. A service with no authorized layers
-verifies nothing and shows the submitted notices, as it does the rest of
-coverage.
+submitter can neither forge nor omit one. If verification fails or times out,
+or the request names a layer the service did not authorize, the card says the
+request could not be verified, and that a receiver of a hand-off acts under its
+own permissions, instead of showing nothing. A service with no authorized
+layers verifies nothing and shows the submitted notices under a "stated by the
+request, not verified" heading.
 
 ## How `required` is enforced
 

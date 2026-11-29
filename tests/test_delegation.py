@@ -8,6 +8,7 @@ approval request and the rendered card, for the workspace UI too.
 
 import doctest
 import textwrap
+from collections.abc import Callable
 from html import escape
 from pathlib import Path
 
@@ -248,6 +249,26 @@ def test_an_unverifiable_honest_notice_is_marked_not_dropped(
     assert f"<p>{NOTICE}</p>" not in card
 
 
+@pytest.mark.parametrize(
+    "strip",
+    [
+        lambda coverage: [
+            {k: v for k, v in entry.items() if k != "notice"} for entry in coverage
+        ],
+        lambda coverage: [],
+    ],
+    ids=["notice_removed", "coverage_empty"],
+)
+def test_an_omitted_notice_is_marked_not_dropped(
+    tmp_path: Path, strip: Callable[[list[dict[str, object]]], object]
+) -> None:
+    """A submitter cannot hide the hand-off note by leaving it out."""
+    layer, request = _request(tmp_path, 'dispatch("local", "r", "Fix it.")')
+    request["coverage"] = strip(request["coverage"])  # type: ignore[arg-type]
+    card = _card(request, layer)
+    assert f"{NOTE}<p>{escape(UNVERIFIED_NOTICE)}</p></aside>" in card
+
+
 def test_a_notice_from_an_unauthorized_layer_is_marked(tmp_path: Path) -> None:
     """A layered service does not show a notice from roots it did not authorize."""
     other, _ = _request(tmp_path / "other", 'status("d1")')
@@ -284,7 +305,11 @@ def test_manual_only_service_shows_submitted_notices_escaped(
     if shown is None:
         assert "class='domain-notices'" not in card
     else:
-        assert f"{NOTE}<p>{shown}</p></aside>" in card
+        heading = "Beyond this approval (stated by the request, not verified)"
+        assert (
+            f"<aside class='domain-notices' role='note'><h3>{heading}</h3>"
+            f"<p>{shown}</p></aside>"
+        ) in card
         assert "<script>alert(1)" not in card
 
 
