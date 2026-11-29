@@ -63,7 +63,7 @@ assistant/
   clauz3.yaml                  # optional shared prerequisites
   README.md
   tests/
-  tools/
+  cz3tools/
     email/clauz3.yaml          # Gmail description and permissions
     email/trusted/...
     calendar/clauz3.yaml       # hypothetical second domain

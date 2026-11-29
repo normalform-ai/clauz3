@@ -90,7 +90,7 @@ my-project/
 
 Programs import a domain the same way wherever it lives —
 `from cz3tools.email.trusted.effects import send_email` — because `.clauz3/` is
-always added as an import root ahead of the project directory. `tools` is a
+always added as an import root ahead of the project directory. `cz3tools` is a
 namespace package split across both directories, so clauz3 refuses a layout
 where it cannot be: a `cz3tools/__init__.py` in either directory, or the same
 domain in both (`install` refuses a library whose domain the project already

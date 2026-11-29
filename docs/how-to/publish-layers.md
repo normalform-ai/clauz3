@@ -29,7 +29,7 @@ clauz3-tools-<umbrella>/
   README.md                 # what the layer is for; install line; API at a glance
   AGENTS.md                 # how an agent should use the layer
   LICENSE
-  tools/
+  cz3tools/
     <org>/<domain>/
       clauz3.yaml            # domain description, dependencies, setup
       trusted/

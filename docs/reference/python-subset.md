@@ -93,7 +93,7 @@ Allowed by default:
 - `clauz3`, `deal`, and `__future__`
 - the trusted-layer prefixes derived from `--trusted-root` and
   `--import-root` (e.g. `cz3tools.email.trusted` and its submodules; sibling
-  paths under `tools.email` are *not* allowed)
+  paths under `cz3tools.email` are *not* allowed)
 - a small set of pure / functional stdlib modules with no I/O, no time
   access, and no non-determinism: `collections`, `dataclasses`, `decimal`,
   `enum`, `fractions`, `functools`, `itertools`, `json`, `math`, `re`,
