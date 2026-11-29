@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -38,6 +39,14 @@ from clauz3.credentials import (
 from clauz3.libraries.install import InstallError
 from clauz3.libraries.workspace import WorkspaceLibraries
 from clauz3.sessions import providers
+from clauz3.sessions.bridges import (
+    BridgeFactory,
+    BridgeHost,
+    DecideRequest,
+    bridge_factories,
+    enabled_bridge_names,
+    run_bridge,
+)
 from clauz3.sessions.files import browse
 from clauz3.sessions.history import ConversationStore
 from clauz3.sessions.runs import STATUS_FILE_ENV
@@ -51,6 +60,8 @@ HISTORY_NOTICE = (
     "Transcript storage limit reached. This action can finish, but later output "
     "will not be saved. Start a new conversation before sending another prompt."
 )
+logger = logging.getLogger(__name__)
+
 SESSION_TOOLS = tuple(
     f"mcp__clauz3__{name}"
     for name in ("run", "status", "tools", "libraries", "list_skills", "read_skill")
@@ -236,6 +247,7 @@ class Conversation:
             list(saved["state"].get("libraryChanges", [])) if saved else []
         )
         self.subscriber: asyncio.Queue[dict[str, Any]] | None = None
+        self.observers: set[asyncio.Queue[dict[str, Any]]] = set()
         self.next_id = 0
         self.session_id: str | None = None
         self.turn = 0
@@ -377,6 +389,9 @@ class Conversation:
                 )
             else:
                 self.subscriber.put_nowait(message)
+        # Chat bridges' queues are unbounded: they must not lose a turn_end.
+        for observer in tuple(self.observers):
+            observer.put_nowait(message)
 
     def changed(self) -> None:
         self.publish({"method": "clauz3/state", "params": self.state()}, retain=False)
@@ -839,6 +854,8 @@ def install_chat(
     activate_workspace: Callable[[Path, bool], dict[str, str]] | None = None,
     *,
     allowed_hosts: Sequence[str] | None = None,
+    list_approval_requests: Callable[[], list[dict[str, Any]]] | None = None,
+    decide_approval_request: DecideRequest | None = None,
 ) -> None:
     from clauz3.approvals.service import APPROVER_SESSION_COOKIE
 
@@ -1213,10 +1230,82 @@ def install_chat(
         )
 
     previous_lifespan = app.router.lifespan_context
+    # One event queue per running chat bridge (see clauz3.sessions.bridges).
+    bridge_events: list[asyncio.Queue[dict[str, Any]]] = []
+
+    def observe(conversation: Conversation) -> None:
+        conversation.observers.update(bridge_events)
+
+    async def new_conversation_for_bridge() -> None:
+        """A bridge's New: the same guards as the browser's New button.
+
+        An attached tab owns the replace path (its queue and startup task), so
+        the bridge is refused rather than swap the conversation underneath it.
+        """
+        nonlocal conversation, replacing
+        if attached_tab is not None:
+            raise ValueError(
+                "This workspace is open in a browser tab; start a new "
+                "conversation there"
+            )
+        if switching or replacing or (manager and manager.busy):
+            raise ValueError("Wait for the workspace or library operation to finish")
+        if conversation.lock.locked():
+            raise ValueError("Wait for agent startup to finish")
+        if conversation.busy or any(
+            r.get("phase") not in TERMINAL_PHASES for r in conversation.runs()
+        ):
+            raise ValueError("Wait for the action to finish or stop it first")
+        replacing = True
+        try:
+            await conversation.close()
+            Path(config.status_file).unlink(missing_ok=True)
+            conversation = Conversation(
+                selected_config(None).model_copy(update={"prompt": None}), store, None
+            )
+            observe(conversation)
+            app.state.conversation = conversation
+        finally:
+            replacing = False
+        await conversation.start()
+        if conversation.error:
+            raise ValueError(conversation.error)
+
+    async def run_attached(name: str, factory: BridgeFactory, host: BridgeHost) -> None:
+        try:
+            await run_bridge(name, factory, host)
+        finally:
+            # A bridge that stopped (or crashed) no longer drains its queue,
+            # so stop feeding it.
+            if host.events in bridge_events:
+                bridge_events.remove(host.events)
+            conversation.observers.discard(host.events)
+
+    def start_bridges() -> list[asyncio.Task[None]]:
+        names = enabled_bridge_names()
+        if not names:
+            return []
+        if list_approval_requests is None or decide_approval_request is None:
+            logger.warning("Chat bridges need the approval service; none started")
+            return []
+        tasks = []
+        for name, factory in bridge_factories(names).items():
+            host = BridgeHost(
+                conversation=lambda: conversation,
+                start_conversation=lambda: conversation.start(),
+                new_conversation=new_conversation_for_bridge,
+                list_requests=list_approval_requests,
+                decide=decide_approval_request,
+            )
+            bridge_events.append(host.events)
+            tasks.append(asyncio.create_task(run_attached(name, factory, host)))
+        observe(conversation)
+        return tasks
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[Any]:
         nonlocal conversation, config, store, manager
+        bridge_tasks: list[asyncio.Task[None]] = []
         async with previous_lifespan(app) as state:
             try:
                 workspaces.remember(Path(config.cwd))
@@ -1261,9 +1350,15 @@ def install_chat(
                 )
                 Path(config.status_file).unlink(missing_ok=True)
                 conversation = Conversation(selected_config(saved), store, saved)
+                observe(conversation)
                 app.state.conversation = conversation
+                bridge_tasks = start_bridges()
                 yield state
             finally:
+                for task in bridge_tasks:
+                    task.cancel()
+                await asyncio.gather(*bridge_tasks, return_exceptions=True)
+                bridge_events.clear()
                 await conversation.close()
                 if manager and not manager.busy:
                     manager.discard()
@@ -1281,6 +1376,12 @@ def install_chat(
             await websocket.close(code=1008)
             return
         previous = attached_tab
+        if previous is None and (switching or replacing):
+            # Mid-replace (a chat bridge's New, say): attaching now would subscribe
+            # the tab to the conversation being closed.
+            await websocket.accept()
+            await websocket.close(code=1013, reason="Workspace is switching")
+            return
         if previous is not None:
             # A switch in flight rebinds the attached tab, so a takeover waits.
             if websocket.query_params.get("takeover") != "1" or switching or replacing:
@@ -1357,6 +1458,7 @@ def install_chat(
                 conversation = Conversation(
                     configure(saved).model_copy(update={"prompt": None}), store, saved
                 )
+                observe(conversation)
                 app.state.conversation = conversation
                 if attached_tab is websocket:
                     conversation.subscriber = queue
@@ -1503,6 +1605,7 @@ def install_chat(
                             conversation = Conversation(
                                 selected_config(saved), store, saved
                             )
+                            observe(conversation)
                             app.state.conversation = conversation
                             if attached_tab is websocket:
                                 conversation.subscriber = queue

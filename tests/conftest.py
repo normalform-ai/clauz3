@@ -99,6 +99,12 @@ def dependent_library(
 
 
 @pytest.fixture(autouse=True)
+def _no_chat_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never start an installed chat bridge from tests, whatever is configured."""
+    monkeypatch.delenv("CLAUZ3_BRIDGES", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _evict_trusted_layers() -> Iterator[None]:
     with _trusted_layer_cache_scope():
         yield
