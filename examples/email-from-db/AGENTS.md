@@ -6,8 +6,8 @@ go through `clauz3`.
 ## Tools
 
 ```python
-from tools.db.trusted.effects import db_query, send_email
-from tools.db.trusted.schemas import UserRow
+from cz3tools.db.trusted.effects import db_query, send_email
+from cz3tools.db.trusted.schemas import UserRow
 ```
 
 `db_query(table, where) -> list[UserRow]` reads from a table with a `where`
@@ -20,7 +20,7 @@ filter dict. Returns at most 100 rows.
 ## Available contracts
 
 ```python
-from tools.db.trusted import contracts
+from cz3tools.db.trusted import contracts
 
 contracts.addresses_from(schema, field)   # all recipients came from this column
 contracts.count_at_most(n)               # at most n emails

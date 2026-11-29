@@ -30,7 +30,7 @@ forwards the call into the upstream MCP server via
 ## Example
 
 ```python
-# tools/files/trusted/effects.py
+# cz3tools/files/trusted/effects.py
 import clauz3
 import deal
 
@@ -59,9 +59,9 @@ def write_file(path: str, content: str) -> None:
 Pair it with the usual `contracts.py`:
 
 ```python
-# tools/files/trusted/contracts.py
+# cz3tools/files/trusted/contracts.py
 from clauz3.spec import ContractSpec, contract, effect
-from tools.files.trusted.effects import read_file, write_file
+from cz3tools.files.trusted.effects import read_file, write_file
 
 Read = effect(read_file)
 Write = effect(write_file)
@@ -81,8 +81,8 @@ The agent then writes a program in the usual clauz3 style:
 
 ```python
 import clauz3
-from tools.files.trusted import contracts as files
-from tools.files.trusted.effects import read_file, write_file
+from cz3tools.files.trusted import contracts as files
+from cz3tools.files.trusted.effects import read_file, write_file
 
 
 @clauz3.guarantee(files.only_write_under("/srv/outbox/"))

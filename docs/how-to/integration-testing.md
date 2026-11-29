@@ -21,9 +21,9 @@ From the `clauz3` checkout:
 ```bash
 export CLAUZ3_REPO=${CLAUZ3_REPO:-"$PWD"}
 TMP_REPO=$(mktemp -d -t clauz3-email-integration.XXXXXX)
-mkdir -p "$TMP_REPO/tools/email"
-cp -R examples/email/tools/email/trusted "$TMP_REPO/tools/email/trusted"
-rm -rf "$TMP_REPO/tools/email/trusted/__pycache__"
+mkdir -p "$TMP_REPO/cz3tools/email"
+cp -R examples/email/cz3tools/email/trusted "$TMP_REPO/cz3tools/email/trusted"
+rm -rf "$TMP_REPO/cz3tools/email/trusted/__pycache__"
 cp examples/email/AGENTS.md "$TMP_REPO/AGENTS.md"
 cp examples/email/CLAUDE.md "$TMP_REPO/CLAUDE.md"
 cp -R examples/email/.claude "$TMP_REPO/.claude"
@@ -67,8 +67,8 @@ PATH="$PWD/bin:$PATH" \
 CLAUZ3_APPROVAL_SERVICE=http://127.0.0.1:8891 \
 clauz3 run <<'PY'
 import clauz3
-from tools.email.trusted import contracts as emails
-from tools.email.trusted.effects import send_email
+from cz3tools.email.trusted import contracts as emails
+from cz3tools.email.trusted.effects import send_email
 
 
 @clauz3.guarantee(emails.only(["bob@example.com"]))

@@ -79,18 +79,22 @@ async function defaultClauz3Command(ctx: ExtensionContext): Promise<string> {
 	return "clauz3";
 }
 
-async function discoverTrustedRoots(cwd: string): Promise<string[]> {
-	const tools = join(cwd, "tools");
-	if (!existsSync(tools)) return [];
+// cz3tools/ is the current layout; tools/ is the legacy one, still accepted.
+const TOOLS_PACKAGES = ["cz3tools", "tools"];
 
+async function discoverTrustedRoots(cwd: string): Promise<string[]> {
 	const roots: string[] = [];
-	for (const entry of await readdir(tools, { withFileTypes: true })) {
-		if (!entry.isDirectory()) continue;
-		const candidate = join(tools, entry.name, "trusted");
-		try {
-			if ((await stat(candidate)).isDirectory()) roots.push(candidate);
-		} catch {
-			// Ignore non-matching entries.
+	for (const pkg of TOOLS_PACKAGES) {
+		const tools = join(cwd, pkg);
+		if (!existsSync(tools)) continue;
+		for (const entry of await readdir(tools, { withFileTypes: true })) {
+			if (!entry.isDirectory()) continue;
+			const candidate = join(tools, entry.name, "trusted");
+			try {
+				if ((await stat(candidate)).isDirectory()) roots.push(candidate);
+			} catch {
+				// Ignore non-matching entries.
+			}
 		}
 	}
 	return roots;

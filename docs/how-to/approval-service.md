@@ -208,7 +208,7 @@ Start an email policy service from `examples/email` with explicit roots:
 
 ```bash
 uv run clauz3 approval-service --policy approval-policy.json \
-  --trusted-root tools/email/trusted --import-root .
+  --trusted-root cz3tools/email/trusted --import-root .
 ```
 
 Use the same roots when submitting a program from another terminal in the same
@@ -216,7 +216,7 @@ directory, after configuring its service URL, bearer token, and verifying key:
 
 ```bash
 uv run clauz3 run cases/only_bob_pass.py \
-  --trusted-root tools/email/trusted --import-root .
+  --trusted-root cz3tools/email/trusted --import-root .
 ```
 
 The service requires an exact match of both ordered root lists after resolving
@@ -265,7 +265,7 @@ app = create_approval_app(
     policy=load_approval_policy(email / "approval-policy.json"),
     authorized_layers=(
         ApprovedLayer(
-            trusted_roots=(email / "tools/email/trusted",),
+            trusted_roots=(email / "cz3tools/email/trusted",),
             import_roots=(email,),
         ),
     ),
@@ -439,7 +439,7 @@ A `clauz3 run` request looks like this:
   "program_sha256": "...",
   "source_name": "cases/only_bob_pass.py",
   "target": "main",
-  "trusted_roots": ["tools/email/trusted"],
+  "trusted_roots": ["cz3tools/email/trusted"],
   "import_roots": ["."],
   "guarantees": ["emails.only(['bob@example.com'])"],
   "proofs": [

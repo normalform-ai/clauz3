@@ -707,7 +707,7 @@ The trusted layer is an environment contract. It says what the prover is
 allowed to assume about the outside world.
 
 For now, the environment contract is expressed by small Python modules under
-trusted roots such as `tools/email/trusted/`:
+trusted roots such as `cz3tools/email/trusted/`:
 
 - their signatures define effect fields
 - their `@clauz3.requires(...)` decorators define required preconditions
@@ -735,7 +735,7 @@ than the old solver-callback API:
 
 ```python
 from clauz3.spec import ContractSpec, contract, effect
-from tools.email.trusted.effects import send_email
+from cz3tools.email.trusted.effects import send_email
 
 Email = effect(send_email)
 

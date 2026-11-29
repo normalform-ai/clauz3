@@ -90,7 +90,7 @@ quantified-aggregate limitations below.
 Contracts can refer to columns:
 
 ```python
-from tools.db.trusted.effects import send_email
+from cz3tools.db.trusted.effects import send_email
 
 from clauz3.spec import ContractSpec, contract, effect
 
