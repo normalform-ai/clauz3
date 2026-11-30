@@ -132,6 +132,32 @@ def test_bridge_new_keeps_the_browser_guards(
     run(check)
 
 
+@pytest.mark.parametrize(
+    ("busy", "message"),
+    [
+        ("libraries", "workspace or library operation"),
+        ("conversation", "action to finish"),
+    ],
+)
+def test_bridge_new_waits_for_busy_work(
+    config: ChatConfig, busy: str, message: str
+) -> None:
+    async def check() -> None:
+        sessions = manager(config.model_copy(update={"manage_libraries": True}))
+        assert sessions.libraries is not None
+        if busy == "libraries":
+            sessions.libraries.busy = True
+        else:
+            sessions.conversation.busy = True  # A turn is running.
+        before = sessions.conversation
+        with pytest.raises(ValueError, match=message):
+            await sessions.new_conversation_for_bridge()
+        assert sessions.conversation is before
+        assert not before.closed
+
+    run(check)
+
+
 def test_bridge_new_waits_for_startup(config: ChatConfig) -> None:
     async def check() -> None:
         sessions = manager(config)
