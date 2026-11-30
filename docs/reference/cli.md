@@ -224,7 +224,9 @@ Type a prompt in the terminal that ran `clauz3 ui` to send it to the agent;
 `clauz3 ui` is the terminal's foreground job, and offers one-off decisions;
 Approve and remember stays in the browser. `clauz3 ui` itself reads the
 terminal and relays lines to the bridge, so Ctrl-Z or `bg` gives the shell its
-input back, and `fg` resumes the bridge.
+input back, and `fg` resumes the bridge. A prompt typed while the agent is busy
+is queued, and the terminal prints its position. If the bridge does not start,
+`clauz3 ui` says so and leaves the terminal alone.
 
 ## `clauz3 start`
 

@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -1082,45 +1084,92 @@ def test_ui_relays_the_terminal_to_the_service_only_for_the_terminal_bridge(
         assert main(["ui", "--no-browser"]) == 2
     (service,) = services
     terminal = service["env"].get("CLAUZ3_TERMINAL")
+    attached = service["env"].get("CLAUZ3_TERMINAL_ATTACHED")
     if inherits:
-        # A pipe the launcher writes, and the terminal the bridge writes to.
+        # A pipe the launcher writes, the terminal the bridge writes to, and
+        # the descriptor it reports attaching on.
         assert isinstance(service["stdin"], int)
         assert terminal == "/dev/ttys-operator"
+        assert attached is not None
+        assert int(attached) in service["pass_fds"]
     else:
         assert service["stdin"] == subprocess.DEVNULL
         assert terminal is None
+        assert attached is None
+        assert len(service["pass_fds"]) == 1  # the listener alone
     declined = "The terminal bridge is off" in capsys.readouterr().err
     assert declined is (bridges == "terminal" and not foreground)
 
 
-def test_the_relay_stops_when_the_bridge_closes_its_end() -> None:
-    keyboard, terminal = os.openpty()
-    service_end, relay_end = os.pipe()
-    os.close(service_end)  # the bridge detached
-    os.write(keyboard, b"typed after /quit\n")
-    relaying = threading.Thread(target=launcher._relay, args=(terminal, relay_end))
-    relaying.start()
-    relaying.join(5)
-    assert not relaying.is_alive()
-    with pytest.raises(OSError):
-        os.fstat(relay_end)
-    os.close(keyboard)
-    os.close(terminal)
+class _Relay:
+    """A pseudo-terminal and the relay's pipes, as the launcher sets them up."""
+
+    def __init__(self) -> None:
+        self.keyboard, self.terminal = os.openpty()
+        self.service, relay_end = os.pipe()
+        attached, self.bridge = os.pipe()
+        self.thread = threading.Thread(
+            target=launcher._relay, args=(self.terminal, relay_end, attached)
+        )
+
+    def finish(self) -> None:
+        self.thread.join(5)
+        assert not self.thread.is_alive()
+
+    def close(self) -> None:
+        for fd in (self.keyboard, self.terminal, self.service, self.bridge):
+            if fd != -1:
+                os.close(fd)
 
 
-def test_the_relay_copies_typing_until_the_terminal_hangs_up() -> None:
-    keyboard, terminal = os.openpty()
-    service_end, relay_end = os.pipe()
-    os.write(keyboard, b"hello\n")
-    relaying = threading.Thread(target=launcher._relay, args=(terminal, relay_end))
-    relaying.start()
-    assert os.read(service_end, 100) == b"hello\n"
-    os.close(keyboard)  # hang up
-    relaying.join(5)
-    assert not relaying.is_alive()
-    assert os.read(service_end, 100) == b""  # the service's input ended
-    os.close(terminal)
-    os.close(service_end)
+@pytest.fixture
+def relay() -> Iterator[_Relay]:
+    pipes = _Relay()
+    yield pipes
+    pipes.thread.join(5)
+    pipes.close()
+
+
+def test_the_relay_copies_typing_only_once_the_bridge_listens(
+    relay: _Relay,
+) -> None:
+    os.write(relay.keyboard, b"hello\n")
+    relay.thread.start()
+    # Nothing is read before the bridge says it listens.
+    assert select.select([relay.service], [], [], 0.3)[0] == []
+    os.write(relay.bridge, b"1")
+    assert os.read(relay.service, 100) == b"hello\n"
+    os.close(relay.keyboard)  # hang up
+    relay.keyboard = -1
+    relay.finish()
+    assert os.read(relay.service, 100) == b""  # the service's input ended
+
+
+def test_the_relay_stops_before_the_next_line_when_the_bridge_detaches(
+    relay: _Relay,
+) -> None:
+    relay.thread.start()
+    os.write(relay.bridge, b"1")
+    os.close(relay.bridge)  # /quit
+    relay.bridge = -1
+    relay.finish()
+    # A line typed afterwards stays with the terminal, not the service.
+    os.write(relay.keyboard, b"ls\n")
+    assert os.read(relay.terminal, 100) == b"ls\n"
+    assert os.read(relay.service, 100) == b""
+
+
+def test_a_bridge_that_never_attaches_is_reported_and_the_terminal_left_alone(
+    relay: _Relay,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(launcher, "BRIDGE_ATTACH_TIMEOUT", 0.1)
+    relay.thread.start()
+    relay.finish()
+    assert "The terminal bridge did not start" in capsys.readouterr().err
+    os.write(relay.keyboard, b"ls\n")
+    assert os.read(relay.terminal, 100) == b"ls\n"
 
 
 class _Stdin:

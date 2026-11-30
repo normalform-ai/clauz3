@@ -19,11 +19,8 @@ from clauz3 import delegation
 from clauz3._vendor.deal_solver import Conclusion
 from clauz3.approvals import service
 from clauz3.approvals.authority import ApprovedLayer
-from clauz3.approvals.service import (
-    UNVERIFIED_NOTICE,
-    create_approval_app,
-    domain_notices,
-)
+from clauz3.approvals.descriptions import UNVERIFIED_NOTICE
+from clauz3.approvals.service import create_approval_app, domain_notices
 from clauz3.delegation import delegate_notice
 from clauz3.policy import compute_coverage, domain_policy, load_domain_policies
 from clauz3.prover import prove_text

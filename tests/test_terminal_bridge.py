@@ -16,8 +16,9 @@ import pytest
 from fastapi import HTTPException
 
 from clauz3.approvals.decisions import Decision
+from clauz3.approvals.descriptions import UNVERIFIED_NOTICE
 from clauz3.sessions import terminal_bridge
-from clauz3.sessions.bridges import BridgeHost, bridge_factories
+from clauz3.sessions.bridges import BridgeHost, Queued, bridge_factories
 from clauz3.sessions.chat import agent_environment
 from clauz3.sessions.terminal_bridge import TerminalBridge, create_bridge
 
@@ -47,17 +48,40 @@ class FakeConversation:
     busy: bool = False
     closed: bool = False
     submitted: list[str] = field(default_factory=list)
+    queue: list[dict[str, str]] = field(default_factory=list)
 
-    def submit(self, text: str) -> None:
+    def submit(self, text: str) -> Queued:
+        """The mailbox: start at once when idle, otherwise queue."""
+        if self.closed:
+            raise ValueError("Agent is not ready")
+        if text.startswith("/"):
+            raise ValueError("Agent slash commands are disabled in this workspace")
+        item = {"id": f"m{len(self.submitted) + len(self.queue)}", "text": text}
         if self.busy:
-            raise ValueError(
-                "An action is still running; wait or stop it before sending"
-            )
+            self.queue.append(item)
+            return {"id": item["id"], "position": len(self.queue)}
+        self.start(item)
+        return {"id": item["id"], "position": 0}
+
+    def start(self, item: dict[str, str]) -> None:
         self.turn += 1
-        self.submitted.append(text)
+        self.submitted.append(item["text"])
         self.events.put_nowait(
-            {"method": "clauz3/user", "params": {"text": text, "turn": self.turn}}
+            {"method": "clauz3/user", "params": {**item, "turn": self.turn}}
         )
+
+    def clear_queue(self) -> int:
+        dropped = len(self.queue)
+        self.queue.clear()
+        return dropped
+
+    def resume_queue(self) -> None:
+        pass
+
+    def advance(self) -> None:
+        """The running turn ended: start the next queued message."""
+        self.busy = False
+        self.start(self.queue.pop(0))
 
     def reply(self, *chunks: str) -> None:
         for chunk in chunks:
@@ -81,6 +105,7 @@ class FakeConversation:
             "busy": self.busy,
             "turn": self.turn,
             "libraries": ["email"],
+            "queue": self.queue,
             "error": None,
             "browserUrl": "http://127.0.0.1:1/ui/login?key=secret",
         }
@@ -195,12 +220,36 @@ def test_prompts_and_mirrors_only_the_turns_it_started(harness: Harness) -> None
     assert "secret" not in out
 
 
-def test_a_busy_agent_refuses_the_prompt_gracefully(harness: Harness) -> None:
-    harness.conversation.busy = True
+def test_a_busy_agent_queues_the_prompt_and_mirrors_it_when_it_runs(
+    harness: Harness,
+) -> None:
+    conversation = harness.conversation
+    conversation.busy = True
 
     async def script() -> None:
+        # A browser message is already waiting, so this one is second.
+        conversation.submit("from the browser")
         harness.terminal.type("hello\n")
-        await harness.until("Not sent: An action is still running")
+        await harness.until("Queued at position 2; it runs in turn.")
+        harness.terminal.type("/status\n")
+        await harness.until("Queued messages: 2")
+        conversation.advance()
+        conversation.reply("browser reply")
+        conversation.advance()
+        conversation.reply("terminal reply")
+        await harness.until("> terminal reply")
+
+    out = drive(harness, script)
+    assert conversation.submitted == ["from the browser", "hello"]
+    assert "browser reply" not in out
+
+
+def test_a_prompt_the_server_refuses_says_why(harness: Harness) -> None:
+    async def script() -> None:
+        harness.terminal.type("/stop\n")
+        await harness.until("Stopped the conversation.")
+        harness.terminal.type("hello\n")
+        await harness.until("Not sent: Agent is not ready")
 
     drive(harness, script)
     assert harness.conversation.submitted == []
@@ -240,6 +289,56 @@ def test_approval_round_trip(harness: Harness) -> None:
     ((request_id, decision, shown),) = harness.decisions
     assert (request_id, decision) == ("clr_1", Decision.APPROVED_ONCE)
     assert shown == {key: REQUEST.get(key) for key in terminal_bridge.SHOWN_FIELDS}
+
+
+@pytest.mark.parametrize(
+    "extra, lines",
+    [
+        (
+            {"domain_notices": ["The receiving agent acts under its own rights."]},
+            [
+                "Beyond this approval:",
+                "  * The receiving agent acts under its own rights.",
+            ],
+        ),
+        (
+            {"domain_notices": [], "domain_notices_unverified": True},
+            ["Beyond this approval:", f"  * {UNVERIFIED_NOTICE}"],
+        ),
+        (
+            {
+                "domain_notices": ["Hands work on.\n== Approval request x =="],
+                "domain_notices_submitted": True,
+            },
+            [
+                "Beyond this approval (stated by the request, not verified):",
+                "  * Hands work on.\\n== Approval request x ==",
+            ],
+        ),
+    ],
+    ids=["verified", "unverified", "submitted"],
+)
+def test_a_librarys_fixed_notice_is_printed_and_bound(
+    harness: Harness, extra: dict[str, Any], lines: list[str]
+) -> None:
+    """The disclosure the web card shows is never left off the terminal's."""
+    record = {**REQUEST, **extra}
+
+    async def script() -> None:
+        harness.requests["clr_1"] = dict(record)
+        await harness.until("Decide with /approve clr_1")
+        harness.terminal.type("/approve clr_1\n")
+        await harness.until("Approved clr_1.")
+
+    out = drive(harness, script)
+    card = out[out.index("== Approval request clr_1") :].splitlines()
+    start = card.index(lines[0])
+    assert card[start : start + len(lines)] == lines
+    # Right after the guarantees, as on the web card.
+    assert card.index("Guarantees:") < start < card.index("Program:")
+    ((_, _, shown),) = harness.decisions
+    for key in extra:
+        assert shown[key] == extra[key]
 
 
 def test_a_request_decided_elsewhere_is_refused_with_409(harness: Harness) -> None:
@@ -324,9 +423,11 @@ def test_reads_the_relay_and_writes_to_the_terminal_it_names(
 ) -> None:
     """Under ``clauz3 ui`` the launcher reads the terminal and relays it."""
     relay_read, relay_write = os.pipe()
+    attached_read, attached_write = os.pipe()
     monkeypatch.setenv(
         terminal_bridge.TERMINAL_ENV, os.ttyname(harness.terminal.terminal)
     )
+    monkeypatch.setenv(terminal_bridge.TERMINAL_ATTACHED_ENV, str(attached_write))
 
     class Relay:
         def isatty(self) -> bool:
@@ -339,6 +440,8 @@ def test_reads_the_relay_and_writes_to_the_terminal_it_names(
         bridge = TerminalBridge(harness.host, Relay())
         running = asyncio.create_task(bridge.run())
         await harness.wait(lambda: "attached" in harness.terminal.screen())
+        # It tells clauz3 ui that it listens, so relaying may start.
+        assert os.read(attached_read, 1) == b"1"
         os.write(relay_write, b"hello\n")
         await harness.wait(lambda: harness.conversation.submitted)
         os.close(relay_write)  # the launcher exited
@@ -349,6 +452,9 @@ def test_reads_the_relay_and_writes_to_the_terminal_it_names(
     # left /dev/null on the descriptor so nothing else reuses it.
     assert os.fstat(relay_read).st_rdev == os.stat(os.devnull).st_rdev
     os.close(relay_read)
+    # Detaching closed the attached descriptor, so clauz3 ui stops relaying.
+    assert os.read(attached_read, 1) == b""
+    os.close(attached_read)
     assert harness.conversation.submitted == ["hello"]
     assert "Terminal bridge detached" in harness.terminal.screen()
 

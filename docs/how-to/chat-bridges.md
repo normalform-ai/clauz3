@@ -183,7 +183,12 @@ Under `clauz3 ui` the session server never reads the terminal itself.
 `clauz3 ui` reads the terminal and relays each line to the server over a pipe,
 and names the terminal in `CLAUZ3_TERMINAL` so the bridge can write to it.
 Otherwise it prints `The terminal bridge is off` and the server gets no
-input. Because the shell's job control governs the reader, Ctrl-Z (also
+input. The relay reads nothing until the bridge reports that it listens (it
+writes a byte to the descriptor named in `CLAUZ3_TERMINAL_ATTACHED`), and it
+stops as soon as the bridge closes that descriptor, so a line typed after
+`/quit` stays with the shell. If the bridge never attaches, for example
+because the installed clauz3 lacks it, `clauz3 ui` prints `The terminal
+bridge did not start` and leaves the terminal alone. Because the shell's job control governs the reader, Ctrl-Z (also
 under `uv run`) or `bg` stops the relay and the shell gets its input back;
 `fg` resumes it. When `clauz3 ui` exits, the server's input ends and the
 bridge detaches. The server's own logs still go to its private log file.
@@ -229,14 +234,18 @@ stopped appearing.
 
 **Commands and prompts.** `parse_command` separates commands from prompts,
 and `handle_line` dispatches them. `prompt` starts the agent if needed and
-calls `conversation().submit(text)`. Submit raises `ValueError` while an
-action is running, before the agent is ready, or for an agent slash command;
-the bridge prints the reason rather than failing. It records the turn it
-started as `(turn, text)` only after `submit` succeeds.
+calls `conversation().submit(text)`, which puts the prompt in the
+conversation's mailbox. When a turn is already running, the bridge prints the
+prompt's queue position; it runs as a turn of its own later. Submit raises
+`ValueError` only for text that can never run (an agent slash command, or one
+past the history limit) or once the conversation has stopped; the bridge
+prints the reason rather than failing. It records the message `id` that
+`submit` returns.
 
 **Mirroring.** `follow_events` reads `host.events`, the stream the browser
-also gets. A `clauz3/user` event that matches the recorded `(turn, text)`
-turns mirroring on; any other turn, such as one typed in the browser, turns
+also gets. A `clauz3/user` event carrying one of the recorded ids (when that
+message starts, which may be some turns later) turns mirroring on; any other
+turn, such as one typed in the browser, turns
 it off. While mirroring, `agent_message_chunk` updates are streamed as plain
 text by `print_agent`, which starts every line with `> `. Only the bridge
 writes at the start of a line, so the agent cannot print something that
@@ -248,7 +257,13 @@ terminal.
 (off the event loop, because it takes the approval service's lock) and
 `print_requests` prints each new pending request with `render_request`. The
 card has what the web UI shows before a decision: the guarantees with their
-descriptions and the contract each resolved to; under `Warnings`, coverage gaps worst first (using
+descriptions and the contract each resolved to; the fixed notices of the
+domains the program uses, under `Beyond this approval` (for example that an
+agent the program hands work to acts under its own permissions; the
+heading is marked `stated by the request, not verified` when the service
+verified nothing, and an unverifiable request shows the same warning the web
+UI shows, from `notice_lines` in `clauz3.approvals.descriptions`); under
+`Warnings`, coverage gaps worst first (using
 `coverage_detail`, `COVERAGE_LABEL` and `coverage_severity` from
 `clauz3.approvals.descriptions`), simulated tools, source inspection errors,
 paused automatic approvals and profile errors; and the whole program. If a printed request's fields
@@ -279,11 +294,6 @@ manage the remembered decision afterwards. A remembered decision applies to
 future requests too, so it should be made where all of that is visible. The
 bridge never prints the approver sign-in link or any token; `/status` leaves
 out the state's browser URL.
-
-!!! note "Queued prompts"
-    Today `submit` refuses a prompt while the agent is busy, and the bridge
-    prints `Not sent: An action is still running…`. When prompts queue
-    instead, `prompt` only needs to print the queue position.
 
 ### Full source
 

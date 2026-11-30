@@ -42,6 +42,7 @@ from clauz3.approvals.descriptions import (
     COVERAGE_LABEL,
     coverage_detail,
     coverage_severity,
+    notice_lines,
     render_guarantees,
 )
 from clauz3.approvals.login_links import forget_link, http_origin, keep_link
@@ -1279,37 +1280,16 @@ def domain_notices(coverage: object) -> list[str]:
 
 
 #: Shown in place of the libraries' fixed notes when they could not be verified.
-UNVERIFIED_NOTICE = (
-    "This request could not be verified, so no library's fixed note is shown "
-    "for it. If the program hands work to another agent, that agent acts under "
-    "its own permissions; this approval does not limit what it does."
-)
-
-
 def _render_notices(record: Mapping[str, object]) -> str:
     """The fixed lines of the domains a program uses, such as a hand-off's.
 
-    ``create_request`` fills ``domain_notices`` from the independently
-    verified coverage when the service has authorized layers, so a submitter
-    can neither forge nor omit one. When verification fails or times out, or
-    the request's layer is not authorized, it shows ``UNVERIFIED_NOTICE``
-    instead, so a disclosure is never silently dropped. A service with no
-    authorized layers verifies nothing and shows the submitted notices under a
-    "not verified" heading, as it shows the rest of coverage unverified.
-    A notice shows whatever the program's guarantees say.
+    See :func:`clauz3.approvals.descriptions.notice_lines`, which chat
+    bridges use too, so every approver sees the same disclosure.
     """
-    notices = [
-        notice
-        for notice in _list(record.get("domain_notices"))
-        if isinstance(notice, str)
-    ]
-    if record.get("domain_notices_unverified") is True:
-        notices.append(UNVERIFIED_NOTICE)
-    if not notices:
+    shown = notice_lines(record)
+    if shown is None:
         return ""
-    heading = "Beyond this approval"
-    if record.get("domain_notices_submitted") is True:
-        heading += " (stated by the request, not verified)"
+    heading, notices = shown
     lines = "".join(f"<p>{escape(notice)}</p>" for notice in notices)
     return (
         f"<aside class='domain-notices' role='note'><h3>{heading}</h3>{lines}</aside>"

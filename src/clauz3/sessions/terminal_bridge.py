@@ -49,6 +49,7 @@ from clauz3.approvals.descriptions import (
     COVERAGE_LABEL,
     coverage_detail,
     coverage_severity,
+    notice_lines,
 )
 from clauz3.sessions.bridges import BridgeHost, DecisionRefused
 
@@ -67,9 +68,15 @@ SHOWN_FIELDS = (
     "library_mock_declarations",
     "approvals_paused",
     "profile_error",
+    "domain_notices",
+    "domain_notices_unverified",
+    "domain_notices_submitted",
 )
 #: Set by ``clauz3 ui`` when it relays its terminal: where to write.
 TERMINAL_ENV = "CLAUZ3_TERMINAL"
+#: Set with it: a descriptor to write one byte to once the bridge listens,
+#: and to close when it detaches. Until then ``clauz3 ui`` relays nothing.
+TERMINAL_ATTACHED_ENV = "CLAUZ3_TERMINAL_ATTACHED"
 #: How often to look for new approval requests, in seconds.
 POLL_INTERVAL = 1.0
 
@@ -249,6 +256,11 @@ def render_request(record: Mapping[str, Any]) -> str:
         f"== Approval request {request_id} ({plain(record.get('target') or 'main')}) =="
     ]
     lines += ["Guarantees:", *_guarantee_lines(record)]
+    if notices := notice_lines(record):
+        # A library's fixed disclosure, such as a hand-off's, as the web UI
+        # shows it; never dropped, and marked when it is not verified.
+        heading, sentences = notices
+        lines += [f"{heading}:", *(f"  * {plain(text)}" for text in sentences)]
     if warnings := _warning_lines(record):
         lines += ["Warnings:", *warnings]
     lines.append("Program:")
@@ -329,9 +341,11 @@ class TerminalBridge:
         self.stdin = stdin
         self.given_out = out
         self.out: TextIO
-        # (turn, text) of the prompt this terminal submitted, until the
-        # conversation echoes it; only that turn's output is mirrored.
-        self.started: tuple[int, str] | None = None
+        # The descriptor clauz3 ui waits on before relaying (see run).
+        self.attached: int | None = None
+        # Mailbox ids of the prompts this terminal submitted that have not
+        # started yet; only their turns are mirrored.
+        self.started: set[str] = set()
         self.mirroring = False
         # Pending requests whose card was printed here, as printed.
         self.shown: dict[str, dict[str, Any]] = {}
@@ -350,6 +364,22 @@ class TerminalBridge:
         self.out.flush()
 
     async def run(self) -> None:
+        if attached := os.environ.get(TERMINAL_ATTACHED_ENV):
+            self.attached = int(attached)
+        try:
+            await self.start()
+        finally:
+            if self.attached is not None:
+                # clauz3 ui stops relaying before it reads another line.
+                os.close(self.attached)
+            if not self.stdin.isatty():
+                # Ending the relay tells clauz3 ui to stop reading the
+                # terminal; /dev/null keeps descriptor 0 from being reused.
+                devnull = os.open(os.devnull, os.O_RDONLY)
+                os.dup2(devnull, self.stdin.fileno())
+                os.close(devnull)
+
+    async def start(self) -> None:
         terminal = operator_terminal(self.stdin)
         if terminal is None:
             logger.warning(
@@ -357,15 +387,7 @@ class TerminalBridge:
                 "is no operator at it"
             )
             return
-        try:
-            await self.write_to(terminal)
-        finally:
-            if not self.stdin.isatty():
-                # Ending the relay tells clauz3 ui to stop reading the
-                # terminal; /dev/null keeps descriptor 0 from being reused.
-                devnull = os.open(os.devnull, os.O_RDONLY)
-                os.dup2(devnull, self.stdin.fileno())
-                os.close(devnull)
+        await self.write_to(terminal)
 
     async def write_to(self, terminal: str) -> None:
         with ExitStack() as stack:
@@ -386,6 +408,8 @@ class TerminalBridge:
 
     async def attach(self) -> None:
         self.say("Terminal bridge attached. Type a prompt, or /help.")
+        if self.attached is not None:
+            os.write(self.attached, b"1")  # clauz3 ui may start relaying
         tasks = [
             asyncio.create_task(self.read_commands()),
             asyncio.create_task(self.follow_events()),
@@ -453,16 +477,19 @@ class TerminalBridge:
     async def prompt(self, text: str) -> None:
         await self.host.start_conversation()
         conversation = self.host.conversation()
-        turn = conversation.turn + 1
         try:
-            conversation.submit(text)
+            queued = conversation.submit(text)
         except ValueError as exc:
-            # Busy, not ready, or too long. A failed startup explains itself
-            # better than "not ready".
+            # Stopped, a slash command, or too long. A failed startup explains
+            # itself better than "not ready".
             reason = conversation.state().get("error") or exc
             self.say(f"Not sent: {plain(reason)}")
             return
-        self.started = (turn, text)
+        # submit publishes the turn's start before it returns, but this task
+        # does not yield in between, so the id is recorded first.
+        self.started.add(queued["id"])
+        if queued["position"]:
+            self.say(f"Queued at position {queued['position']}; it runs in turn.")
 
     async def new(self) -> None:
         try:
@@ -471,6 +498,7 @@ class TerminalBridge:
             self.say(f"Not started: {plain(exc)}")
             return
         self.mirroring = False
+        self.started.clear()
         self.say("Started a new conversation.")
 
     def print_status(self) -> None:
@@ -480,6 +508,8 @@ class TerminalBridge:
             f"Agent: {plain(state.get('agentLabel'))}, "
             f"{'busy' if state.get('busy') else 'idle'} (turn {state.get('turn')})\n"
             f"Libraries: {plain(', '.join(state.get('libraries') or []) or 'none')}\n"
+            f"Queued messages: {len(state.get('queue') or [])}"
+            f"{' (held)' if state.get('queueHeld') else ''}\n"
             f"Pending requests: {plain(', '.join(self.shown) or 'none')}"
         )
 
@@ -491,11 +521,9 @@ class TerminalBridge:
             params = params if isinstance(params, dict) else {}
             method = message.get("method")
             if method == "clauz3/user":
-                # A browser turn, or a later one, is not mirrored.
-                self.mirroring = (params.get("turn"), params.get("text")) == (
-                    self.started
-                )
-                self.started = None
+                # A turn started from the browser is not mirrored.
+                self.mirroring = params.get("id") in self.started
+                self.started.discard(str(params.get("id")))
             elif method == "session/update" and self.mirroring:
                 self.print_update(params.get("update"))
             elif method == "clauz3/turn_end" and self.mirroring:
