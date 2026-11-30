@@ -49,7 +49,11 @@ just try 64 ~/scratch/pr64        # in a project folder you choose
   `uvx --from git+https://github.com/normalform-ai/clauz3@<ref> clauz3 ui`.
   uv caches the build per commit, so a second try of the same commit is fast.
 
-It serves on the first free port from 8766 (`CLAUZ3_TRY_PORT` changes the
+`just try <PR number>` runs that pull request's code as you, with access to
+everything your account can reach. Read the diff first, especially for a PR
+from a fork.
+
+Relative paths are resolved from where you run `just`. It serves on the first free port from 8766 (`CLAUZ3_TRY_PORT` changes the
 start), so it runs alongside `just stable`. The project folder is a new
 temporary directory unless you pass one. It prints the port, the folder, and
 how to stop it: Ctrl-C, or `kill` with the printed process ID. The global

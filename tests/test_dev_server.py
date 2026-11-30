@@ -84,3 +84,82 @@ def test_try_needs_a_target() -> None:
     result = subprocess.run([str(SCRIPT), "try", ""], capture_output=True, text=True)
     assert result.returncode != 0
     assert "usage: just try" in result.stderr
+
+
+@pytest.fixture
+def stubs(tmp_path: Path) -> Path:
+    """``uv``, ``uvx`` and ``gh`` that print their arguments instead of running."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ["uv", "uvx"]:
+        (bin_dir / name).write_text(f'#!/bin/sh\necho "{name} $*"\necho "cwd $PWD"\n')
+    (bin_dir / "gh").write_text('#!/bin/sh\necho "gh-$*" >&2\necho abc123sha\n')
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    return bin_dir
+
+
+def _try(stubs: Path, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "CLAUZ3_INVOCATION_DIR": str(cwd),
+    }
+    return subprocess.run(
+        [str(SCRIPT), "try", *args], env=env, capture_output=True, text=True
+    )
+
+
+def test_try_runs_a_relative_worktree_path_from_the_invocation_dir(
+    stubs: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "work" / "feature").mkdir(parents=True)
+    result = _try(stubs, tmp_path / "work", "feature", "scratch")
+    assert result.returncode == 0, result.stderr
+    project = (tmp_path / "work" / "feature").resolve()
+    scratch = (tmp_path / "work" / "scratch").resolve()
+    assert f"uv run --project {project} clauz3 ui --port " in result.stdout
+    assert f"cwd {scratch}" in result.stdout
+
+
+def test_try_resolves_a_pr_number_before_any_same_named_folder(
+    stubs: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "64").mkdir()
+    result = _try(stubs, tmp_path, "64")
+    assert result.returncode == 0, result.stderr
+    assert "gh-pr view 64 --repo normalform-ai/clauz3" in result.stderr
+    assert (
+        "uvx --from git+https://github.com/normalform-ai/clauz3@abc123sha clauz3 ui"
+        in result.stdout
+    )
+
+
+def test_try_runs_a_ref_in_a_temporary_folder(stubs: Path, tmp_path: Path) -> None:
+    result = _try(stubs, tmp_path, "cmungall/some-branch")
+    assert result.returncode == 0, result.stderr
+    assert "clauz3@cmungall/some-branch clauz3 ui --port 87" in result.stdout
+    assert "clauz3-try." in result.stdout
+
+
+def test_stable_refuses_a_missing_project_folder(repo: Path, tmp_path: Path) -> None:
+    env = {
+        **os.environ,
+        "CLAUZ3_STABLE_REPO": str(repo),
+        "CLAUZ3_STABLE_DIR": str(tmp_path / "missing"),
+        "CLAUZ3_STABLE_PORT": "1",
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+    }
+    result = subprocess.run(
+        [str(SCRIPT), "stable", ""], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert "set CLAUZ3_STABLE_DIR" in result.stderr
+
+
+def test_only_the_two_commands_are_dispatched() -> None:
+    result = subprocess.run(
+        [str(SCRIPT), "port_in_use", "1"], capture_output=True, text=True
+    )
+    assert result.returncode == 2
+    assert "usage:" in result.stderr

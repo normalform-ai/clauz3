@@ -27,7 +27,7 @@ stable bridges="":
 
 # Serve a branch, PR number or worktree path on a free port, leaving the global install alone.
 try target dir="":
-    scripts/dev-server.sh try "{{target}}" "{{dir}}"
+    CLAUZ3_INVOCATION_DIR="{{invocation_directory()}}" scripts/dev-server.sh try "{{target}}" "{{dir}}"
 
 # One worker per core; tests stay isolated because each worker is its own process.
 pytest:
