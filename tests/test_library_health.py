@@ -133,11 +133,29 @@ def test_updating_a_legacy_library_moves_it_to_cz3tools(
         str(_cz3tools_copy(tmp_path)), into=store, globally=True, force=True
     )
     assert not (store / "tools/slack").exists()
-    assert _install(manager, "global:slack", action="update") == []
+    assert _install(manager, "global:slack", action="update") == [
+        "slack moves from .clauz3/tools/slack to .clauz3/cz3tools/slack; "
+        "the old copy is kept with the backup."
+    ]
     project = manager.project
     assert (project / ".clauz3/cz3tools/slack/trusted/effects.py").is_file()
     assert not (project / ".clauz3/tools/slack").exists()
     assert _prove(project, SLACK_PREVIEW, ["slack"]) == deal_solver.Conclusion.OK
+
+
+def test_an_update_replaces_a_top_level_copy_in_place(
+    manager: WorkspaceLibraries,
+) -> None:
+    """Older installs live at the project's top level; they stay there."""
+    install_layer("stdlib:env", into=manager.project)
+    project = manager.project
+    (project / "cz3tools").mkdir()
+    (project / ".clauz3/cz3tools/env").rename(project / "cz3tools/env")
+    effects = project / "cz3tools/env/trusted/effects.py"
+    effects.write_text(effects.read_text() + "# edited\n")
+    assert _install(manager, "stdlib:env", action="update") == []
+    assert "# edited" not in effects.read_text()
+    assert not (project / ".clauz3/cz3tools/env").exists()
 
 
 @pytest.fixture
@@ -185,25 +203,59 @@ def test_a_broken_library_is_reported_before_any_program_runs(
     assert "Problem: Library slack cannot be loaded" in capsys.readouterr().out
 
 
+def test_a_clashing_layout_still_lists_libraries(
+    broken: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The listing that lets you remove a copy must not fail on the clash."""
+    shutil.copytree(broken / ".clauz3/cz3tools/env", broken / "cz3tools/env")
+    with pytest.raises(layout.LayoutError):
+        expand_import_roots([broken])
+    manager = WorkspaceLibraries(broken, broken.parent / "state", [])
+    assert list(manager.snapshot()["problems"]) == ["slack"]
+    monkeypatch.chdir(broken)
+    assert main(["libraries"]) == 0
+    assert "Problem: Library slack cannot be loaded" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "source, expected",
     [
         ("def broken(:\n", "invalid syntax"),
-        ("import not_a_real_module_anywhere\n", "not_a_real_module_anywhere"),
+        (b"x = 1\0\n", "null bytes"),
         ("from .missing import thing\n", "cz3tools.demo.trusted.missing"),
+        (
+            "import not_a_real_module_anywhere.sub\n",
+            "It needs the Python package that provides 'not_a_real_module_anywhere'",
+        ),
     ],
 )
 def test_layer_problem_finds_unloadable_modules(
-    tmp_path: Path, source: str, expected: str
+    tmp_path: Path, source: str | bytes, expected: str
 ) -> None:
     trusted = tmp_path / "cz3tools/demo/trusted"
     trusted.mkdir(parents=True)
-    (trusted / "effects.py").write_text(source)
+    effects = trusted / "effects.py"
+    if isinstance(source, bytes):
+        effects.write_bytes(source)
+    else:
+        effects.write_text(source)
     problem = layer_problem(trusted, [tmp_path])
     assert problem is not None
     assert problem.startswith(f"Library demo cannot be loaded: {trusted}/effects.py")
     assert expected in problem
     assert "old tools/ layout" not in problem
+
+
+def test_layer_problem_reports_an_unreadable_module(tmp_path: Path) -> None:
+    trusted = tmp_path / "cz3tools/demo/trusted"
+    (trusted / "package.py").mkdir(parents=True)  # a directory named *.py
+    effects = trusted / "effects.py"
+    effects.write_text("x = 1\n")
+    effects.chmod(0)
+    problem = layer_problem(trusted, [tmp_path])
+    effects.chmod(0o600)
+    assert problem is not None
+    assert "Permission denied" in problem
 
 
 def test_layer_problem_ignores_imports_that_do_not_run_at_load(tmp_path: Path) -> None:

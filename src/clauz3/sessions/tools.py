@@ -17,7 +17,12 @@ from typing import Any, Literal
 
 from mcp.server.fastmcp import Context, FastMCP
 
-from clauz3.libraries.discovery import format_libraries, library_records
+from clauz3.libraries.discovery import (
+    format_libraries,
+    installed_domains,
+    library_records,
+)
+from clauz3.libraries.health import library_problems
 from clauz3.sessions.authoring import builtin_documents
 from clauz3.sessions.catalogue import snapshot_catalogue
 from clauz3.sessions.runs import STATUS_FILE_ENV, Runs
@@ -66,7 +71,8 @@ def create_session_tools(
         and start a new conversation,
         or use clauz3 install and restart their terminal session.
         """
-        return format_libraries(library_records(cwd, query))
+        problems = library_problems(cwd, installed_domains(cwd))
+        return format_libraries(library_records(cwd, query, problems))
 
     documents = {
         skill.id: skill for skill in (*(skills or ()), *builtin_documents(cwd, roots))

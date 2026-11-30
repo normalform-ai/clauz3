@@ -22,7 +22,7 @@ from clauz3.libraries.discovery import (
 )
 from clauz3.libraries.health import library_problems
 from clauz3.libraries.install import install_library
-from clauz3.libraries.layout import domain_path, ensure_project_dir
+from clauz3.libraries.layout import domain_path, ensure_project_dir, layer_location
 from clauz3.libraries.mock_metadata import MockDeclarations, mock_declarations
 from clauz3.sessions.catalogue import snapshot_catalogue
 
@@ -30,8 +30,9 @@ from clauz3.sessions.catalogue import snapshot_catalogue
 def safe_path(project: Path, domain: str) -> Path:
     if not re.fullmatch(r"[A-Za-z_][\w-]*(/[A-Za-z_][\w-]*)*", domain):
         raise ValueError("Choose an installed library from the list")
-    # An existing copy is managed where it is (installed under .clauz3/ or a
-    # legacy top-level tools/); a new one goes under .clauz3/cz3tools/.
+    # The copy the project has now (installed under .clauz3/ or a top-level
+    # cz3tools/ or tools/), or where a new one would go: .clauz3/cz3tools/.
+    # WorkspaceLibraries._target decides where a staged copy is applied.
     return no_symlinks(project, domain_path(project, domain))
 
 
@@ -303,14 +304,16 @@ class WorkspaceLibraries:
                     raise ValueError(
                         f"Cannot replace overlapping library trees: {left} and {right}"
                     )
-        # A staged library goes where the installer put it: a legacy tools/
-        # library stays under .clauz3/tools/, where its own tools.<domain>
-        # imports resolve. An existing copy elsewhere is backed up and replaced.
-        targets = (
-            {d: safe_path(stage, d).relative_to(stage).as_posix() for d in domains}
-            if action != "remove"
-            else {}
-        )
+        targets = {}
+        if action != "remove":
+            for d in domains:
+                targets[d] = self._target(stage, d)
+                existing = safe_path(self.project, d)
+                if existing.exists() and self.project / targets[d] != existing:
+                    warnings.append(
+                        f"{d} moves from {existing.relative_to(self.project)} to "
+                        f"{targets[d]}; the old copy is kept with the backup."
+                    )
         before = {d: tree_hash(safe_path(self.project, d)) for d in domains}
         after = (
             {d: tree_hash(safe_path(stage, d)) for d in domains}
@@ -379,6 +382,22 @@ class WorkspaceLibraries:
             ),
         }
         return self.review
+
+    def _target(self, stage: Path, domain: str) -> str:
+        """Where the staged copy of ``domain`` goes, relative to the project.
+
+        An existing copy is replaced where it is, unless the new one uses the
+        other package directory: a legacy library stays under ``tools/``,
+        where its own ``tools.<domain>`` imports resolve, and moves to
+        ``.clauz3/cz3tools/`` once updated to that layout. A new one goes
+        where the installer staged it.
+        """
+        staged = safe_path(stage, domain)
+        existing = safe_path(self.project, domain)
+        package, _ = layer_location(staged / "trusted")
+        if existing.exists() and layer_location(existing / "trusted")[0] == package:
+            return existing.relative_to(self.project).as_posix()
+        return staged.relative_to(stage).as_posix()
 
     def apply(self, identifier: str, active: list[str]) -> dict[str, Any]:
         review = self.review

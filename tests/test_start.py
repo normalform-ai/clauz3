@@ -1,8 +1,10 @@
 """Launcher lifecycle and real MCP → runner → signed approval integration."""
 
+import contextlib
 import errno
 import json
 import os
+import queue
 import select
 import shutil
 import signal
@@ -1212,6 +1214,7 @@ def _alive(pid: int) -> bool:
     return True
 
 
+@pytest.mark.skipif(shutil.which("pgrep") is None, reason="needs pgrep")
 def test_background_ui_stops_cleanly_on_sigterm(project: Path, tmp_path: Path) -> None:
     """``clauz3 ui &`` ignores SIGINT, so it says to use ``kill``, and SIGTERM
     stops the launcher, the service and the agent it started."""
@@ -1245,14 +1248,26 @@ def test_background_ui_stops_cleanly_on_sigterm(project: Path, tmp_path: Path) -
         text=True,
         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN),
     )
+    stderr = ui.stderr
+    assert stderr is not None
+    # A reader thread, so a stalled launcher fails the test instead of hanging.
+    lines: queue.Queue[str] = queue.Queue()
+
+    def read() -> None:
+        for line in stderr:
+            lines.put(line)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
     try:
-        assert ui.stderr is not None
-        lines = []
-        for line in iter(ui.stderr.readline, ""):
-            lines.append(line)
-            if "workspace ready" in line:
-                break
-        output = "".join(lines)
+        output = ""
+        deadline = time.monotonic() + 60
+        while "workspace ready" not in output:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or ui.poll() is not None:
+                pytest.fail(f"clauz3 ui did not become ready:\n{output}")
+            with contextlib.suppress(queue.Empty):
+                output += lines.get(timeout=min(remaining, 1))
         assert (
             f"It is running in the background; stop it with `kill {ui.pid}`." in output
         )
@@ -1291,7 +1306,8 @@ def test_background_ui_stops_cleanly_on_sigterm(project: Path, tmp_path: Path) -
             # The browser is still connected while the workspace shuts down.
             ui.send_signal(signal.SIGTERM)
             assert ui.wait(timeout=15) == 143
-        assert "Approval service stopped." in ui.stderr.read()
+        reader.join(timeout=5)
+        assert "Approval service stopped." in "".join(lines.queue)
         deadline = time.monotonic() + 5
         while (_alive(service) or _alive(agent)) and time.monotonic() < deadline:
             time.sleep(0.05)

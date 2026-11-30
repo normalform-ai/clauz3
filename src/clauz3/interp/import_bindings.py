@@ -286,22 +286,18 @@ def plan_import(name: str, *, import_roots: Iterable[Path]) -> ImportPlan:
 
 
 def require_python_importable(name: str, import_roots: Iterable[Path]) -> None:
-    """Check existence as Python's own import system would, without the alias.
+    """Check that a trusted-layer module exists as Python itself would find it.
 
-    Trusted modules are imported by Python itself, under the package their
-    directory names, so a ``tools.<domain>`` import inside a layer installed
-    under ``cz3tools/`` does not reach it. Only untrusted entries get the
-    ``cz3tools``/``tools`` alias that :func:`plan_import` applies.
+    Trusted modules are imported by Python, under the package their directory
+    names, so a ``tools.<domain>`` import inside a layer installed under
+    ``cz3tools/`` does not reach it. Unlike :func:`plan_import`, this does not
+    apply the ``cz3tools``/``tools`` alias that untrusted entries get.
 
-    >>> require_python_importable("os.path", [])
     >>> require_python_importable("tools.nowhere.trusted", [])
     Traceback (most recent call last):
     ...
     ModuleNotFoundError: No module named 'tools.nowhere.trusted'
     """
-    if alternate_tools_module(name) is None:
-        plan_import(name, import_roots=import_roots)
-        return
     search_paths = _search_window(_entries(import_roots), None)
     _plan_chain(name, list(search_paths), requested=name)
 

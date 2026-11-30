@@ -14,16 +14,17 @@ report a broken library before a program is refused because of it.
 
 import ast
 from collections.abc import Iterable, Sequence
-from importlib.util import resolve_name
+from importlib.util import find_spec, resolve_name
 from pathlib import Path
 
 from clauz3.interp.import_bindings import require_python_importable
 from clauz3.libraries.layout import (
     LEGACY_TOOLS_PACKAGE,
     TOOLS_PACKAGE,
+    TOOLS_PACKAGES,
     domain_path,
-    expand_import_roots,
     layer_location,
+    project_dir,
 )
 
 
@@ -43,19 +44,26 @@ def broken_library_message(trusted_root: Path, path: Path, error: Exception) -> 
     """
     package, domain = layer_location(trusted_root)
     missing = getattr(error, "name", None) or ""
-    legacy = (
+    top = missing.partition(".")[0]
+    if (
         isinstance(error, ModuleNotFoundError)
         and package == TOOLS_PACKAGE
-        and missing.partition(".")[0] == LEGACY_TOOLS_PACKAGE
-    )
-    fix = (
-        f"It imports the old {LEGACY_TOOLS_PACKAGE}.{domain.replace('/', '.')} "
-        f"package but is installed under {TOOLS_PACKAGE}/: this library uses the "
-        f"old {LEGACY_TOOLS_PACKAGE}/ layout. Update it, e.g. reinstall it from "
-        "its source."
-        if legacy
-        else "Fix or update it, e.g. reinstall it from its source."
-    )
+        and top == LEGACY_TOOLS_PACKAGE
+    ):
+        fix = (
+            f"It imports the old {LEGACY_TOOLS_PACKAGE}.{domain.replace('/', '.')} "
+            f"package but is installed under {TOOLS_PACKAGE}/: this library uses "
+            f"the old {LEGACY_TOOLS_PACKAGE}/ layout. Update it, e.g. reinstall it "
+            "from its source."
+        )
+    elif isinstance(error, ModuleNotFoundError) and top and top not in TOOLS_PACKAGES:
+        fix = (
+            f"It needs the Python package that provides {top!r}, which is not "
+            "installed where clauz3 runs; install it (see the library's setup "
+            "requirements)."
+        )
+    else:
+        fix = "Fix or update it, e.g. reinstall it from its source."
     return (
         f"Library {domain} cannot be loaded: {path}: {error}. {fix} Programs are "
         f"checked against every selected library, so each one is refused until "
@@ -76,7 +84,7 @@ def layer_problem(trusted_root: Path, import_roots: Sequence[Path]) -> str | Non
     package, domain = layer_location(trusted_root)
     prefix = [*([package] if package else []), *domain.split("/")]
     for path in sorted(trusted_root.rglob("*.py")):
-        if "__pycache__" in path.parts:
+        if "__pycache__" in path.parts or not path.is_file():
             continue
         parts = path.relative_to(trusted_root.parent).with_suffix("").parts
         module = ".".join([*prefix, *parts]).removesuffix(".__init__")
@@ -84,21 +92,47 @@ def layer_problem(trusted_root: Path, import_roots: Sequence[Path]) -> str | Non
         try:
             tree = ast.parse(path.read_bytes(), filename=str(path))
             for name in _top_level_imports(tree, within):
-                require_python_importable(name, import_roots)
-        except (SyntaxError, ImportError) as exc:
+                _require_importable(name, import_roots)
+        # What loading the module would raise, reported instead: an unreadable
+        # file (OSError), null bytes (ValueError), bad syntax or a missing import.
+        except (OSError, ValueError, SyntaxError, ImportError) as exc:
             return broken_library_message(trusted_root, path, exc)
     return None
 
 
 def library_problems(project: Path, domains: Iterable[str]) -> dict[str, str]:
     """The installed ``domains`` of ``project`` that cannot be loaded, by domain."""
-    import_roots = expand_import_roots([project])
+    # The roots expand_import_roots would give, without its layout check: a
+    # clashing layout is reported where it blocks use (selecting libraries,
+    # session start), and must not stop the listing that lets you fix it.
+    import_roots = [project_dir(project), project]
     problems = {}
     for domain in domains:
         root = domain_path(project, domain) / "trusted"
         if root.is_dir() and (problem := layer_problem(root, import_roots)):
             problems[domain] = problem
     return problems
+
+
+def _require_importable(name: str, import_roots: Sequence[Path]) -> None:
+    """Raise ``ModuleNotFoundError`` unless loading the layer can import ``name``.
+
+    Trusted layers are searched without the ``cz3tools``/``tools`` alias. Any
+    other module is looked up by its top-level name with Python's own finders,
+    including import hooks such as editable installs; looking up a top-level
+    name runs no module code.
+
+    >>> _require_importable("os.path", [])
+    >>> _require_importable("not_a_real_module_anywhere.sub", [])
+    Traceback (most recent call last):
+    ...
+    ModuleNotFoundError: No module named 'not_a_real_module_anywhere'
+    """
+    top = name.partition(".")[0]
+    if top in TOOLS_PACKAGES:
+        require_python_importable(name, import_roots)
+    elif find_spec(top) is None:
+        raise ModuleNotFoundError(f"No module named {top!r}", name=top)
 
 
 def _top_level_imports(tree: ast.Module, package: str) -> list[str]:

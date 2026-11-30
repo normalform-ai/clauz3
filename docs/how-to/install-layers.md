@@ -146,7 +146,10 @@ never rewritten. The install, the Libraries review, and `clauz3 libraries`
 (for a copy in the user-wide store) all warn that the library uses the old
 layout: update it to `cz3tools/`, for example by reinstalling it from its
 migrated source (`clauz3 install -g <source> --force` replaces the store's
-`tools/` copy).
+`tools/` copy). An update in the Libraries view replaces a project copy where
+it is; when the new version uses the other directory (a legacy library updated
+to `cz3tools/`), it moves to `.clauz3/cz3tools/<domain>/`, and the review says
+so. The old copy is kept under `.clauz3/library-backups/`.
 
 A source directory may contain only one of `cz3tools/` and `tools/`. A
 `tools/` left behind by a migration that holds only `__pycache__` directories
