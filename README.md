@@ -502,6 +502,9 @@ project environment, run from your target project:
 uv run --project /path/to/feature-checkout clauz3 start claude
 ```
 
+`just stable` and `just try <branch|PR|path>` wrap both workflows for day-to-day
+testing; see [Testing builds day to day](docs/development/testing-builds.md).
+
 Application code is grouped under `src/clauz3/sessions/` (agent launch and
 lifecycle), `approvals/` (approval policy, receipts, service and UI), and
 `libraries/` (discovery, installation and setup). The contract API remains at

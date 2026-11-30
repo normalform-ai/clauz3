@@ -18,6 +18,17 @@ install-editable:
 reinstall:
     uv tool install --editable . --reinstall
 
+# CLAUZ3_STABLE_REPO, _DIR, _PORT and _SLACK_REPO override the defaults;
+# docs/development/testing-builds.md describes both recipes.
+
+# Update and reinstall the global clauz3 from ~/repos/clauz3 main, then serve it on 8765.
+stable bridges="":
+    scripts/dev-server.sh stable "{{bridges}}"
+
+# Serve a branch, PR number or worktree path on a free port, leaving the global install alone.
+try target dir="":
+    scripts/dev-server.sh try "{{target}}" "{{dir}}"
+
 # One worker per core; tests stay isolated because each worker is its own process.
 pytest:
     uv run pytest -n auto
