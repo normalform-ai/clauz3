@@ -987,7 +987,8 @@ class SessionManager:
 
     >>> import tempfile
     >>> from fastapi import FastAPI
-    >>> state = Path(tempfile.mkdtemp())
+    >>> temporary = tempfile.TemporaryDirectory()
+    >>> state = Path(temporary.name)
     >>> config = ChatConfig(
     ...     command=["agent"], cwd=str(state), bridge=[], runner_env={},
     ...     status_file=str(state / "runs.json"),
@@ -997,6 +998,7 @@ class SessionManager:
     (False, True)
     >>> sessions.switching, sessions.replacing, sessions.libraries is None
     (False, False, True)
+    >>> temporary.cleanup()
     """
 
     def __init__(
@@ -1222,8 +1224,6 @@ class SessionManager:
         return all(d in installed for d in domains) and (
             not fingerprint or self.libraries.fingerprint(domains) == fingerprint
         )
-
-    # No conversation writes or status-file resets before the project lease.
 
     def observe(self, conversation: Conversation) -> None:
         conversation.observers.update(self.bridge_events)
