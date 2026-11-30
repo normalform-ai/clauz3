@@ -1273,16 +1273,18 @@ class SessionManager:
         if self.conversation.error:
             raise ValueError(self.conversation.error)
 
-    def bridge_host(self) -> BridgeHost:
+    def bridge_host(
+        self,
+        list_requests: Callable[[], list[dict[str, Any]]],
+        decide: DecideRequest,
+    ) -> BridgeHost:
         """A host for one bridge, always pointing at the live conversation."""
-        assert self.list_approval_requests is not None
-        assert self.decide_approval_request is not None
         return BridgeHost(
             conversation=lambda: self.conversation,
             start_conversation=lambda: self.conversation.start(),
             new_conversation=self.new_conversation_for_bridge,
-            list_requests=self.list_approval_requests,
-            decide=self.decide_approval_request,
+            list_requests=list_requests,
+            decide=decide,
         )
 
     async def run_attached(
@@ -1301,12 +1303,14 @@ class SessionManager:
         names = enabled_bridge_names()
         if not names:
             return []
-        if self.list_approval_requests is None or self.decide_approval_request is None:
+        list_requests = self.list_approval_requests
+        decide = self.decide_approval_request
+        if list_requests is None or decide is None:
             logger.warning("Chat bridges need the approval service; none started")
             return []
         tasks = []
         for name, factory in bridge_factories(names).items():
-            host = self.bridge_host()
+            host = self.bridge_host(list_requests, decide)
             self.bridge_events.append(host.events)
             tasks.append(asyncio.create_task(self.run_attached(name, factory, host)))
         self.observe(self.conversation)

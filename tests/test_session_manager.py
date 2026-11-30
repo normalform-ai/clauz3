@@ -98,7 +98,7 @@ def test_install_makes_a_conversation_live_for_bridges(config: ChatConfig) -> No
     sessions = manager(config)
     events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     sessions.bridge_events.append(events)
-    host = sessions.bridge_host()
+    host = sessions.bridge_host(no_requests, no_decision)
     fresh = Conversation(sessions.config)
     sessions.install(fresh)
     assert sessions.conversation is fresh
