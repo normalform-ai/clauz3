@@ -566,11 +566,49 @@ def test_browser_failure_still_launches(
 
     def fail(url: str) -> bool:
         assert "/ui/login?key=" in url
-        raise OSError("no browser")
+        return False
 
-    monkeypatch.setattr("clauz3.sessions.launcher.webbrowser.open", fail)
+    monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", fail)
     assert main(["start", "claude"]) == 0
-    assert "Open the approver URL" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "run `clauz3 login-url` to open it" in captured.err
+    assert "key=" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    "args", [["start", "claude"], ["start", "claude", "--no-browser"]]
+)
+def test_launch_never_prints_the_approver_key(
+    args: list[str],
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from clauz3.approvals.login_links import login_links_dir
+
+    fake_agent(tmp_path, monkeypatch, "import sys\nsys.exit(0)\n")
+    keys: list[str] = []
+
+    def saved_key() -> str:
+        [path] = login_links_dir().glob("*.url")
+        return path.read_text().strip().partition("key=")[2]
+
+    def opened(url: str) -> bool:
+        keys.append(url.partition("key=")[2])
+        return True
+
+    monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", opened)
+    monkeypatch.setattr(
+        "clauz3.sessions.launcher.forget_link", lambda url: keys.append(saved_key())
+    )
+    assert main(args) == 0
+    [key, *_] = keys
+    assert len(key) > 20
+    captured = capsys.readouterr()
+    assert key not in captured.out + captured.err
+    assert "key=" not in captured.out + captured.err
+    assert "clauz3 login-url" in captured.err
 
 
 def test_launch_saves_private_login_link_until_it_stops(
@@ -581,40 +619,39 @@ def test_launch_saves_private_login_link_until_it_stops(
 ) -> None:
     import stat
 
-    from clauz3.approvals.login_links import login_links_dir
+    from clauz3.approvals.login_links import login_links_dir, login_url
 
     fake_agent(tmp_path, monkeypatch, "import sys\nsys.exit(0)\n")
-    saved: list[tuple[str, str, str, int, int]] = []
+    saved: list[tuple[str, str, int, int]] = []
 
     def opened(url: str) -> bool:
         # The browser opens only after the link is saved for `clauz3 login-url`.
-        startup = capsys.readouterr().err
-        assert main(["login-url"]) == 0
         port = url.split(":")[2].split("/")[0]
         path = login_links_dir() / f"{port}.url"
         saved.append(
             (
                 url,
-                startup,
-                capsys.readouterr().out.strip(),
+                login_url(),
                 stat.S_IMODE(path.stat().st_mode),
                 stat.S_IMODE(path.parent.stat().st_mode),
             )
         )
         return True
 
-    monkeypatch.setattr("clauz3.sessions.launcher.webbrowser.open", opened)
+    monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", opened)
     assert main(["start", "claude"]) == 0
-    [(url, startup, printed, file_mode, directory_mode)] = saved
-    assert printed == url
+    [(url, kept, file_mode, directory_mode)] = saved
+    assert kept == url
     assert (file_mode, directory_mode) == (0o600, 0o700)
     assert list(login_links_dir().iterdir()) == []
-    assert startup.count(url) == 1
-    assert "Run `clauz3 login-url` to print the current link" in startup
-    assert url not in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Signed out later? Run `clauz3 login-url`." in err
+    assert url not in err
 
 
-def test_launch_continues_when_the_link_cannot_be_saved(
+@pytest.mark.parametrize("browser", [False, True])
+def test_launch_needs_a_way_to_deliver_the_key(
+    browser: bool,
     project: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -626,15 +663,72 @@ def test_launch_continues_when_the_link_cannot_be_saved(
         raise PermissionError(13, "Permission denied", "/store/login")
 
     monkeypatch.setattr("clauz3.approvals.login_links.save_login_url", refuse)
-    assert main(["start", "claude", "--no-browser"]) == 0
+    monkeypatch.setattr(
+        "clauz3.approvals.login_links.open_in_browser", lambda url: True
+    )
+    assert main(["start", "claude", *([] if browser else ["--no-browser"])]) == (
+        0 if browser else 2
+    )
     err = capsys.readouterr().err
     warnings = [line for line in err.splitlines() if line.startswith("warning: could")]
     assert warnings == [
         "warning: could not save the sign-in link for `clauz3 login-url`: "
         "[Errno 13] Permission denied: '/store/login'"
     ]
-    assert err.count("/ui/login?key=") == 1
-    assert "Run `clauz3 login-url`" not in err
+    assert "key=" not in err
+    if not browser:
+        assert "error: could not open a browser or save the approver sign-in" in err
+
+
+def test_launch_hands_the_key_to_the_host(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from clauz3.approvals.login_links import login_links_dir
+
+    fake_agent(tmp_path, monkeypatch, "import sys\nsys.exit(0)\n")
+    read, write = os.pipe()
+    results: list[dict[str, str]] = []
+
+    def check_while_running(record: object) -> None:
+        # The host can sign in with the handed-off key while the server runs.
+        with os.fdopen(read) as stream:
+            handed = json.loads(stream.read())
+        browser = build_opener(HTTPCookieProcessor(CookieJar()))
+        with browser.open(handed["login_url"], timeout=2) as login:
+            assert login.url.endswith("/ui")
+        results.append(handed)
+
+    monkeypatch.setattr("clauz3.sessions.launcher.save_session", check_while_running)
+    assert (
+        main(["start", "claude", "--no-browser", "--approver-key-fd", str(write)]) == 0
+    )
+    [handed] = results
+    assert handed["login_url"] == f"{handed['origin']}/ui/login?key={handed['key']}"
+    assert not login_links_dir().exists() or not list(login_links_dir().iterdir())
+    captured = capsys.readouterr()
+    assert handed["key"] not in captured.out + captured.err
+    assert "handed to the host process" in captured.err
+
+
+@pytest.mark.parametrize("fd", ["1", "2", "999"])
+def test_launch_refuses_an_unsafe_key_fd(
+    fd: str,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_agent(tmp_path, monkeypatch, "import sys\nsys.exit(0)\n")
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    assert main(["start", "claude", "--approver-key-fd", fd]) == 2
+    assert capsys.readouterr().err.startswith("error: --approver-key-fd ")
 
 
 def test_default_session_accepts_browser_approval(
@@ -693,7 +787,9 @@ assert "approval: approved_once receipt=clz2." in result.stdout, result.stdout
             approvals.append(executor.submit(approve, url))
             return True
 
-        monkeypatch.setattr("clauz3.sessions.launcher.webbrowser.open", open_browser)
+        monkeypatch.setattr(
+            "clauz3.approvals.login_links.open_in_browser", open_browser
+        )
         assert main(["start", "claude"]) == 0
         assert len(approvals) == 1
         approvals[0].result(timeout=1)
@@ -985,7 +1081,7 @@ def test_ui_launches_workspace_and_cleans_up(
             assert "Hello " in json.dumps(output)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("clauz3.sessions.launcher.webbrowser.open", browser)
+    monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", browser)
     assert main(["ui", "claude"]) == 130
     assert len(opened) == 1
     with pytest.raises((URLError, OSError)):

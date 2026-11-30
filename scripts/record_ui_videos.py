@@ -14,8 +14,8 @@ Needs a working agent login, ffmpeg, and Chromium:
     just docs-videos
 """
 
+import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -50,22 +50,35 @@ addEventListener("DOMContentLoaded", () => {
 
 
 def launch(base: Path) -> tuple[subprocess.Popen[bytes], str]:
-    """Start the UI with its own data directory and return the login URL."""
+    """Start the UI with its own data directory and return the login URL.
+
+    The UI never prints its approver key; it hands it over on a pipe.
+    """
     project, log = base / "project", base / "ui.log"
     project.mkdir()
+    read, write = os.pipe()
     with log.open("wb") as output:
         process = subprocess.Popen(
-            [str(ROOT / ".venv/bin/clauz3"), "ui", "--tutorial", "--no-browser"],
+            [
+                str(ROOT / ".venv/bin/clauz3"),
+                "ui",
+                "--tutorial",
+                "--no-browser",
+                "--approver-key-fd",
+                str(write),
+            ],
             cwd=project,
             env={**os.environ, "CLAUZ3_HOME": str(base / "data")},
             stdout=output,
             stderr=output,
+            pass_fds=(write,),
         )
-    while process.poll() is None:
-        if match := re.search(r"http://\S+/ui/login\?key=\S+", log.read_text()):
-            return process, match.group(0)
-        time.sleep(0.2)
-    raise RuntimeError(f"clauz3 ui exited early:\n{log.read_text()}")
+    os.close(write)
+    with os.fdopen(read) as handoff:
+        handed = handoff.read()
+    if not handed:
+        raise RuntimeError(f"clauz3 ui exited early:\n{log.read_text()}")
+    return process, json.loads(handed)["login_url"]
 
 
 def record(login: str, videos: Path) -> tuple[Path, list[tuple[float, float]]]:

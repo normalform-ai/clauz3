@@ -50,7 +50,7 @@ SCRIPT = r"""
       const response = await fetch('/ui/rows', {cache: 'no-store'});
       if (!response.ok) throw new Error(response.status === 401 ?
         'This tab is signed out, usually because the clauz3 server restarted. ' +
-        'Run `clauz3 login-url` and open the link it prints.' :
+        'Run `clauz3 login-url` on this computer to sign in again.' :
         'Cannot refresh requests. Retrying…');
       const template = document.createElement('template');
       template.innerHTML = await response.text();
@@ -98,7 +98,7 @@ SCRIPT = r"""
       });
       if (!response.ok) throw new Error(response.status === 401 ?
         'This tab is signed out, usually because the clauz3 server restarted. ' +
-        'Run `clauz3 login-url` and open the link it prints.' :
+        'Run `clauz3 login-url` on this computer to sign in again.' :
         `Decision was not saved (${response.status}). Please retry.`);
       result.textContent = 'Decision saved.';
       announcement.textContent = `${button.textContent.trim()}: decision saved.`;

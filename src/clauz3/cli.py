@@ -91,8 +91,9 @@ def _build_parser() -> argparse.ArgumentParser:
     start.add_argument(
         "--no-browser",
         action="store_true",
-        help="print the private approval URL without opening it",
+        help="do not open the approver UI in a browser",
     )
+    _add_approver_key_fd(start)
     start.add_argument(
         "--host",
         default="127.0.0.1",
@@ -148,8 +149,9 @@ def _build_parser() -> argparse.ArgumentParser:
     ui.add_argument(
         "--no-browser",
         action="store_true",
-        help="print the private login URL without opening a browser",
+        help="do not open the workspace in a browser",
     )
+    _add_approver_key_fd(ui)
     ui.add_argument(
         "--host",
         default="127.0.0.1",
@@ -206,17 +208,28 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     resume.add_argument("session_id")
     resume.add_argument("--no-browser", action="store_true")
+    _add_approver_key_fd(resume)
     resume.add_argument("--port", type=int, default=0)
     resume.add_argument("--prompt")
     resume.set_defaults(handler=_resume)
     login_url = subparsers.add_parser(
         "login-url",
-        help="print the private sign-in link of a running clauz3 server",
+        help="open the private sign-in link of a running clauz3 server",
         description=(
-            "Print the private approver sign-in link of a running `clauz3 ui`, "
-            "`clauz3 start` or `clauz3 approval-service`. Each server start "
-            "changes the link and signs out tabs opened before it. Treat the "
-            "link like a password."
+            "Open the private approver sign-in link of a running `clauz3 ui`, "
+            "`clauz3 start` or `clauz3 approval-service` in a browser. Each "
+            "server start changes the link and signs out tabs opened before "
+            "it. The link is a password: it is never written anywhere but a "
+            "browser, or a terminal with --print."
+        ),
+    )
+    login_url.add_argument(
+        "--print",
+        action="store_true",
+        dest="print_link",
+        help=(
+            "show the link instead; refused unless standard output is a "
+            "terminal. Anyone who can read that terminal can approve programs."
         ),
     )
     login_url.add_argument(
@@ -346,6 +359,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="disable bearer-token auth on state-changing endpoints (insecure)",
     )
+    _add_approver_key_fd(approval_service)
     approval_service.set_defaults(handler=_approval_service)
 
     approval_keygen = subparsers.add_parser(
@@ -676,6 +690,7 @@ def _start(args: argparse.Namespace) -> int:
             skills_dirs=args.skills_dir,
             browser_ui=getattr(args, "browser_ui", False),
             tutorial=getattr(args, "tutorial", False),
+            approver_key_fd=args.approver_key_fd,
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -691,19 +706,52 @@ def _resume(args: argparse.Namespace) -> int:
             open_browser=not args.no_browser,
             port=args.port,
             prompt=args.prompt,
+            approver_key_fd=args.approver_key_fd,
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
 
-def _login_url(args: argparse.Namespace) -> int:
-    from clauz3.approvals.login_links import LoginLinkError, login_url
+def _add_approver_key_fd(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--approver-key-fd",
+        type=int,
+        metavar="FD",
+        help=(
+            "for embedding hosts: write the approver key as one JSON line to "
+            "this inherited, writable descriptor (not a terminal) instead of "
+            "saving it for `clauz3 login-url`"
+        ),
+    )
 
+
+def _login_url(args: argparse.Namespace) -> int:
+    from clauz3.approvals.login_links import LoginLinkError, login_url, open_in_browser
+
+    # Refuse before reading the link: piped or captured output (an agent's
+    # shell tool, a log) must never receive it.
+    if args.print_link and not sys.stdout.isatty():
+        print(
+            "error: refusing to print the sign-in link: standard output is not "
+            "a terminal. Run `clauz3 login-url` to open it in a browser.",
+            file=sys.stderr,
+        )
+        return 2
     try:
-        print(login_url(args.port))
+        url = login_url(args.port)
     except LoginLinkError as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.print_link:
+        print(url)
+        return 0
+    if not open_in_browser(url):
+        print(
+            "error: could not open a browser; run `clauz3 login-url --print` "
+            "in a terminal nobody else can read",
+            file=sys.stderr,
+        )
         return 2
     return 0
 
@@ -1035,6 +1083,8 @@ def _approval_service(args: argparse.Namespace) -> int:
             auth_token=auth_token,
             decision_token=decision_token,
             authorized_layers=authorized_layers,
+            approver_key_fd=args.approver_key_fd,
+            approver_token_generated=not os.environ.get(APPROVAL_DECISION_TOKEN_ENV),
         )
     except KeyboardInterrupt:
         return 130
@@ -1043,6 +1093,7 @@ def _approval_service(args: argparse.Namespace) -> int:
         ApprovalPolicyError,
         ApprovalAuthorizationError,
         OSError,  # The port could not be bound, e.g. it is already in use.
+        ValueError,  # An unusable --approver-key-fd.
     ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

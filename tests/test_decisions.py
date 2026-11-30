@@ -23,7 +23,7 @@ import pytest
 import clauz3.approval
 import clauz3.approval_policy
 from clauz3.approvals import client as approval_client
-from clauz3.approvals import decisions
+from clauz3.approvals import decisions, login_links
 from clauz3.approvals.client import (
     ApprovalResponse,
     ApprovalServiceError,
@@ -50,7 +50,7 @@ from clauz3.approvals.policy import (
 from clauz3.cli import main
 
 
-@pytest.mark.parametrize("module", [decisions, approval_client])
+@pytest.mark.parametrize("module", [decisions, approval_client, login_links])
 def test_doctests(module: ModuleType) -> None:
     result = doctest.testmod(module, optionflags=doctest.ELLIPSIS)
     assert result.attempted > 0

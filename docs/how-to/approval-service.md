@@ -170,35 +170,67 @@ By default the service uses two separate credentials:
 | Submission token (`CLAUZ3_APPROVAL_TOKEN`) | `clauz3 run` | `POST /requests` only. |
 | Approver token (`CLAUZ3_APPROVAL_DECISION_TOKEN`) | the person or tool that decides | Recording a decision, and the browser UI. |
 
-The service reads each token from its environment variable, or generates one
-and prints it. The two must differ. The runner presents the submission token
+The service reads each token from its environment variable, or generates one.
+It prints the submission token, which the runner needs, but never the approver
+token. The two must differ. The runner presents the submission token
 (set `CLAUZ3_APPROVAL_TOKEN` in both environments); it never needs the approver
 token, so a process that has only what the runner has cannot approve its own
 request. No page the service serves contains either token. Pass `--no-auth`
 only for a localhost demo.
 
 On startup the service prints the environment variable values that `clauz3 run`
-can use, and a private sign-in URL for the approver:
+can use, and how the approver signs in:
 
 ```text
 CLAUZ3_APPROVAL_SERVICE=http://127.0.0.1:8765
 CLAUZ3_APPROVAL_TOKEN=<generated-or-configured-token>
-approver UI (keep private): http://127.0.0.1:8765/ui/login?key=<approver-token>
+approver UI: run `clauz3 login-url` to open it in your browser
 ```
+
+The approver token is never printed, because terminal output is readable by
+more than the approver: other agents in a multi-agent IDE, tmux scrollback, CI
+logs and screen sharing. `clauz3 login-url` opens the sign-in URL
+`http://127.0.0.1:8765/ui/login?key=<approver-token>` in your browser;
+`clauz3 login-url --print` shows it, but only when its output is a terminal.
 
 Opening the sign-in URL sets an `HttpOnly`, `SameSite=Strict` session cookie
 and redirects to the request list; the UI then authenticates with that cookie.
 A script that decides requests sends `Authorization: Bearer <approver-token>`
 to the decision endpoint instead.
 
-Open the browser UI through the printed sign-in URL. Under `--no-auth` the UI
-is open at `http://127.0.0.1:8765/`.
+Under `--no-auth` the UI is open at `http://127.0.0.1:8765/`.
 
-The service also saves the sign-in URL in a user-only file while it runs, so
-`clauz3 login-url --port 8765` prints it again. Browser sessions do not
+The service saves the sign-in URL in a user-only file (`0600`) while it runs,
+for `clauz3 login-url --port 8765`. If the file cannot be written, set
+`CLAUZ3_APPROVAL_DECISION_TOKEN` to choose the approver token yourself. Browser sessions do not
 survive a restart, and the approver token changes too unless
 `CLAUZ3_APPROVAL_DECISION_TOKEN` is set. Tabs left open across a restart say
 they are signed out and point to `clauz3 login-url`.
+
+### Hand the approver key to a host application
+
+An application that embeds clauz3 and shows its own approval panel should
+receive the approver key out of band instead of reading it from a file or a
+terminal. Start the service, or `clauz3 ui`/`start`, with the write end of a
+pipe as `--approver-key-fd`:
+
+```python
+import json, os, subprocess
+
+read, write = os.pipe()
+service = subprocess.Popen(
+    ["clauz3", "approval-service", "--approver-key-fd", str(write)],
+    pass_fds=(write,),
+)
+os.close(write)
+with os.fdopen(read) as handoff:
+    approver = json.loads(handoff.read())  # {"origin", "key", "login_url"}
+```
+
+Decide requests with `Authorization: Bearer <key>`, or load `login_url` in an
+embedded browser view. No link file is saved for this server. See
+[Approver key handoff](../reference/cli.md#approver-key-handoff) for the format
+and for who can read each channel.
 
 ## Authorize a layer for automatic decisions
 

@@ -18,7 +18,6 @@ import sys
 import tempfile
 import threading
 import time
-import webbrowser
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,12 +26,18 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
+from clauz3.approvals import login_links
 from clauz3.approvals.client import (
     APPROVAL_DECISION_TOKEN_ENV,
     APPROVAL_SERVICE_ENV,
     APPROVAL_TOKEN_ENV,
 )
-from clauz3.approvals.login_links import forget_link, keep_link
+from clauz3.approvals.login_links import (
+    check_handoff_fd,
+    forget_link,
+    hand_off_key,
+    keep_link,
+)
 from clauz3.approvals.policy import load_approval_policy
 from clauz3.approvals.receipts import SIGNING_KEY_ENV, VERIFY_KEY_ENV, generate_keypair
 from clauz3.libraries.install import InstallError
@@ -367,11 +372,19 @@ def start_session(
     skills_dirs: list[Path] | None = None,
     browser_ui: bool = False,
     tutorial: bool = False,
+    approver_key_fd: int | None = None,
     _resume: SessionRecord | None = None,
 ) -> int:
-    """Start in the current directory, returning the agent's exit status."""
+    """Start in the current directory, returning the agent's exit status.
+
+    The approver key is never printed. It reaches the approver through the
+    browser, the private link file read by ``clauz3 login-url``, or, with
+    ``approver_key_fd``, a descriptor inherited from a trusted parent process.
+    """
     try:
         providers.check_mode(agent, unrestricted, browser_ui=browser_ui)
+        if approver_key_fd is not None:
+            check_handoff_fd(approver_key_fd)
     except ValueError as exc:
         raise StartError(str(exc)) from exc
     use_acp = browser_ui or agent != "claude"
@@ -661,9 +674,14 @@ def start_session(
                     ).start()
                     relay = None  # the relay thread owns the rest
                 login_url = f"{url}/ui/login?key={decision}"
-                if not env_decision_token and keep_link(login_url):
+                if approver_key_fd is not None:
+                    # The host owns delivery; keep no copy on disk.
+                    hand_off_key(approver_key_fd, url, decision)
+                elif not env_decision_token and keep_link(login_url):
                     saved_link = login_url
                 print(f"Approval service: {url}", file=sys.stderr)
+                # Looked up at call time so tests can stand in for the browser.
+                opened = open_browser and login_links.open_in_browser(login_url)
                 if env_decision_token:
                     print(
                         "Approver UI: sign in with your configured "
@@ -671,29 +689,38 @@ def start_session(
                         file=sys.stderr,
                         flush=True,
                     )
-                else:
+                elif approver_key_fd is not None:
                     print(
-                        f"Approver UI (keep private): {login_url}",
+                        "Approver UI: sign-in key handed to the host process.",
                         file=sys.stderr,
                         flush=True,
                     )
-                if saved_link is not None:
+                elif opened:
                     # The key changes on every start, signing out open tabs.
                     print(
-                        "Signed out after a restart? Run `clauz3 login-url` "
-                        "to print the current link.",
+                        "Approver UI opened in your browser."
+                        + (
+                            " Signed out later? Run `clauz3 login-url`."
+                            if saved_link is not None
+                            else ""
+                        ),
                         file=sys.stderr,
                         flush=True,
                     )
-                if open_browser:
-                    try:
-                        opened = webbrowser.open(login_url)
-                    except (webbrowser.Error, OSError):
-                        opened = False
-                    if not opened:
-                        print(
-                            "Open the approver URL above in a browser.", file=sys.stderr
-                        )
+                elif saved_link is not None:
+                    print(
+                        "Approver UI: run `clauz3 login-url` to open it in your "
+                        "browser, or `clauz3 login-url --print` in a private "
+                        "terminal.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                else:
+                    raise StartError(
+                        "could not open a browser or save the approver sign-in "
+                        "link; set CLAUZ3_DOT_DECISION_TOKEN to choose the "
+                        "approver key yourself"
+                    )
                 if browser_ui:
                     print(
                         "Clauz3 workspace ready. Press Ctrl-C to stop.", file=sys.stderr
@@ -778,6 +805,7 @@ def resume_session(
     open_browser: bool = True,
     port: int = 0,
     prompt: str | None = None,
+    approver_key_fd: int | None = None,
 ) -> int:
     """Resume only a recorded selection, with a new supervised approval service."""
     record = load_session(session_id)
@@ -793,6 +821,7 @@ def resume_session(
             open_browser=open_browser,
             port=port,
             prompt=prompt,
+            approver_key_fd=approver_key_fd,
             _resume=record,
         )
     finally:

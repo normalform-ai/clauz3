@@ -63,9 +63,9 @@ claude -p --verbose --model sonnet \
   > /tmp/run-N.jsonl
 ```
 
-REST surface to act as the user. Decisions need the approver token the
-service prints (`approver UI ... ?key=<token>`, or set
-`CLAUZ3_APPROVAL_DECISION_TOKEN` before starting it); send it as
+REST surface to act as the user. Decisions need the approver token, which the
+service never prints: set `CLAUZ3_APPROVAL_DECISION_TOKEN` before starting it,
+or read it from `--approver-key-fd` (see `docs/reference/cli.md`); send it as
 `Authorization: Bearer <token>` on the decision POST. Never give it to the
 agent under test.
 
