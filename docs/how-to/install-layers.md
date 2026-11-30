@@ -135,6 +135,47 @@ stdlib tools are located with `importlib.resources` rather than a filesystem
 path, so `stdlib:` sources resolve identically whether `clauz3` runs from a
 source checkout or a `pip install`ed wheel.
 
+### Libraries in the old `tools/` layout
+
+Libraries written before the rename to `cz3tools/` keep their domains under
+`tools/<domain>/` and import each other as `tools.<domain>.trusted...`.
+`clauz3 install` copies such a library byte for byte to
+`.clauz3/tools/<domain>/`, where those imports still resolve, and programs can
+import it as either `cz3tools.<domain>` or `tools.<domain>`. Trusted source is
+never rewritten. The install, the Libraries review, and `clauz3 libraries`
+(for a copy in the user-wide store) all warn that the library uses the old
+layout: update it to `cz3tools/`, for example by reinstalling it from its
+migrated source (`clauz3 install -g <source> --force` replaces the store's
+`tools/` copy).
+
+A source directory may contain only one of `cz3tools/` and `tools/`. A
+`tools/` left behind by a migration that holds only `__pycache__` directories
+or `*.pyc` files is ignored; otherwise the error lists the files in it.
+
+### Libraries that cannot be loaded
+
+The prover loads every module of every selected library before it checks a
+program, so a library that fails to import refuses every program, including
+ones that never use it. This fails closed on purpose: the proof, the coverage
+and domain policies, and the approval are all for the whole selected layer,
+and proving against a layer with one library silently missing would check a
+different configuration from the one approved. The refusal names the library,
+its file and the cause, for example:
+
+```text
+Library slack cannot be loaded: .../.clauz3/cz3tools/slack/trusted/contracts.py:
+No module named 'tools'. It imports the old tools.slack package but is installed
+under cz3tools/: this library uses the old tools/ layout. ...
+```
+
+The same check runs, without executing library code, before any program: the
+Libraries view marks the library, `clauz3 libraries` prints a `Problem:` line
+(and a `problems` list with `--json`), and a new conversation or `clauz3 ui`
+start reports it. Fix or reinstall the library, or deselect it for the
+conversation. A library in the old layout that ended up under
+`.clauz3/cz3tools/` (as older clauz3 versions did when it was selected in the
+Libraries view) is fixed by removing it and installing it again.
+
 ### Installing from a git remote
 
 The shorthand and full-URL forms both clone into a content-addressed cache

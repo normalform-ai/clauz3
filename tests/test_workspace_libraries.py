@@ -795,3 +795,28 @@ def test_uninstalled_defaults_do_not_stop_startup(
             notice = until(ws, lambda m: m["method"] == "clauz3/notice")
             assert "filesystem, search aren't installed" in notice["params"]["text"]
     assert WorkspaceLibraries(manager.project, storage, []).selected == []
+
+
+def test_a_broken_selected_library_is_reported_at_session_start(
+    client: TestClient, manager: WorkspaceLibraries
+) -> None:
+    """A library left in the old tools/ layout under cz3tools/ cannot load."""
+    client.get("/ui/login?key=decide")
+    install(client, "stdlib:env")
+    shutil.copytree(
+        ROOT / "tests/fixtures/legacy_slack/tools/slack",
+        manager.project / ".clauz3/cz3tools/slack",
+    )
+    post(client, "select", {"domains": ["env", "slack"]})
+    problems = client.get("/api/workspace/libraries").json()["problems"]
+    assert list(problems) == ["slack"]
+    with client.websocket_connect("ws://127.0.0.1/api/chat/acp", headers=ORIGIN) as ws:
+        ready(ws)
+        prompt(ws, "Started")
+        ws.send_json({"method": "clauz3/new"})
+        notice = until(ws, lambda m: m["method"] == "clauz3/notice")
+        assert notice["params"]["text"] == problems["slack"]
+        assert notice["params"]["text"].startswith("Library slack cannot be loaded")
+        # Failing closed: the selection is kept, not silently reduced.
+        app = cast(FastAPI, client.app)
+        assert app.state.conversation.config.libraries == ["env", "slack"]

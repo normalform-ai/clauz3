@@ -273,11 +273,7 @@ def plan_import(name: str, *, import_roots: Iterable[Path]) -> ImportPlan:
     a :func:`resolution_phase`, the plan for a name and its resolved search
     window is computed once; outside one, every call searches afresh.
     """
-    entries = tuple(
-        path
-        for path in [*(str(root) for root in import_roots), *sys.path]
-        if type(path) is str
-    )
+    entries = _entries(import_roots)
     phase = _current_phase()
     search_paths = _search_window(entries, phase)
     key = (name, search_paths)
@@ -287,6 +283,36 @@ def plan_import(name: str, *, import_roots: Iterable[Path]) -> ImportPlan:
     if phase is not None:
         phase.plans[key] = plan
     return plan
+
+
+def require_python_importable(name: str, import_roots: Iterable[Path]) -> None:
+    """Check existence as Python's own import system would, without the alias.
+
+    Trusted modules are imported by Python itself, under the package their
+    directory names, so a ``tools.<domain>`` import inside a layer installed
+    under ``cz3tools/`` does not reach it. Only untrusted entries get the
+    ``cz3tools``/``tools`` alias that :func:`plan_import` applies.
+
+    >>> require_python_importable("os.path", [])
+    >>> require_python_importable("tools.nowhere.trusted", [])
+    Traceback (most recent call last):
+    ...
+    ModuleNotFoundError: No module named 'tools.nowhere.trusted'
+    """
+    if alternate_tools_module(name) is None:
+        plan_import(name, import_roots=import_roots)
+        return
+    search_paths = _search_window(_entries(import_roots), None)
+    _plan_chain(name, list(search_paths), requested=name)
+
+
+def _entries(import_roots: Iterable[Path]) -> tuple[str, ...]:
+    """Import roots ahead of ``sys.path``, as the prover and runner search."""
+    return tuple(
+        path
+        for path in [*(str(root) for root in import_roots), *sys.path]
+        if type(path) is str
+    )
 
 
 def _search_window(entries: tuple[str, ...], phase: _Phase | None) -> tuple[str, ...]:

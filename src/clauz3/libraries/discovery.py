@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from importlib.resources import as_file, files
@@ -11,6 +12,7 @@ from typing import Any, TypedDict
 from uuid import uuid4
 
 from clauz3.libraries.layout import (
+    LEGACY_TOOLS_PACKAGE,
     TOOLS_PACKAGE,
     TOOLS_PACKAGES,
     tools_dirs,
@@ -51,6 +53,41 @@ def superseded_message(library: str, stale: list[str]) -> str:
     )
 
 
+def legacy_layout_warning(domain: str, origin: str = "") -> str:
+    """Report a library still in the pre-``cz3tools`` ``tools/`` layout.
+
+    Its modules import ``tools.<domain>``, so it is installed unchanged under
+    a ``tools/`` directory, where those imports resolve; the alias lets
+    programs import it as ``cz3tools.<domain>`` too. ``origin`` is where a
+    user-wide copy was installed from, if recorded.
+
+    >>> print(legacy_layout_warning("slack"))
+    ... # doctest: +NORMALIZE_WHITESPACE
+    slack: this library uses the old tools/ layout. It installs unchanged under
+    tools/slack/, where its own tools.slack imports resolve. Update it to
+    cz3tools/, e.g. reinstall it from its source.
+    >>> legacy_layout_warning("slack", "gh:acme/slack").rpartition(", ")[2]
+    'e.g. reinstall it from its source with `clauz3 install -g gh:acme/slack --force`.'
+    """
+    fix = "e.g. reinstall it from its source"
+    if origin:
+        fix += f" with `clauz3 install -g {origin} --force`"
+    return (
+        f"{domain}: this library uses the old {LEGACY_TOOLS_PACKAGE}/ layout. It "
+        f"installs unchanged under {LEGACY_TOOLS_PACKAGE}/{domain}/, where its own "
+        f"{LEGACY_TOOLS_PACKAGE}.{domain.replace('/', '.')} imports resolve. "
+        f"Update it to {TOOLS_PACKAGE}/, {fix}."
+    )
+
+
+def global_origin(domain: str) -> str:
+    """Where the user-wide copy of ``domain`` was installed from, if recorded."""
+    metadata = global_library_root() / "metadata" / domain / "library.json"
+    data = json.loads(metadata.read_text()) if metadata.is_file() else {}
+    origin = data.get("origin", "") if isinstance(data, dict) else ""
+    return origin if isinstance(origin, str) else ""
+
+
 @dataclass(frozen=True)
 class Library:
     source: str
@@ -63,6 +100,8 @@ class Library:
     origin: str = ""
     title: str = ""
     manifests: tuple[dict[str, Any], ...] = ()
+    #: Problems found without running the library, such as a legacy layout.
+    warnings: tuple[str, ...] = ()
 
 
 class LibraryRecord(TypedDict):
@@ -78,6 +117,8 @@ class LibraryRecord(TypedDict):
     origin: str
     title: str
     manifests: list[dict[str, Any]]
+    warnings: list[str]
+    problems: list[str]
 
 
 def global_library_root() -> Path:
@@ -279,6 +320,11 @@ def global_catalog() -> list[Library]:
                     or not all(isinstance(item, str) for item in data[key])
                 ):
                     raise ValueError(f"invalid {key} in {metadata}")
+            warnings = (
+                (legacy_layout_warning(domain, data.get("origin", "")),)
+                if pkg == LEGACY_TOOLS_PACKAGE
+                else ()
+            )
             manifest = read_manifest(tools_root / domain, domain)
             if manifest is not None:
                 library = library_from_manifests(
@@ -296,6 +342,7 @@ def global_catalog() -> list[Library]:
                             else dep
                             for dep in library.dependencies
                         ),
+                        warnings=warnings,
                     )
                 )
                 continue
@@ -309,6 +356,7 @@ def global_catalog() -> list[Library]:
                     url=data.get("url", ""),
                     visibility="global",
                     origin=data.get("origin", ""),
+                    warnings=warnings,
                 )
             )
     return result
@@ -327,8 +375,16 @@ def _domains(tools: Path) -> set[str]:
     }
 
 
-def library_records(project: Path, query: str = "") -> list[LibraryRecord]:
-    """Search descriptions, names and metadata; report domain presence only."""
+def library_records(
+    project: Path, query: str = "", problems: Mapping[str, str] | None = None
+) -> list[LibraryRecord]:
+    """Search descriptions, names and metadata; report domain presence only.
+
+    ``problems`` maps installed domains that cannot be loaded to why
+    (:func:`clauz3.libraries.health.library_problems`); discovery itself never
+    inspects library code.
+    """
+    problems = problems or {}
     installed = installed_domains(project)
     result: list[LibraryRecord] = []
     local = installed_libraries(project)
@@ -353,6 +409,8 @@ def library_records(project: Path, query: str = "") -> list[LibraryRecord]:
             "origin": library.origin or library.source,
             "title": library.title or ", ".join(library.domains) or library.source,
             "manifests": list(library.manifests),
+            "warnings": list(library.warnings),
+            "problems": [problems[d] for d in library.domains if d in problems],
         }
         result.append(record)
     return result
@@ -375,4 +433,6 @@ def format_libraries(records: list[LibraryRecord]) -> str:
         if record["origin"] != record["source"]:
             lines.append(f"  Stored from: {record['origin']}")
         lines.append(f"  Install: {record['install_command']}")
+        lines.extend(f"  Warning: {warning}" for warning in record["warnings"])
+        lines.extend(f"  Problem: {problem}" for problem in record["problems"])
     return "\n".join(lines)

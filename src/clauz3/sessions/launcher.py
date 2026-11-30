@@ -35,6 +35,7 @@ from clauz3.approvals.client import (
 from clauz3.approvals.login_links import forget_link, keep_link
 from clauz3.approvals.policy import load_approval_policy
 from clauz3.approvals.receipts import SIGNING_KEY_ENV, VERIFY_KEY_ENV, generate_keypair
+from clauz3.libraries.health import layer_problem
 from clauz3.libraries.install import InstallError
 from clauz3.libraries.layout import domain_name, expand_import_roots
 from clauz3.libraries.setup import choose_libraries
@@ -132,6 +133,19 @@ def _handle_termination() -> Iterator[None]:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+def _stop_hint() -> str:
+    """How to stop this process: Ctrl-C reaches only a foreground job.
+
+    A job started with ``&`` or ``nohup`` is not the terminal's foreground
+    job, and a non-interactive shell also starts it with SIGINT ignored, so
+    only SIGTERM (``kill``) stops it. SIGTERM shuts down like Ctrl-C.
+    """
+    kill = f"`kill {os.getpid()}`"
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN or not _foreground_terminal():
+        return f"It is running in the background; stop it with {kill}."
+    return f"Press Ctrl-C to stop (or run {kill} from another shell)."
 
 
 def _foreground_terminal() -> bool:
@@ -434,6 +448,10 @@ def start_session(
         except (InstallError, OSError, ValueError) as exc:
             raise StartError(str(exc)) from exc
         roots = discover_trusted_roots(import_roots=expand_import_roots([cwd]))
+    import_roots = expand_import_roots([cwd])
+    for root in roots:
+        if problem := layer_problem(root, import_roots):
+            print(f"Warning: {problem}", file=sys.stderr)
     folders = [
         folder.expanduser().resolve(strict=True) for folder in (skills_dirs or [])
     ]
@@ -695,9 +713,7 @@ def start_session(
                             "Open the approver URL above in a browser.", file=sys.stderr
                         )
                 if browser_ui:
-                    print(
-                        "Clauz3 workspace ready. Press Ctrl-C to stop.", file=sys.stderr
-                    )
+                    print(f"Clauz3 workspace ready. {_stop_hint()}", file=sys.stderr)
                     while service.poll() is None:
                         time.sleep(0.2)
                     raise StartError("workspace service exited")

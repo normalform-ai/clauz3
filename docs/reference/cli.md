@@ -207,6 +207,15 @@ during a conversation, concurrent agent conversations, and remote hosting are ou
 this first version. See [workspace architecture](../development/workspace-ui.md)
 for the implementation and verification commands.
 
+### Stopping the workspace
+
+Press Ctrl-C in the terminal that ran `clauz3 ui`, or send it SIGTERM; both
+stop the agent and the approval service. A workspace started in the background
+(`clauz3 ui &` or `nohup clauz3 ui &`) is not the terminal's foreground job,
+and a non-interactive shell starts it with SIGINT ignored, so Ctrl-C cannot
+reach it. Its ready message says so and prints its process id; stop it with
+`kill <pid>`.
+
 ### Chat bridges
 
 `CLAUZ3_BRIDGES` names the [chat bridges](../how-to/chat-bridges.md) the
@@ -522,6 +531,12 @@ with the package, not a live search of arbitrary repositories.
 
 "Project domains present" (JSON `installed: true`) means all of the entry's
 domain directories exist locally; it does not attest their origin or version.
+
+A `Warning:` line (JSON `warnings`) flags a user-wide library still in the old
+`tools/` layout. A `Problem:` line (JSON `problems`) names an installed library
+that cannot be loaded, the file and the cause; while it is selected, every
+program is refused. See
+[Libraries that cannot be loaded](../how-to/install-layers.md#libraries-that-cannot-be-loaded).
 Discovery is an allowed agent operation; installation remains an operator action.
 
 ## `clauz3 prove`

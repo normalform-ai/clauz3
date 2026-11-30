@@ -48,8 +48,10 @@ from clauz3.diagnostics.proof import ProofDeadlineExceeded
 from clauz3.libraries.discovery import (
     format_libraries,
     global_library_root,
+    installed_domains,
     library_records,
 )
+from clauz3.libraries.health import library_problems
 from clauz3.libraries.install import InstallError, install_library
 from clauz3.libraries.layout import TOOLS_PACKAGES, LayoutError, expand_import_roots
 from clauz3.libtest import LibTestError, run_lib_tests
@@ -864,7 +866,9 @@ def _install(args: argparse.Namespace) -> int:
 
 def _libraries(args: argparse.Namespace) -> int:
     try:
-        records = library_records(Path.cwd(), " ".join(args.query))
+        project = Path.cwd()
+        problems = library_problems(project, installed_domains(project))
+        records = library_records(project, " ".join(args.query), problems)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -20,6 +20,7 @@ from clauz3.libraries.discovery import (
     installed_libraries,
     superseded_message,
 )
+from clauz3.libraries.health import library_problems
 from clauz3.libraries.install import install_library
 from clauz3.libraries.layout import domain_path, ensure_project_dir
 from clauz3.libraries.mock_metadata import MockDeclarations, mock_declarations
@@ -30,8 +31,11 @@ def safe_path(project: Path, domain: str) -> Path:
     if not re.fullmatch(r"[A-Za-z_][\w-]*(/[A-Za-z_][\w-]*)*", domain):
         raise ValueError("Choose an installed library from the list")
     # An existing copy is managed where it is (installed under .clauz3/ or a
-    # legacy top-level tools/); a new one goes under .clauz3/tools/.
-    path = domain_path(project, domain)
+    # legacy top-level tools/); a new one goes under .clauz3/cz3tools/.
+    return no_symlinks(project, domain_path(project, domain))
+
+
+def no_symlinks(project: Path, path: Path) -> Path:
     for component in (path, *path.parents):
         if component == project:
             break
@@ -155,6 +159,7 @@ class WorkspaceLibraries:
                 for lib in sources.values()
             ],
             "installed": installed,
+            "problems": library_problems(self.project, installed),
             "mockDeclarations": declarations,
             "credentials": credential_statuses(declared_credentials),
             "selected": self.selected,
@@ -298,6 +303,14 @@ class WorkspaceLibraries:
                     raise ValueError(
                         f"Cannot replace overlapping library trees: {left} and {right}"
                     )
+        # A staged library goes where the installer put it: a legacy tools/
+        # library stays under .clauz3/tools/, where its own tools.<domain>
+        # imports resolve. An existing copy elsewhere is backed up and replaced.
+        targets = (
+            {d: safe_path(stage, d).relative_to(stage).as_posix() for d in domains}
+            if action != "remove"
+            else {}
+        )
         before = {d: tree_hash(safe_path(self.project, d)) for d in domains}
         after = (
             {d: tree_hash(safe_path(stage, d)) for d in domains}
@@ -343,6 +356,7 @@ class WorkspaceLibraries:
             "action": action,
             "source": source,
             "domains": domains,
+            "targets": targets,
             "before": before,
             "after": after,
             "changes": changes,
@@ -377,7 +391,11 @@ class WorkspaceLibraries:
                 raise ValueError(
                     "Stop the conversation before changing a library it uses."
                 )
-            if tree_hash(target) != review["before"][domain]:
+            # A copy that appeared where the staged one goes would be replaced
+            # without a backup, so it counts as a change after review.
+            destination = self.project / review["targets"].get(domain, target)
+            appeared = destination != target and destination.exists()
+            if tree_hash(target) != review["before"][domain] or appeared:
                 raise ValueError(
                     "Project files changed after review. Review the change again."
                 )
@@ -404,8 +422,12 @@ class WorkspaceLibraries:
                     target.rename(old)
                 moved.append((target, old, existed))
                 if review["action"] != "remove":
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    safe_path(stage, domain).rename(target)
+                    destination = no_symlinks(
+                        self.project, self.project / review["targets"][domain]
+                    )
+                    moved.append((destination, old, False))
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    safe_path(stage, domain).rename(destination)
             if review["action"] == "remove":
                 self.select([d for d in self.selected if d not in review["domains"]])
         except (OSError, ValueError):

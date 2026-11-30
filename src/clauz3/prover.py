@@ -36,6 +36,7 @@ from clauz3.imports_policy import (
 )
 from clauz3.interp.library_origins import validate_trusted_module
 from clauz3.layer_state import LayerImage, LayerStateError, selected_layer
+from clauz3.libraries.health import broken_library_message
 from clauz3.libraries.layout import (
     LayoutError,
     alternate_tools_module,
@@ -927,6 +928,11 @@ def _load_trusted_modules(
             raise ProverConfigError(
                 f"cannot import trusted module {module_name!r} from {path}: {exc}"
             ) from exc
+        except ImportError as exc:
+            # The whole selected layer is loaded for every program, so name
+            # the library at fault rather than leave a bare module name.
+            root = next(r for r in trusted_root_list if path.is_relative_to(r))
+            raise ProverConfigError(broken_library_message(root, path, exc)) from exc
         _require_loaded_from(module, path)
         check_condition_signatures(module)
     return loaded
