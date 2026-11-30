@@ -17,7 +17,10 @@ from collections.abc import Iterable, Sequence
 from importlib.util import find_spec, resolve_name
 from pathlib import Path
 
-from clauz3.interp.import_bindings import require_python_importable
+from clauz3.interp.import_bindings import (
+    finds_top_level,
+    require_python_importable,
+)
 from clauz3.libraries.layout import (
     LEGACY_TOOLS_PACKAGE,
     TOOLS_PACKAGE,
@@ -118,9 +121,10 @@ def _require_importable(name: str, import_roots: Sequence[Path]) -> None:
     """Raise ``ModuleNotFoundError`` unless loading the layer can import ``name``.
 
     Trusted layers are searched without the ``cz3tools``/``tools`` alias. Any
-    other module is looked up by its top-level name with Python's own finders,
-    including import hooks such as editable installs; looking up a top-level
-    name runs no module code.
+    other module is looked up by its top-level name, on the import roots ahead
+    of ``sys.path`` (as the prover loads the layer) and then with Python's own
+    finders, including import hooks such as editable installs. Looking up a
+    top-level name runs no module code.
 
     >>> _require_importable("os.path", [])
     >>> _require_importable("not_a_real_module_anywhere.sub", [])
@@ -131,7 +135,7 @@ def _require_importable(name: str, import_roots: Sequence[Path]) -> None:
     top = name.partition(".")[0]
     if top in TOOLS_PACKAGES:
         require_python_importable(name, import_roots)
-    elif find_spec(top) is None:
+    elif not finds_top_level(top, import_roots) and find_spec(top) is None:
         raise ModuleNotFoundError(f"No module named {top!r}", name=top)
 
 

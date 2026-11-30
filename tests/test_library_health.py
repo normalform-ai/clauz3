@@ -222,6 +222,40 @@ def test_a_move_that_would_split_an_org_is_refused(
         manager.prepare("update", "global:acme/lims", "")
 
 
+def test_a_multi_domain_org_library_moves_to_cz3tools_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Domains updated in one review move together, so none is left behind."""
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "global"))
+    source = _legacy_org(tmp_path / "acme", "tools", ["lims", "other"])
+    project = tmp_path / "project"
+    project.mkdir()
+    install_library(str(source), into=project)
+    shutil.rmtree(source / "tools")
+    _legacy_org(source, "cz3tools", ["lims", "other"])
+    manager = WorkspaceLibraries(project, tmp_path / "state", [])
+    review = manager.prepare("update", str(source.resolve()), "")
+    assert review["domains"] == ["acme/lims", "acme/other"]
+    manager.apply(review["id"], [])
+    for domain in ("lims", "other"):
+        assert (project / f".clauz3/cz3tools/acme/{domain}/trusted").is_dir()
+    assert not list((project / ".clauz3/tools").rglob("*.py"))
+    # Both copies of the fixture define the same effect name: prove each alone.
+    for domain in ("lims", "other"):
+        plan = SLACK_PREVIEW.replace("cz3tools.slack", f"cz3tools.acme.{domain}")
+        conclusion = _prove(project, plan, [f"acme/{domain}"])
+        assert conclusion == deal_solver.Conclusion.OK
+
+
+def test_layer_problem_finds_helpers_on_the_import_roots(tmp_path: Path) -> None:
+    """A project-level helper the prover would import is not a problem."""
+    trusted = tmp_path / "cz3tools/demo/trusted"
+    trusted.mkdir(parents=True)
+    (trusted / "effects.py").write_text("import shared_utils_for_demo\n")
+    (tmp_path / "shared_utils_for_demo.py").write_text("VALUE = 1\n")
+    assert layer_problem(trusted, [tmp_path]) is None
+
+
 def test_the_refusal_names_the_file_with_the_failing_import(tmp_path: Path) -> None:
     trusted = tmp_path / "cz3tools/demo/trusted"
     trusted.mkdir(parents=True)

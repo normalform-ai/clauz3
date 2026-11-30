@@ -315,7 +315,7 @@ class WorkspaceLibraries:
                 targets[d] = self._target(stage, d)
                 existing = safe_path(self.project, d)
                 if existing.exists() and self.project / targets[d] != existing:
-                    self._refuse_split(d, existing, targets[d])
+                    self._refuse_split(d, existing, targets[d], domains)
                     warnings.append(
                         f"{d} moves from {existing.relative_to(self.project)} to "
                         f"{targets[d]}; the old copy is kept with the backup."
@@ -389,19 +389,22 @@ class WorkspaceLibraries:
         }
         return self.review
 
-    def _refuse_split(self, domain: str, existing: Path, target: str) -> None:
+    def _refuse_split(
+        self, domain: str, existing: Path, target: str, moving: list[str]
+    ) -> None:
         """Refuse a move that would leave an org split across both packages.
 
         ``acme/lims`` moving to ``cz3tools/`` while ``acme/other`` stays under
         ``tools/`` would make both directories provide ``acme``, a layout
-        every later run refuses.
+        every later run refuses. Domains in the same review (``moving``) move
+        together, so they do not stay.
         """
         top = domain.split("/")[0]
         old_tools = existing.parents[len(domain.split("/")) - 1]
         staying = sorted(
             trusted.parent.relative_to(old_tools).as_posix()
             for trusted in trusted_dirs(old_tools)
-            if trusted.parent != existing
+            if trusted.parent.relative_to(old_tools).as_posix() not in moving
             and trusted.parent.relative_to(old_tools).parts[0] == top
         )
         if staying:
@@ -473,9 +476,11 @@ class WorkspaceLibraries:
                     destination = no_symlinks(
                         self.project, self.project / review["targets"][domain]
                     )
-                    moved.append((destination, old, False))
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     safe_path(stage, domain).rename(destination)
+                    # Only after the rename: rollback must never remove a
+                    # directory this apply did not create.
+                    moved.append((destination, old, False))
             if review["action"] == "remove":
                 self.select([d for d in self.selected if d not in review["domains"]])
         except (OSError, ValueError):

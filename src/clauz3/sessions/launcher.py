@@ -143,17 +143,32 @@ def _stop_hint() -> str:
     only SIGTERM (``kill``) stops it. SIGTERM shuts down like Ctrl-C.
     """
     kill = f"`kill {os.getpid()}`"
-    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN or not _foreground_terminal():
+    if not _ctrl_c_reaches():
         return f"It is running in the background; stop it with {kill}."
     return f"Press Ctrl-C to stop (or run {kill} from another shell)."
 
 
+def _ctrl_c_reaches() -> bool:
+    """Whether Ctrl-C in this process's terminal would interrupt it.
+
+    The terminal is the first of stdin and stderr that is one, so a
+    foreground ``clauz3 ui < /dev/null`` still counts.
+    """
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        return False
+    terminal = next((s for s in (sys.stdin, sys.stderr) if s.isatty()), None)
+    return terminal is not None and _foreground(terminal.fileno())
+
+
 def _foreground_terminal() -> bool:
     """Whether stdin is this process's terminal and it is the foreground job."""
-    if not sys.stdin.isatty():
-        return False
+    return sys.stdin.isatty() and _foreground(sys.stdin.fileno())
+
+
+def _foreground(fd: int) -> bool:
+    """Whether this process is the foreground job of the terminal ``fd``."""
     try:
-        foreground = os.tcgetpgrp(sys.stdin.fileno())
+        foreground = os.tcgetpgrp(fd)
     except OSError:
         # ENOTTY: a terminal, but not this process's controlling terminal.
         return False

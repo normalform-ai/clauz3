@@ -302,6 +302,19 @@ def require_python_importable(name: str, import_roots: Iterable[Path]) -> None:
     _plan_chain(name, list(search_paths), requested=name)
 
 
+def finds_top_level(name: str, import_roots: Iterable[Path]) -> bool:
+    """Whether the standard finders find top-level ``name`` on the import roots.
+
+    The roots come ahead of ``sys.path``, as when the prover loads a layer.
+
+    >>> finds_top_level("os", [])
+    True
+    >>> finds_top_level("not_a_real_module_anywhere", [])
+    False
+    """
+    return _find_spec(name, _search_window(_entries(import_roots), None)) is not None
+
+
 def _entries(import_roots: Iterable[Path]) -> tuple[str, ...]:
     """Import roots ahead of ``sys.path``, as the prover and runner search."""
     return tuple(

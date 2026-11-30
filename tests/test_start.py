@@ -1325,18 +1325,33 @@ def test_background_ui_stops_cleanly_on_sigterm(project: Path, tmp_path: Path) -
             ui.wait()
 
 
+FOREGROUND_HINT = "Press Ctrl-C to stop (or run `kill {pid}` from another shell)."
+BACKGROUND_HINT = "It is running in the background; stop it with `kill {pid}`."
+
+
 @pytest.mark.parametrize(
-    "ignored, foreground, hint",
+    "ignored, stdin_tty, stderr_tty, foreground, hint",
     [
-        (False, True, "Press Ctrl-C to stop (or run `kill {pid}` from another shell)."),
-        (True, True, "It is running in the background; stop it with `kill {pid}`."),
-        (False, False, "It is running in the background; stop it with `kill {pid}`."),
+        (False, True, True, True, FOREGROUND_HINT),
+        # A foreground `clauz3 ui < /dev/null`: stderr is still the terminal.
+        (False, False, True, True, FOREGROUND_HINT),
+        (True, True, True, True, BACKGROUND_HINT),
+        (False, True, True, False, BACKGROUND_HINT),
+        # No terminal at all, e.g. under a service manager.
+        (False, False, False, True, BACKGROUND_HINT),
     ],
 )
 def test_stop_hint_says_how_this_process_can_be_stopped(
-    monkeypatch: pytest.MonkeyPatch, ignored: bool, foreground: bool, hint: str
+    monkeypatch: pytest.MonkeyPatch,
+    ignored: bool,
+    stdin_tty: bool,
+    stderr_tty: bool,
+    foreground: bool,
+    hint: str,
 ) -> None:
     disposition = signal.SIG_IGN if ignored else signal.default_int_handler
     monkeypatch.setattr(signal, "getsignal", lambda signum: disposition)
-    monkeypatch.setattr(launcher, "_foreground_terminal", lambda: foreground)
+    monkeypatch.setattr(sys, "stdin", _Stdin(stdin_tty))
+    monkeypatch.setattr(sys, "stderr", _Stdin(stderr_tty))
+    monkeypatch.setattr(launcher, "_foreground", lambda fd: foreground)
     assert launcher._stop_hint() == hint.format(pid=os.getpid())
