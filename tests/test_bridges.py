@@ -315,5 +315,6 @@ def test_the_terminal_bridge_loads_from_its_entry_point_and_chats(
         assert client.get("/requests/clr_t", headers=AUTH).json()["status"] == "denied"
         fake_terminal.type("/quit\n")
         _wait_for(lambda: "the server keeps running" in fake_terminal.screen())
-        assert _conversation(client).observers == set()
+        # The bridge prints its farewell before its observer is released.
+        _wait_for(lambda: _conversation(client).observers == set())
     assert "Hello from the fixture. <script>bad()</script>\n" in fake_terminal.screen()

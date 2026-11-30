@@ -448,7 +448,9 @@ def start_session(
         except (InstallError, OSError, ValueError) as exc:
             raise StartError(str(exc)) from exc
         roots = discover_trusted_roots(import_roots=expand_import_roots([cwd]))
-    import_roots = expand_import_roots([cwd])
+    # Roots were discovered from these import roots, so the layout is valid;
+    # a tutorial session has none and needs no check.
+    import_roots = expand_import_roots([cwd]) if roots else []
     for root in roots:
         if problem := layer_problem(root, import_roots):
             print(f"Warning: {problem}", file=sys.stderr)

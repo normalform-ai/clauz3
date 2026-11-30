@@ -2,6 +2,7 @@ import ast
 import importlib
 import inspect
 import sys
+import traceback
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -932,7 +933,15 @@ def _load_trusted_modules(
             # The whole selected layer is loaded for every program, so name
             # the library at fault rather than leave a bare module name.
             root = next(r for r in trusted_root_list if path.is_relative_to(r))
-            raise ProverConfigError(broken_library_message(root, path, exc)) from exc
+            # Name the file holding the failing import, which may be a module
+            # this one imports, not the one the loop reached first.
+            inner = [
+                frame_path
+                for frame in traceback.extract_tb(exc.__traceback__)
+                if (frame_path := Path(frame.filename).resolve()).is_relative_to(root)
+            ]
+            failing = inner[-1] if inner else path
+            raise ProverConfigError(broken_library_message(root, failing, exc)) from exc
         _require_loaded_from(module, path)
         check_condition_signatures(module)
     return loaded

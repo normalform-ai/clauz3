@@ -129,9 +129,7 @@ def test_updating_a_legacy_library_moves_it_to_cz3tools(
     manager: WorkspaceLibraries, store: Path, tmp_path: Path
 ) -> None:
     _install(manager, "global:slack")
-    install_library(
-        str(_cz3tools_copy(tmp_path)), into=store, globally=True, force=True
-    )
+    _migrate_in_store(store, tmp_path)
     assert not (store / "tools/slack").exists()
     assert _install(manager, "global:slack", action="update") == [
         "slack moves from .clauz3/tools/slack to .clauz3/cz3tools/slack; "
@@ -141,6 +139,102 @@ def test_updating_a_legacy_library_moves_it_to_cz3tools(
     assert (project / ".clauz3/cz3tools/slack/trusted/effects.py").is_file()
     assert not (project / ".clauz3/tools/slack").exists()
     assert _prove(project, SLACK_PREVIEW, ["slack"]) == deal_solver.Conclusion.OK
+
+
+def _migrate_in_store(store: Path, tmp_path: Path) -> None:
+    install_library(
+        str(_cz3tools_copy(tmp_path)), into=store, globally=True, force=True
+    )
+
+
+def test_a_copy_planted_at_the_new_location_after_review_is_refused(
+    manager: WorkspaceLibraries, store: Path, tmp_path: Path
+) -> None:
+    _install(manager, "global:slack")
+    _migrate_in_store(store, tmp_path)
+    review = manager.prepare("update", "global:slack", "")
+    planted = manager.project / ".clauz3/cz3tools/slack/trusted"
+    planted.mkdir(parents=True)
+    (planted / "mine.py").write_text("# keep")
+    with pytest.raises(ValueError, match="changed after review"):
+        manager.apply(review["id"], [])
+    assert (planted / "mine.py").read_text() == "# keep"
+    assert (manager.project / ".clauz3/tools/slack/trusted/effects.py").is_file()
+
+
+def test_a_failed_move_restores_the_legacy_copy(
+    manager: WorkspaceLibraries,
+    store: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(manager, "global:slack")
+    _migrate_in_store(store, tmp_path)
+    review = manager.prepare("update", "global:slack", "")
+    project = manager.project
+    real_rename = Path.rename
+
+    def fail_into_cz3tools(path: Path, target: str | Path) -> Path:
+        if Path(target) == project / ".clauz3/cz3tools/slack":
+            raise OSError("disk write failed")
+        return real_rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_into_cz3tools)
+    with pytest.raises(OSError, match="disk write failed"):
+        manager.apply(review["id"], [])
+    restored = project / ".clauz3/tools/slack/trusted/effects.py"
+    original = LEGACY_SLACK / "tools/slack/trusted/effects.py"
+    assert restored.read_bytes() == original.read_bytes()
+    assert not (project / ".clauz3/cz3tools/slack").exists()
+
+
+def _legacy_org(root: Path, package: str, domains: list[str]) -> Path:
+    """An ``acme`` org library built from the Slack fixture."""
+    for domain in domains:
+        target = root / package / "acme" / domain
+        shutil.copytree(LEGACY_SLACK / "tools/slack", target)
+        manifest = target / "clauz3.yaml"
+        manifest.write_text(
+            manifest.read_text().replace("name: slack", f"name: acme/{domain}")
+        )
+        for path in target.rglob("*.py"):
+            path.write_text(
+                path.read_text().replace("tools.slack", f"{package}.acme.{domain}")
+            )
+    return root
+
+
+def test_a_move_that_would_split_an_org_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "global"
+    monkeypatch.setenv("CLAUZ3_HOME", str(store))
+    legacy = _legacy_org(tmp_path / "legacy", "tools", ["lims", "other"])
+    install_library(str(legacy), into=store, globally=True)
+    project = tmp_path / "project"
+    project.mkdir()
+    manager = WorkspaceLibraries(project, tmp_path / "state", [])
+    _install(manager, "global:acme/lims")
+    _install(manager, "global:acme/other")
+    migrated = _legacy_org(tmp_path / "migrated", "cz3tools", ["lims"])
+    install_library(str(migrated), into=store, globally=True, force=True)
+    with pytest.raises(ValueError, match="acme/other would stay in .clauz3/tools"):
+        manager.prepare("update", "global:acme/lims", "")
+
+
+def test_the_refusal_names_the_file_with_the_failing_import(tmp_path: Path) -> None:
+    trusted = tmp_path / "cz3tools/demo/trusted"
+    trusted.mkdir(parents=True)
+    (trusted / "a.py").write_text("from cz3tools.demo.trusted.b import VALUE\n")
+    (trusted / "b.py").write_text("import not_a_real_module_anywhere\n\nVALUE = 1\n")
+    entry = tmp_path / "plan.py"
+    entry.write_text("def main() -> None:\n    pass\n")
+    with pytest.raises(ProverConfigError) as refused:
+        prove_path(entry, trusted_roots=[trusted], import_roots=[tmp_path])
+    assert str(refused.value).startswith(
+        f"Library demo cannot be loaded: {trusted.resolve()}/b.py: "
+        "No module named 'not_a_real_module_anywhere'. It needs the Python package"
+    )
 
 
 def test_an_update_replaces_a_top_level_copy_in_place(

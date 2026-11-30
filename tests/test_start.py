@@ -1238,15 +1238,21 @@ def test_background_ui_stops_cleanly_on_sigterm(project: Path, tmp_path: Path) -
         )
         script.chmod(0o700)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    # As a non-interactive shell starts a background job: SIGINT ignored.
+    # As a non-interactive shell starts a background job: SIGINT ignored,
+    # which survives exec. (preexec_fn is unsafe in a threaded process.)
+    background = (
+        "import os, signal, sys\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "os.execv(sys.executable, "
+        "[sys.executable, '-m', 'clauz3', 'ui', '--no-browser'])\n"
+    )
     ui = subprocess.Popen(
-        [sys.executable, "-m", "clauz3", "ui", "--no-browser"],
+        [sys.executable, "-c", background],
         cwd=project,
         env=env,
         stdin=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
-        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN),
     )
     stderr = ui.stderr
     assert stderr is not None
@@ -1294,7 +1300,7 @@ def test_background_ui_stops_cleanly_on_sigterm(project: Path, tmp_path: Path) -
             (service,) = (
                 int(pid)
                 for pid in subprocess.run(
-                    ["pgrep", "-P", str(ui.pid)],
+                    ["pgrep", "-P", str(ui.pid), "-f", "clauz3.sessions.service"],
                     capture_output=True,
                     text=True,
                     check=True,

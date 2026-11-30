@@ -22,7 +22,12 @@ from clauz3.libraries.discovery import (
 )
 from clauz3.libraries.health import library_problems
 from clauz3.libraries.install import install_library
-from clauz3.libraries.layout import domain_path, ensure_project_dir, layer_location
+from clauz3.libraries.layout import (
+    domain_path,
+    ensure_project_dir,
+    layer_location,
+    trusted_dirs,
+)
 from clauz3.libraries.mock_metadata import MockDeclarations, mock_declarations
 from clauz3.sessions.catalogue import snapshot_catalogue
 
@@ -310,6 +315,7 @@ class WorkspaceLibraries:
                 targets[d] = self._target(stage, d)
                 existing = safe_path(self.project, d)
                 if existing.exists() and self.project / targets[d] != existing:
+                    self._refuse_split(d, existing, targets[d])
                     warnings.append(
                         f"{d} moves from {existing.relative_to(self.project)} to "
                         f"{targets[d]}; the old copy is kept with the backup."
@@ -382,6 +388,29 @@ class WorkspaceLibraries:
             ),
         }
         return self.review
+
+    def _refuse_split(self, domain: str, existing: Path, target: str) -> None:
+        """Refuse a move that would leave an org split across both packages.
+
+        ``acme/lims`` moving to ``cz3tools/`` while ``acme/other`` stays under
+        ``tools/`` would make both directories provide ``acme``, a layout
+        every later run refuses.
+        """
+        top = domain.split("/")[0]
+        old_tools = existing.parents[len(domain.split("/")) - 1]
+        staying = sorted(
+            trusted.parent.relative_to(old_tools).as_posix()
+            for trusted in trusted_dirs(old_tools)
+            if trusted.parent != existing
+            and trusted.parent.relative_to(old_tools).parts[0] == top
+        )
+        if staying:
+            raise ValueError(
+                f"Updating {domain} moves it to {target}, but {', '.join(staying)} "
+                f"would stay in {old_tools.relative_to(self.project)}, and two "
+                f"directories cannot both provide {top}. Update or remove "
+                f"{', '.join(staying)} first."
+            )
 
     def _target(self, stage: Path, domain: str) -> str:
         """Where the staged copy of ``domain`` goes, relative to the project.
