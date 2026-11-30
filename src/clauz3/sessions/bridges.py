@@ -33,7 +33,7 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import entry_points
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict
 
 from fastapi import HTTPException
 
@@ -75,12 +75,30 @@ class Bridge(Protocol):
         """Run until cancelled. Returning early simply stops the bridge."""
 
 
+class Queued(TypedDict):
+    """A submitted message's place in the conversation's mailbox.
+
+    ``position`` is 0 when the message started as the turn at once, otherwise
+    its 1-based place among the queued messages, behind the running turn.
+    """
+
+    id: str
+    position: int
+
+
 class BridgeConversation(Protocol):
     """The parts of the active conversation a bridge may use."""
 
     turn: int
 
-    def submit(self, text: str) -> None: ...
+    def submit(self, text: str) -> Queued:
+        """Queue ``text`` as a turn of its own; raises ``ValueError`` for text
+        that can never run."""
+        ...
+
+    def clear_queue(self) -> int: ...
+
+    def resume_queue(self) -> None: ...
 
     def state(self) -> dict[str, Any]: ...
 

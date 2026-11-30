@@ -18,7 +18,8 @@
     currentTurn,
     assistant,
     connected = false,
-    replaying = false;
+    replaying = false,
+    submitting = false;
   let draftKey = "clauz3-draft",
     pollBusy = false,
     retry;
@@ -61,8 +62,10 @@
     );
     const ready =
       connected && state.sessionId && !state.ended && !state.stopping;
+    // Sending while busy queues the message in the conversation's mailbox.
     $("prompt").disabled = !ready || state.historyLimited;
-    $("send").disabled = !ready || state.busy || active || state.historyLimited;
+    $("send").disabled = !ready || state.historyLimited;
+    $("send").textContent = clauz3Queue.sendLabel(state.busy || active);
     $("stop").disabled = !ready;
     $("agent-select").disabled =
       !connected || state.busy || state.stopping || Boolean(state.turn);
@@ -165,6 +168,8 @@
       currentTurn = null;
       assistant = null;
       state = p;
+      // The Stop offer belonged to the conversation being replaced.
+      $("queue-clear").hidden = true;
       replaying = true;
       for (const item of p.history || []) display(item);
       replaying = false;
@@ -179,6 +184,7 @@
       return;
     }
     if (message.method === "clauz3/notice") {
+      submitting = false;
       document.dispatchEvent(new CustomEvent("clauz3:workspace-notice", { detail: p.text }));
       notice(p.text);
       return;
@@ -210,10 +216,13 @@
       actions.append(clauz3Copy.button("Copy message", () => p.text));
       message.append(text("div", p.text), actions);
       currentTurn.append(message);
-      if (!replaying && $("prompt").value === p.text) {
-        $("prompt").value = "";
-        storage.set(draftKey, "");
-      }
+      return;
+    }
+    if (message.method === "clauz3/queued") {
+      // The server took this tab's message: started or queued, it is sent.
+      submitting = false;
+      $("prompt").value = "";
+      storage.set(draftKey, "");
       return;
     }
     if (message.method === "clauz3/turn_end") {
@@ -293,6 +302,18 @@
   };
   function applyState(next) {
     state = next;
+    const queue = state.queue || [];
+    clauz3Queue.render($("queued"), queue, send);
+    if (!queue.length) $("queue-clear").hidden = true;
+    else if (!$("queue-clear").hidden)
+      $("queue-clear").textContent = clauz3Queue.clearLabel(queue.length);
+    // Waiting messages that will not run until the operator says so.
+    const resume =
+      state.queueHeld && state.sessionId && !state.ended
+        ? clauz3Queue.resumeLabel(queue.length)
+        : "";
+    $("queue-resume").textContent = resume;
+    $("queue-resume").hidden = !resume;
     renderHistory();
     const name =
       (state.cwd || "").split("/").filter(Boolean).pop() || "Your project";
@@ -529,6 +550,7 @@
     ws.onclose = (event) => {
       if (ws !== socket) return;
       connected = false;
+      submitting = false;
       controls();
       if (clauz3SignedOut.close(event.code)) {
         clauz3SignedOut.enter();
@@ -559,8 +581,11 @@
   });
   $("composer").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!$("send").disabled) {
+    // One message in flight: a second Enter before the reply would queue
+    // the same text twice.
+    if (!$("send").disabled && !submitting) {
       notice("");
+      submitting = connected;
       send("session/prompt", { prompt: $("prompt").value });
     }
   });
@@ -573,7 +598,21 @@
       $("composer").requestSubmit();
     }
   });
-  $("stop").addEventListener("click", () => send("session/cancel"));
+  $("stop").addEventListener("click", () => {
+    send("session/cancel");
+    // Stop ends the turn but keeps the mailbox; clearing it is a choice.
+    const label = clauz3Queue.clearLabel((state.queue || []).length);
+    $("queue-clear").textContent = label;
+    $("queue-clear").hidden = !label;
+  });
+  $("queue-resume").addEventListener("click", () => {
+    $("queue-resume").hidden = true;
+    send("clauz3/queue_resume");
+  });
+  $("queue-clear").addEventListener("click", () => {
+    $("queue-clear").hidden = true;
+    send("clauz3/queue_clear");
+  });
   async function handoff(conversationId) {
     const response = await fetch("/api/chat/handoff", {
       method: "POST",

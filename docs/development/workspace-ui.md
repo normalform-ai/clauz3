@@ -75,8 +75,8 @@ server's sign-in page uses the same wording.
 The host performs ACP initialization and session creation, reconstructing all
 session parameters itself. The browser submits text prompts and controls Stop
 and New conversation. ACP updates remain protocol-shaped; `clauz3/user`,
-`clauz3/turn_end`, `clauz3/state`, `clauz3/restore`, and `clauz3/notice` are local
-workspace events. This endpoint is a constrained workspace transport, not a
+`clauz3/turn_end`, `clauz3/state`, `clauz3/restore`, `clauz3/queued`, and
+`clauz3/notice` are local workspace events. This endpoint is a constrained workspace transport, not a
 transparent general-purpose ACP proxy. Native terminal/filesystem capabilities
 are not advertised. Native tool permission requests are refused; configured Clauz3 MCP
 tools are already allowed to invoke the proof workflow. Codex additionally
@@ -94,10 +94,32 @@ Runner state uses an atomic JSON snapshot in the private session directory,
 with bounded retained records. It carries run IDs, source hashes, phases,
 diagnostics, and approval request IDs independently of agent narration and
 optional ACP progress forwarding. The host associates each new run with the
-current turn; another prompt is refused while either the agent or a run is
-active. The UI joins these records to escaped, server-rendered approval cards
+current turn. The UI joins these records to escaped, server-rendered approval cards
 by exact request ID. It does not infer approval from a slow tool call or infer
 execution from approval alone. Approval actions use the existing decision API.
+
+Each conversation has a mailbox. A prompt sent while the agent or a run is
+active is validated at once (length, slash commands, room in the transcript
+for every queued message, at most 20 queued) and queued; the reply, `clauz3/queued`, carries its ID and position (0 when it
+started at once). One turn runs at a time: when a turn ends and no run is
+active, the next queued message becomes the next turn, one message per turn.
+A run that outlives its turn, such as one waiting for approval, holds the
+queue until it finishes. The queue is part of the saved conversation state, so
+it survives a restart or resume, and `clauz3/state` shows it to the browser
+and bridges. The composer stays enabled while busy (**Send** reads **Queue**)
+and queued messages show as dimmed bubbles with **Cancel** and **Edit**
+(`clauz3/queue_cancel`, `clauz3/queue_edit`). Approvals and Stop never enter
+the mailbox: approvals are decided mid-turn. Stop ends the turn and the agent
+but keeps the queue with the saved conversation; after Stop the UI offers
+**Also clear N queued messages** (`clauz3/queue_clear`). A mailbox is *held*
+(`queueHeld` in the state) when it is restored, by reopening the conversation
+from history or after a restart, since its messages may be stale, and after a
+turn fails with an agent error or returns no response, so the rest do not
+fail in turn. A held
+mailbox runs only when the operator sends another message or presses
+**Send N queued messages** (`clauz3/queue_resume`). Library
+changes made between queued messages are still reported to the agent in the
+`[clauz3] Your Clauz3 libraries changed` note on the next turn that runs.
 
 Action reviews separate run status from individual proof diagnostics. The main
 card shows the execution phase and any failure reason; the last checked

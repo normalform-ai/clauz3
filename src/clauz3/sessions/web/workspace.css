@@ -1934,6 +1934,22 @@ input[role="switch"]:focus-visible {
   justify-content: flex-end;
   margin-top: 4px;
 }
+.user-message.queued {
+  opacity: 0.55;
+  border: 1px dashed var(--line);
+}
+.user-message.queued:focus-within {
+  opacity: 1;
+}
+.queued-label {
+  display: block;
+  font-size: 11px;
+}
+.queued-edit {
+  width: 100%;
+  min-height: 4em;
+  font: inherit;
+}
 .copy-block {
   margin: 8px 0 12px;
   border: 1px solid var(--line);

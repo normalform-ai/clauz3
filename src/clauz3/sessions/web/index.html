@@ -159,6 +159,8 @@
         <p id="unrestricted-mode" hidden>Unrestricted mode · Native agent tools can bypass Clauz3 proofs and approval.</p>
         <p id="notice" role="alert" hidden></p>
         <button id="take-over" hidden>Use here</button>
+        <button id="queue-clear" type="button" hidden></button>
+        <button id="queue-resume" type="button" hidden></button>
         <div id="resume-recovery" hidden>
           <button id="libraries-continue" hidden>
             Continue with current libraries
@@ -193,6 +195,7 @@
             </div>
           </section>
         </div>
+        <div id="queued" aria-label="Queued messages" hidden></div>
         <form id="composer">
           <div id="conversation-libraries" class="library-chips">
             <ul id="libraries" aria-label="This conversation's libraries"></ul>
@@ -407,6 +410,7 @@
     <script src="/ui/assets/run-status.js" defer></script>
     <script src="/ui/assets/menus.js" defer></script>
     <script src="/ui/assets/history.js" defer></script>
+    <script src="/ui/assets/queue.js" defer></script>
     <script src="/ui/assets/workspace.js" defer></script>
     <script src="/ui/assets/workspaces.js" defer></script>
     <script src="/ui/assets/libraries.js" defer></script>

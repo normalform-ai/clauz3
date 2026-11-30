@@ -183,6 +183,7 @@ def create_approval_app(
             "copy.js",
             "menus.js",
             "history.js",
+            "queue.js",
             "signed-out.js",
             "logo.svg",
             "favicon.svg",

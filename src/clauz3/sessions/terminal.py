@@ -9,7 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from clauz3.sessions.chat import TERMINAL_PHASES, ChatConfig, Conversation
+from clauz3.sessions.chat import ChatConfig, Conversation
 from clauz3.sessions.history import ConversationStore
 from clauz3.sessions.records import _path
 
@@ -59,9 +59,7 @@ async def run(config: ChatConfig, session_id: str, resume: bool = False) -> int:
         if conversation.process and not conversation.ended:
             agent_exit = asyncio.create_task(conversation.process.wait())
         while not conversation.ended:
-            while conversation.busy or any(
-                r.get("phase") not in TERMINAL_PHASES for r in conversation.runs()
-            ):
+            while conversation.active():
                 conversation.persist()
                 await asyncio.sleep(0.1)
             if conversation.error:

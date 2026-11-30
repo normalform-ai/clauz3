@@ -116,7 +116,7 @@ def test_authentication_and_origin(client: TestClient) -> None:
     assert "/ui/assets/tool-cards.js" in client.get("/ui").text
     assert client.get("/ui/assets/copy.js").status_code == 200
     assert "/ui/assets/copy.js" in client.get("/ui").text
-    for name in ("menus.js", "history.js"):
+    for name in ("menus.js", "history.js", "queue.js"):
         assert client.get(f"/ui/assets/{name}").status_code == 200
         assert f"/ui/assets/{name}" in client.get("/ui").text
     assert client.get("/ui/assets/chat.py").status_code == 404
@@ -689,11 +689,11 @@ def test_prompt_over_limit_does_not_advance_or_wedge(
     conversation = Conversation(config)
     conversation.session_id = "fixture"
     monkeypatch.setattr("clauz3.sessions.chat.MAX_HISTORY", 1)
-    with pytest.raises(ValueError, match="storage limit"):
+    with pytest.raises(ValueError, match="transcript storage"):
         conversation.submit("hello")
     assert conversation.turn == 0
     assert not conversation.busy
-    assert conversation.history_limited
+    assert not conversation.queue
     assert not conversation.tasks
     assert not conversation.closed
 
