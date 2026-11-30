@@ -18,6 +18,44 @@ COVERAGE_LABEL = {
 }
 
 
+UNVERIFIED_NOTICE = (
+    "This request could not be verified, so no library's fixed note is shown "
+    "for it. If the program hands work to another agent, that agent acts under "
+    "its own permissions; this approval does not limit what it does."
+)
+
+
+def notice_lines(record: Mapping[str, object]) -> tuple[str, list[str]] | None:
+    """The heading and fixed lines of the domains a program uses, if any.
+
+    ``create_request`` fills ``domain_notices`` from the independently
+    verified coverage when the service has authorized layers, so a submitter
+    can neither forge nor omit one. When verification fails or times out, or
+    the request's layer is not authorized, ``UNVERIFIED_NOTICE`` is shown
+    instead, so a disclosure is never silently dropped. A service with no
+    authorized layers verifies nothing and shows the submitted notices under a
+    "not verified" heading, as it shows the rest of coverage unverified.
+    A notice shows whatever the program's guarantees say.
+
+    >>> notice_lines({"domain_notices": ["Hands work to another agent."],
+    ...                 "domain_notices_submitted": True})
+    ('Beyond this approval (stated by the request, not verified)', \
+['Hands work to another agent.'])
+    >>> notice_lines({}) is None
+    True
+    """
+    raw = record.get("domain_notices")
+    notices = [n for n in raw if isinstance(n, str)] if isinstance(raw, list) else []
+    if record.get("domain_notices_unverified") is True:
+        notices.append(UNVERIFIED_NOTICE)
+    if not notices:
+        return None
+    heading = "Beyond this approval"
+    if record.get("domain_notices_submitted") is True:
+        heading += " (stated by the request, not verified)"
+    return heading, notices
+
+
 def coverage_severity(entry: Mapping[str, object]) -> int:
     return COVERAGE_SEVERITY.get(str(entry.get("status")), 0)
 

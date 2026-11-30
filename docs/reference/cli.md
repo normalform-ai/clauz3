@@ -207,6 +207,27 @@ during a conversation, concurrent agent conversations, and remote hosting are ou
 this first version. See [workspace architecture](../development/workspace-ui.md)
 for the implementation and verification commands.
 
+### Chat bridges
+
+`CLAUZ3_BRIDGES` names the [chat bridges](../how-to/chat-bridges.md) the
+workspace service starts, so the operator can also prompt the agent and decide
+approvals from another app. Clauz3 ships the `terminal` bridge, which needs no
+tokens:
+
+```bash
+CLAUZ3_BRIDGES=terminal clauz3 ui
+```
+
+Type a prompt in the terminal that ran `clauz3 ui` to send it to the agent;
+`/help` lists the commands, such as `/approve <id>`, `/reject <id>` and
+`/quit`. The terminal shows only the turns started from it. It runs only when
+`clauz3 ui` is the terminal's foreground job, and offers one-off decisions;
+Approve and remember stays in the browser. `clauz3 ui` itself reads the
+terminal and relays lines to the bridge, so Ctrl-Z or `bg` gives the shell its
+input back, and `fg` resumes the bridge. A prompt typed while the agent is busy
+is queued, and the terminal prints its position. If the bridge does not start,
+`clauz3 ui` says so and leaves the terminal alone.
+
 ## `clauz3 start`
 
 Start an approval service and an agent session in the current folder:

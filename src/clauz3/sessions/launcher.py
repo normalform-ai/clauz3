@@ -9,12 +9,14 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import webbrowser
 from collections.abc import Iterator
@@ -38,6 +40,7 @@ from clauz3.libraries.layout import domain_name, expand_import_roots
 from clauz3.libraries.setup import choose_libraries
 from clauz3.runner import discover_trusted_roots
 from clauz3.sessions import providers
+from clauz3.sessions.bridges import enabled_bridge_names
 from clauz3.sessions.records import (
     SessionRecord,
     load_session,
@@ -47,6 +50,11 @@ from clauz3.sessions.records import (
 )
 from clauz3.sessions.runs import PROOF_TIMEOUT_ENV, proof_timeout
 from clauz3.sessions.skills import snapshot_skills
+from clauz3.sessions.terminal_bridge import (
+    TERMINAL_ATTACHED_ENV,
+    TERMINAL_ENV,
+    read_input,
+)
 
 STARTUP_TIMEOUT = 15.0
 # The native-command configuration below was verified with this CLI version.
@@ -124,6 +132,60 @@ def _handle_termination() -> Iterator[None]:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+def _foreground_terminal() -> bool:
+    """Whether stdin is this process's terminal and it is the foreground job."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        foreground = os.tcgetpgrp(sys.stdin.fileno())
+    except OSError:
+        # ENOTTY: a terminal, but not this process's controlling terminal.
+        return False
+    return foreground == os.getpgrp()
+
+
+#: How long the relay waits for the terminal bridge to say it attached.
+BRIDGE_ATTACH_TIMEOUT = 15.0
+
+
+def _relay(source: int, target: int, attached: int) -> None:
+    """Copy the operator's typing to the service while the bridge listens.
+
+    The launcher, which the shell's job control governs, is the only process
+    that reads the terminal. Stopped (Ctrl-Z) or put in the background, it
+    stops reading, so the service never takes what is typed into the shell;
+    if it exits, the service's input ends.
+
+    The bridge writes a byte to ``attached`` once it listens and closes it
+    when it detaches. Nothing is read from the terminal before that byte, and
+    reading stops as soon as the bridge closes it, so no line typed after
+    ``/quit`` is taken. A bridge that never attaches is reported here, where
+    the operator is typing.
+    """
+    ready, _, _ = select.select([attached], [], [], BRIDGE_ATTACH_TIMEOUT)
+    if ready and os.read(attached, 1):
+        while True:
+            readable, _, _ = select.select([source, attached], [], [])
+            if attached in readable:
+                break  # the bridge detached
+            chunk = read_input(source)
+            if not chunk:
+                break  # Ctrl-D or a hangup: the bridge's input ends too
+            try:
+                os.write(target, chunk)
+            except BrokenPipeError:
+                break  # the service exited
+    else:
+        print(
+            "The terminal bridge did not start, so typing here does nothing; "
+            "use the browser.",
+            file=sys.stderr,
+            flush=True,
+        )
+    os.close(target)
+    os.close(attached)
 
 
 def _stop(process: subprocess.Popen[bytes] | None) -> None:
@@ -445,6 +507,8 @@ def start_session(
             "CLAUZ3_BROWSER_URL",
             "CLAUZ3_ALLOWED_HOSTS",
             "CLAUZ3_DOT_DECISION_TOKEN",
+            TERMINAL_ENV,
+            TERMINAL_ATTACHED_ENV,
         }
     }
     # Both urllib and harness transports must reach the local service directly,
@@ -454,6 +518,21 @@ def start_session(
     service: subprocess.Popen[bytes] | None = None
     harness: subprocess.Popen[bytes] | None = None
     saved_link: str | None = None
+    # The terminal chat bridge reads what the operator types here, relayed
+    # by this process; otherwise the service gets no input at all.
+    # (input read, input write, attached read, attached write)
+    relay: tuple[int, int, int, int] | None = None
+    operator_terminal = None
+    if browser_ui and "terminal" in enabled_bridge_names():
+        if _foreground_terminal():
+            operator_terminal = os.ttyname(sys.stdin.fileno())
+            relay = (*os.pipe(), *os.pipe())
+        else:
+            print(
+                "The terminal bridge is off: clauz3 ui is not the foreground "
+                "job of an interactive terminal.",
+                file=sys.stderr,
+            )
     try:
         with (
             _handle_termination(),
@@ -503,6 +582,11 @@ def start_session(
                 SIGNING_KEY_ENV: signing,
                 "CLAUZ3_SERVICE_ALLOWED_HOSTS": json.dumps(configured_hosts),
             }
+            if operator_terminal is not None and relay is not None:
+                # Where the bridge writes (it reads only the relayed input),
+                # and the descriptor it reports attaching and detaching on.
+                service_env[TERMINAL_ENV] = operator_terminal
+                service_env[TERMINAL_ATTACHED_ENV] = str(relay[3])
             if use_acp:
                 config_path = Path(session_directory) / "ui.json"
                 config_path.write_text(
@@ -547,10 +631,10 @@ def start_session(
                     service_command,
                     cwd=cwd,
                     env=service_env,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL if relay is None else relay[0],
                     stdout=log,
                     stderr=log,
-                    pass_fds=(listener.fileno(),),
+                    pass_fds=(listener.fileno(), *(relay[3:] if relay else ())),
                     start_new_session=True,
                 )
                 try:
@@ -566,6 +650,16 @@ def start_session(
                         ) from None
                     raise
                 listener.close()
+                if relay is not None:
+                    # The service holds its ends now.
+                    os.close(relay[0])
+                    os.close(relay[3])
+                    threading.Thread(
+                        target=_relay,
+                        args=(sys.stdin.fileno(), relay[1], relay[2]),
+                        daemon=True,
+                    ).start()
+                    relay = None  # the relay thread owns the rest
                 login_url = f"{url}/ui/login?key={decision}"
                 if not env_decision_token and keep_link(login_url):
                     saved_link = login_url
@@ -671,6 +765,11 @@ def start_session(
         return 130
     except _Terminated:
         return 143
+    finally:
+        if relay is not None:
+            # Startup failed before the relay began.
+            for fd in relay:
+                os.close(fd)
 
 
 def resume_session(

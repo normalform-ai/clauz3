@@ -1,12 +1,17 @@
 """Launcher lifecycle and real MCP → runner → signed approval integration."""
 
+import errno
 import json
+import os
+import select
 import shutil
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -1029,3 +1034,171 @@ def test_ui_project_lease_conflict_is_actionable_and_does_not_create_history(
         assert main(["ui", "--no-browser"]) == 2
     assert "This project already has a running workspace UI" in capsys.readouterr().err
     assert store.list() == []
+
+
+@pytest.mark.parametrize(
+    "bridges, foreground, inherits",
+    [("terminal", True, True), ("terminal", False, False), ("", True, False)],
+)
+def test_ui_relays_the_terminal_to_the_service_only_for_the_terminal_bridge(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bridges: str,
+    foreground: bool,
+    inherits: bool,
+) -> None:
+    """Otherwise the service's stdin is /dev/null, so nothing typed reaches it.
+
+    The service never gets the terminal itself: only the launcher reads it.
+    """
+    from clauz3.libraries.discovery import global_library_root
+    from clauz3.sessions.history import ConversationStore
+
+    fake_agent(
+        tmp_path,
+        monkeypatch,
+        "raise AssertionError('must not launch')",
+        version="0.89.1",
+    )
+    monkeypatch.setenv("CLAUZ3_BRIDGES", bridges)
+    monkeypatch.setattr(launcher, "_foreground_terminal", lambda: foreground)
+    monkeypatch.setattr(os, "ttyname", lambda fd: "/dev/ttys-operator")
+    monkeypatch.setattr(sys.stdin, "fileno", lambda: 0)
+    services: list[dict[str, Any]] = []
+    original = subprocess.Popen
+
+    def record(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        if "clauz3.sessions.service" in args[0]:
+            services.append(kwargs)
+            kwargs = {**kwargs, "stdin": subprocess.DEVNULL}
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr("clauz3.sessions.launcher.subprocess.Popen", record)
+    store = ConversationStore(
+        global_library_root() / "conversations.sqlite", str(project)
+    )
+    # The held lease makes the service exit as soon as it starts.
+    with store.lease():
+        assert main(["ui", "--no-browser"]) == 2
+    (service,) = services
+    terminal = service["env"].get("CLAUZ3_TERMINAL")
+    attached = service["env"].get("CLAUZ3_TERMINAL_ATTACHED")
+    if inherits:
+        # A pipe the launcher writes, the terminal the bridge writes to, and
+        # the descriptor it reports attaching on.
+        assert isinstance(service["stdin"], int)
+        assert terminal == "/dev/ttys-operator"
+        assert attached is not None
+        assert int(attached) in service["pass_fds"]
+    else:
+        assert service["stdin"] == subprocess.DEVNULL
+        assert terminal is None
+        assert attached is None
+        assert len(service["pass_fds"]) == 1  # the listener alone
+    declined = "The terminal bridge is off" in capsys.readouterr().err
+    assert declined is (bridges == "terminal" and not foreground)
+
+
+class _Relay:
+    """A pseudo-terminal and the relay's pipes, as the launcher sets them up."""
+
+    def __init__(self) -> None:
+        self.keyboard, self.terminal = os.openpty()
+        self.service, relay_end = os.pipe()
+        attached, self.bridge = os.pipe()
+        self.thread = threading.Thread(
+            target=launcher._relay, args=(self.terminal, relay_end, attached)
+        )
+
+    def finish(self) -> None:
+        self.thread.join(5)
+        assert not self.thread.is_alive()
+
+    def close(self) -> None:
+        for fd in (self.keyboard, self.terminal, self.service, self.bridge):
+            if fd != -1:
+                os.close(fd)
+
+
+@pytest.fixture
+def relay() -> Iterator[_Relay]:
+    pipes = _Relay()
+    yield pipes
+    pipes.thread.join(5)
+    pipes.close()
+
+
+def test_the_relay_copies_typing_only_once_the_bridge_listens(
+    relay: _Relay,
+) -> None:
+    os.write(relay.keyboard, b"hello\n")
+    relay.thread.start()
+    # Nothing is read before the bridge says it listens.
+    assert select.select([relay.service], [], [], 0.3)[0] == []
+    os.write(relay.bridge, b"1")
+    assert os.read(relay.service, 100) == b"hello\n"
+    os.close(relay.keyboard)  # hang up
+    relay.keyboard = -1
+    relay.finish()
+    assert os.read(relay.service, 100) == b""  # the service's input ended
+
+
+def test_the_relay_stops_before_the_next_line_when_the_bridge_detaches(
+    relay: _Relay,
+) -> None:
+    relay.thread.start()
+    os.write(relay.bridge, b"1")
+    os.close(relay.bridge)  # /quit
+    relay.bridge = -1
+    relay.finish()
+    # A line typed afterwards stays with the terminal, not the service.
+    os.write(relay.keyboard, b"ls\n")
+    assert os.read(relay.terminal, 100) == b"ls\n"
+    assert os.read(relay.service, 100) == b""
+
+
+def test_a_bridge_that_never_attaches_is_reported_and_the_terminal_left_alone(
+    relay: _Relay,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(launcher, "BRIDGE_ATTACH_TIMEOUT", 0.1)
+    relay.thread.start()
+    relay.finish()
+    assert "The terminal bridge did not start" in capsys.readouterr().err
+    os.write(relay.keyboard, b"ls\n")
+    assert os.read(relay.terminal, 100) == b"ls\n"
+
+
+class _Stdin:
+    def __init__(self, tty: bool) -> None:
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+    def fileno(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(
+    "tty, foreground, expected",
+    [(True, "self", True), (True, "other", False), (True, "none", False)]
+    + [(False, "self", False)],
+)
+def test_the_terminal_is_handed_over_only_from_the_foreground(
+    monkeypatch: pytest.MonkeyPatch, tty: bool, foreground: str, expected: bool
+) -> None:
+    """A backgrounded ``clauz3 ui &`` must not let the service read the shell's
+    input; nor may a terminal that is not the launcher's own."""
+
+    def tcgetpgrp(fd: int) -> int:
+        if foreground == "none":
+            raise OSError(errno.ENOTTY, "not a controlling terminal")
+        return os.getpgrp() + (0 if foreground == "self" else 1)
+
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty))
+    monkeypatch.setattr(os, "tcgetpgrp", tcgetpgrp)
+    assert launcher._foreground_terminal() is expected
