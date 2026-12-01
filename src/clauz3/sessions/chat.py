@@ -976,47 +976,82 @@ def render_workspace() -> str:
     )
 
 
-def install_chat(
-    app: FastAPI,
-    config: ChatConfig,
-    is_approver: Callable[[str | None], bool],
-    activate_libraries: Callable[[list[Path], bool], None] | None = None,
-    activate_workspace: Callable[[Path, bool], dict[str, str]] | None = None,
-    *,
-    allowed_hosts: Sequence[str] | None = None,
-    list_approval_requests: Callable[[], list[dict[str, Any]]] | None = None,
-    decide_approval_request: DecideRequest | None = None,
-) -> None:
-    from clauz3.approvals.service import APPROVER_SESSION_COOKIE
+class SessionManager:
+    """The session server's live conversation and the state around it.
 
-    config = config.model_copy(update={"cwd": str(Path(config.cwd).resolve())})
-    store = ConversationStore(
-        Path(config.history_file)
-        if config.history_file
-        else Path(config.status_file).with_name("conversations.sqlite"),
-        config.cwd,
-    )
-    launch_project, launch_bridge = config.cwd, config.bridge.copy()
-    workspaces = Workspaces(store.path.parent)
-    leases = ExitStack()
-    switching = False
-    # True while a tab's New/Select is closing one conversation for the next.
-    replacing = False
-    # The one browser tab attached to the conversation; another tab may take over.
-    attached_tab: WebSocket | None = None
-    manager = (
-        WorkspaceLibraries(
-            Path(config.cwd),
-            store.path.parent
-            / "workspaces"
-            / hashlib.sha256(config.cwd.encode()).hexdigest(),
-            config.libraries,
+    A server holds exactly one live conversation. It belongs to one
+    workspace: its project lease, conversation store, library manager and
+    status file. At most one browser tab is attached to it, and every running
+    chat bridge observes it. ``install_chat`` serves this state over HTTP and
+    the websocket; the manager owns it so that the state is explicit.
+
+    >>> import tempfile
+    >>> from fastapi import FastAPI
+    >>> temporary = tempfile.TemporaryDirectory()
+    >>> state = Path(temporary.name)
+    >>> config = ChatConfig(
+    ...     command=["agent"], cwd=str(state), bridge=[], runner_env={},
+    ...     status_file=str(state / "runs.json"),
+    ... )
+    >>> sessions = SessionManager(FastAPI(), config)
+    >>> sessions.conversation.closed, sessions.attached_tab is None
+    (False, True)
+    >>> sessions.switching, sessions.replacing, sessions.libraries is None
+    (False, False, True)
+    >>> temporary.cleanup()
+    """
+
+    def __init__(
+        self,
+        app: FastAPI,
+        config: ChatConfig,
+        activate_libraries: Callable[[list[Path], bool], None] | None = None,
+        activate_workspace: Callable[[Path, bool], dict[str, str]] | None = None,
+        *,
+        list_approval_requests: Callable[[], list[dict[str, Any]]] | None = None,
+        decide_approval_request: DecideRequest | None = None,
+    ) -> None:
+        self.app = app
+        self.config = config.model_copy(update={"cwd": str(Path(config.cwd).resolve())})
+        self.activate_libraries = activate_libraries
+        self.activate_workspace = activate_workspace
+        self.list_approval_requests = list_approval_requests
+        self.decide_approval_request = decide_approval_request
+        self.store = ConversationStore(
+            Path(self.config.history_file)
+            if self.config.history_file
+            else Path(self.config.status_file).with_name("conversations.sqlite"),
+            self.config.cwd,
         )
-        if config.manage_libraries
-        else None
-    )
+        self.launch_project = self.config.cwd
+        self.launch_bridge = self.config.bridge.copy()
+        self.workspaces = Workspaces(self.store.path.parent)
+        self.leases = ExitStack()
+        # True while a tab switches workspace.
+        self.switching = False
+        # True while a tab's New/Select is closing one conversation for the next.
+        self.replacing = False
+        # The one browser tab attached to the conversation; another tab may take over.
+        self.attached_tab: WebSocket | None = None
+        self.libraries = (
+            WorkspaceLibraries(
+                Path(self.config.cwd),
+                self.store.path.parent
+                / "workspaces"
+                / hashlib.sha256(self.config.cwd.encode()).hexdigest(),
+                self.config.libraries,
+            )
+            if self.config.manage_libraries
+            else None
+        )
+        # One event queue per running chat bridge (see clauz3.sessions.bridges).
+        self.bridge_events: list[asyncio.Queue[dict[str, Any]]] = []
+        self.bridge_tasks: list[asyncio.Task[None]] = []
+        # No conversation writes or status-file resets before the project lease.
+        self.conversation = Conversation(self.config)  # Unpersisted until open().
 
     def selected_config(
+        self,
         saved: dict[str, Any] | None,
         domains: list[str] | None = None,
         *,
@@ -1031,38 +1066,52 @@ def install_chat(
         by ``adapter_check``; ``None`` checks here, before the UI is serving.
         """
         selected_agent = (
-            saved["state"].get("agent", "claude") if saved else agent or config.agent
+            saved["state"].get("agent", "claude")
+            if saved
+            else agent or self.config.agent
         )
-        base = config
+        base = self.config
         if saved:
-            base = config.model_copy(
+            base = self.config.model_copy(
                 update={
                     "agent": selected_agent,
                     "model": saved["state"].get("requestedModel"),
                     "approvals_paused": bool(saved["state"].get("approvalsPaused")),
-                    "libraries": saved["state"].get("libraries", config.libraries),
+                    "libraries": saved["state"].get("libraries", self.config.libraries),
                     "library_fingerprint": saved["state"].get("libraryFingerprint", ""),
                 }
             )
         try:
-            if saved and saved["state"].get("unrestricted") and not config.unrestricted:
+            if (
+                saved
+                and saved["state"].get("unrestricted")
+                and not self.config.unrestricted
+            ):
                 raise ValueError(
                     "This conversation requires --unrestricted; restart "
                     "with that flag or start a new conversation."
                 )
-            if saved and not saved["state"].get("unrestricted") and config.unrestricted:
+            if (
+                saved
+                and not saved["state"].get("unrestricted")
+                and self.config.unrestricted
+            ):
                 # Symmetric: never resume a restricted chat under unrestricted
                 # agent tools, and never relabel it (a missing key is restricted).
                 raise ValueError(
                     "This conversation was started in restricted mode; restart "
                     "without --unrestricted, or start a new conversation."
                 )
-            providers.check_mode(selected_agent, config.unrestricted, browser_ui=True)
-            if selected_agent != config.agent:
-                if not config.select_provider:
+            providers.check_mode(
+                selected_agent, self.config.unrestricted, browser_ui=True
+            )
+            if selected_agent != self.config.agent:
+                if not self.config.select_provider:
                     raise ValueError("Provider switching is unavailable")
                 command = providers.command(selected_agent)
-                providers.check_runtime(selected_agent, command, config.unrestricted)
+                providers.check_runtime(
+                    selected_agent, command, self.config.unrestricted
+                )
                 if selected_agent == "claude":
                     if adapter is None:
                         check_adapter(command[0])
@@ -1089,7 +1138,7 @@ def install_chat(
                     "prompt": None,
                 }
             )
-        if manager is None:
+        if self.libraries is None:
             return base.model_copy(update={"prompt": None}) if saved else base
         state = saved["state"] if saved else {}
         paused = pause or bool(state.get("approvalsPaused"))
@@ -1098,15 +1147,15 @@ def install_chat(
         try:
             if domains is None:
                 if saved is None:
-                    dropped = manager.prune()
+                    dropped = self.libraries.prune()
                 domains = (
-                    state.get("libraries", config.libraries)
+                    state.get("libraries", self.config.libraries)
                     if saved
-                    else manager.selected
+                    else self.libraries.selected
                 )
-            if saved and not accept_changes and not unchanged(domains, previous):
-                if activate_libraries:
-                    activate_libraries([], False)
+            if saved and not accept_changes and not self.unchanged(domains, previous):
+                if self.activate_libraries:
+                    self.activate_libraries([], False)
                 return base.model_copy(
                     update={
                         "libraries": domains,
@@ -1117,21 +1166,21 @@ def install_chat(
                         "prompt": None,
                     }
                 )
-            roots = manager.roots(domains)
-            fingerprint = manager.fingerprint(domains)
+            roots = self.libraries.roots(domains)
+            fingerprint = self.libraries.fingerprint(domains)
             bridge = [
                 sys.executable,
                 "-P",
                 "-m",
                 "clauz3.sessions.tools",
-                config.cwd,
+                self.config.cwd,
                 *map(str, roots),
             ]
-            if "--skills-snapshot" in config.bridge:
-                index = config.bridge.index("--skills-snapshot")
-                bridge += config.bridge[index : index + 2]
-            if activate_libraries:
-                activate_libraries(roots, paused)
+            if "--skills-snapshot" in self.config.bridge:
+                index = self.config.bridge.index("--skills-snapshot")
+                bridge += self.config.bridge[index : index + 2]
+            if self.activate_libraries:
+                self.activate_libraries(roots, paused)
             return base.model_copy(
                 update={
                     "libraries": sorted(domains),
@@ -1139,12 +1188,12 @@ def install_chat(
                     "approvals_paused": paused,
                     "dropped_libraries": dropped,
                     "bridge": bridge,
-                    "prompt": None if saved else config.prompt,
+                    "prompt": None if saved else self.config.prompt,
                 }
             )
         except (OSError, ValueError) as exc:
-            if activate_libraries:
-                activate_libraries([], False)
+            if self.activate_libraries:
+                self.activate_libraries([], False)
             return base.model_copy(
                 update={
                     "libraries": domains or [],
@@ -1155,25 +1204,200 @@ def install_chat(
                 }
             )
 
-    async def adapter_check(agent: str) -> str | None:
+    async def adapter_check(self, agent: str) -> str | None:
         """Check the Claude adapter in a thread before switching to it."""
-        if agent != "claude" or agent == config.agent or not config.select_provider:
+        if (
+            agent != "claude"
+            or agent == self.config.agent
+            or not self.config.select_provider
+        ):
             return None
         executable = shutil.which(providers.provider(agent).executable)
         if executable is None:
             return None  # selected_config reports the missing runtime.
         return await asyncio.to_thread(adapter_problem, executable)
 
-    def unchanged(domains: list[str], fingerprint: str | None) -> bool:
+    def unchanged(self, domains: list[str], fingerprint: str | None) -> bool:
         """Whether every library is still installed with the recorded files."""
-        assert manager is not None
-        installed = manager.installed()
+        assert self.libraries is not None
+        installed = self.libraries.installed()
         return all(d in installed for d in domains) and (
-            not fingerprint or manager.fingerprint(domains) == fingerprint
+            not fingerprint or self.libraries.fingerprint(domains) == fingerprint
         )
 
-    # No conversation writes or status-file resets before the project lease.
-    conversation = Conversation(config)  # Unpersisted until lifespan owns the lease.
+    def observe(self, conversation: Conversation) -> None:
+        conversation.observers.update(self.bridge_events)
+
+    def reset_status(self) -> None:
+        """Remove the status file before a new conversation starts writing it."""
+        Path(self.config.status_file).unlink(missing_ok=True)
+
+    def install(self, conversation: Conversation) -> None:
+        """Make ``conversation`` the live one: bridges observe it and
+        ``app.state.conversation`` names it."""
+        self.conversation = conversation
+        self.observe(conversation)
+        self.app.state.conversation = conversation
+
+    async def new_conversation_for_bridge(self) -> None:
+        """A bridge's New: the same guards as the browser's New button.
+
+        An attached tab owns the replace path (its queue and startup task), so
+        the bridge is refused rather than swap the conversation underneath it.
+        """
+        if self.attached_tab is not None:
+            raise ValueError(
+                "This workspace is open in a browser tab; start a new "
+                "conversation there"
+            )
+        if self.switching or self.replacing or (self.libraries and self.libraries.busy):
+            raise ValueError("Wait for the workspace or library operation to finish")
+        if self.conversation.lock.locked():
+            raise ValueError("Wait for agent startup to finish")
+        if self.conversation.active():
+            raise ValueError("Wait for the action to finish or stop it first")
+        self.replacing = True
+        try:
+            await self.conversation.close()
+            self.reset_status()
+            self.install(
+                Conversation(
+                    self.selected_config(None).model_copy(update={"prompt": None}),
+                    self.store,
+                    None,
+                )
+            )
+        finally:
+            self.replacing = False
+        await self.conversation.start()
+        if self.conversation.error:
+            raise ValueError(self.conversation.error)
+
+    def bridge_host(
+        self,
+        list_requests: Callable[[], list[dict[str, Any]]],
+        decide: DecideRequest,
+    ) -> BridgeHost:
+        """A host for one bridge, always pointing at the live conversation."""
+        return BridgeHost(
+            conversation=lambda: self.conversation,
+            start_conversation=lambda: self.conversation.start(),
+            new_conversation=self.new_conversation_for_bridge,
+            list_requests=list_requests,
+            decide=decide,
+        )
+
+    async def run_attached(
+        self, name: str, factory: BridgeFactory, host: BridgeHost
+    ) -> None:
+        try:
+            await run_bridge(name, factory, host)
+        finally:
+            # A bridge that stopped (or crashed) no longer drains its queue,
+            # so stop feeding it.
+            if host.events in self.bridge_events:
+                self.bridge_events.remove(host.events)
+            self.conversation.observers.discard(host.events)
+
+    def start_bridges(self) -> list[asyncio.Task[None]]:
+        names = enabled_bridge_names()
+        if not names:
+            return []
+        list_requests = self.list_approval_requests
+        decide = self.decide_approval_request
+        if list_requests is None or decide is None:
+            logger.warning("Chat bridges need the approval service; none started")
+            return []
+        tasks = []
+        for name, factory in bridge_factories(names).items():
+            host = self.bridge_host(list_requests, decide)
+            self.bridge_events.append(host.events)
+            tasks.append(asyncio.create_task(self.run_attached(name, factory, host)))
+        self.observe(self.conversation)
+        return tasks
+
+    def open(self) -> None:
+        """Take the project lease, restore the latest conversation, start bridges.
+
+        Runs in the app's lifespan; ``shutdown`` undoes it, also after a failure.
+        """
+        self.bridge_tasks = []
+        self.workspaces.remember(Path(self.config.cwd))
+        if self.config.tutorial:
+            if self.config.unrestricted:
+                raise ValueError("Start the tutorial without --unrestricted")
+            target = self.workspaces.target({"tutorial": "email"})
+            self.store = ConversationStore(self.store.path, str(target))
+            self.leases.enter_context(self.store.lease())
+            self.workspaces.prepare_email()
+            self.config = self.config.model_copy(
+                update={
+                    "cwd": str(target),
+                    "prompt": None,
+                    "show_libraries": False,
+                    "bridge": [],
+                }
+            )
+            self.libraries = WorkspaceLibraries(
+                target,
+                self.store.path.parent
+                / "workspaces"
+                / hashlib.sha256(self.config.cwd.encode()).hexdigest(),
+                ["email"],
+            )
+            if self.activate_workspace:
+                self.config = self.config.model_copy(
+                    update={
+                        "runner_env": {
+                            **self.config.runner_env,
+                            **self.activate_workspace(target, False),
+                        }
+                    }
+                )
+        else:
+            self.leases.enter_context(self.store.lease())
+        existing = self.store.list()
+        saved = (
+            self.store.load(existing[0]["id"])
+            if existing and not self.config.prompt
+            else None
+        )
+        self.reset_status()
+        self.install(Conversation(self.selected_config(saved), self.store, saved))
+        self.bridge_tasks = self.start_bridges()
+
+    async def shutdown(self) -> None:
+        for task in self.bridge_tasks:
+            task.cancel()
+        await asyncio.gather(*self.bridge_tasks, return_exceptions=True)
+        self.bridge_events.clear()
+        await self.conversation.close()
+        if self.libraries and not self.libraries.busy:
+            self.libraries.discard()
+        self.leases.close()
+
+
+def install_chat(
+    app: FastAPI,
+    config: ChatConfig,
+    is_approver: Callable[[str | None], bool],
+    activate_libraries: Callable[[list[Path], bool], None] | None = None,
+    activate_workspace: Callable[[Path, bool], dict[str, str]] | None = None,
+    *,
+    allowed_hosts: Sequence[str] | None = None,
+    list_approval_requests: Callable[[], list[dict[str, Any]]] | None = None,
+    decide_approval_request: DecideRequest | None = None,
+) -> None:
+    from clauz3.approvals.service import APPROVER_SESSION_COOKIE
+
+    sessions = SessionManager(
+        app,
+        config,
+        activate_libraries,
+        activate_workspace,
+        list_approval_requests=list_approval_requests,
+        decide_approval_request=decide_approval_request,
+    )
 
     allowed_hostnames = (
         set(allowed_hosts) if allowed_hosts is not None else {"127.0.0.1"}
@@ -1212,8 +1436,9 @@ def install_chat(
             raise HTTPException(401)
         return JSONResponse(
             {
-                **workspaces.snapshot(config.cwd),
-                "enabled": manager is not None and activate_workspace is not None,
+                **sessions.workspaces.snapshot(sessions.config.cwd),
+                "enabled": sessions.libraries is not None
+                and sessions.activate_workspace is not None,
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -1222,17 +1447,17 @@ def install_chat(
     def libraries(request: Request) -> Response:
         if not authorized(request):
             raise HTTPException(401)
-        if manager is None:
+        if sessions.libraries is None:
             raise HTTPException(
                 404, "Library management is unavailable for this service"
             )
         try:
             return JSONResponse(
                 {
-                    **manager.snapshot(),
+                    **sessions.libraries.snapshot(),
                     "active": []
-                    if conversation.closed
-                    else conversation.config.libraries,
+                    if sessions.conversation.closed
+                    else sessions.conversation.config.libraries,
                 },
                 headers={"Cache-Control": "no-store"},
             )
@@ -1245,36 +1470,40 @@ def install_chat(
     ) -> Response:
         if not authorized(request, mutation=True):
             raise HTTPException(401)
-        if manager is None:
+        if sessions.libraries is None:
             raise HTTPException(
                 404, "Library management is unavailable for this service"
             )
-        if manager.busy or switching:
+        if sessions.libraries.busy or sessions.switching:
             raise HTTPException(
                 409, "A workspace or library operation is already in progress"
             )
-        manager.busy = True
+        sessions.libraries.busy = True
         try:
             if action == "inspect":
                 result = await asyncio.to_thread(
-                    manager.inspect, str(payload.get("source", ""))
+                    sessions.libraries.inspect, str(payload.get("source", ""))
                 )
             elif action == "prepare":
                 result = await asyncio.to_thread(
-                    manager.prepare,
+                    sessions.libraries.prepare,
                     str(payload.get("action", "")),
                     str(payload.get("source", "")),
                     str(payload.get("domain", "")),
                 )
             elif action == "apply":
-                if conversation.active():
+                if sessions.conversation.active():
                     raise ValueError(
                         "Wait for the current action to finish or press Stop "
                         "before applying library changes."
                     )
-                active = [] if conversation.closed else conversation.config.libraries
+                active = (
+                    []
+                    if sessions.conversation.closed
+                    else sessions.conversation.config.libraries
+                )
                 result = await asyncio.to_thread(
-                    manager.apply, str(payload.get("id", "")), active
+                    sessions.libraries.apply, str(payload.get("id", "")), active
                 )
             elif action == "select":
                 domains = payload.get("domains")
@@ -1282,9 +1511,9 @@ def install_chat(
                     isinstance(d, str) for d in domains
                 ):
                     raise ValueError("Choose library names from the installed list")
-                result = {"selected": manager.select(domains)}
+                result = {"selected": sessions.libraries.select(domains)}
             elif action == "discard":
-                manager.discard()
+                sessions.libraries.discard()
                 result = {"ok": True}
             elif action == "credential":
                 name = str(payload.get("name", ""))
@@ -1302,14 +1531,15 @@ def install_chat(
         except (CredentialError, InstallError, SourceError, OSError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
         finally:
-            manager.busy = False
+            sessions.libraries.busy = False
 
     @app.get("/api/chat/conversations")
     def conversations(request: Request) -> Response:
         if not authorized(request):
             raise HTTPException(401)
         return JSONResponse(
-            {"conversations": store.list()}, headers={"Cache-Control": "no-store"}
+            {"conversations": sessions.store.list()},
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.get("/api/chat/transcript")
@@ -1317,7 +1547,12 @@ def install_chat(
         if not authorized(request):
             raise HTTPException(401)
         return Response(
-            json.dumps({"history": conversation.history, **conversation.state()}),
+            json.dumps(
+                {
+                    "history": sessions.conversation.history,
+                    **sessions.conversation.state(),
+                }
+            ),
             media_type="application/json",
             headers={
                 "Content-Disposition": (
@@ -1337,9 +1572,9 @@ def install_chat(
         # Pin the requested ID: switching chats during a click must not export
         # a different conversation. No awaits until the snapshot is complete.
         try:
-            if identifier == conversation.identifier:
-                conversation.persist()
-            result = store.handoff(identifier)
+            if identifier == sessions.conversation.identifier:
+                sessions.conversation.persist()
+            result = sessions.store.handoff(identifier)
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
         except OSError as exc:
@@ -1353,156 +1588,32 @@ def install_chat(
         if not authorized(request):
             raise HTTPException(401)
         return JSONResponse(
-            browse(Path(config.cwd), path, hidden=hidden),
+            browse(Path(sessions.config.cwd), path, hidden=hidden),
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
 
     previous_lifespan = app.router.lifespan_context
-    # One event queue per running chat bridge (see clauz3.sessions.bridges).
-    bridge_events: list[asyncio.Queue[dict[str, Any]]] = []
-
-    def observe(conversation: Conversation) -> None:
-        conversation.observers.update(bridge_events)
-
-    async def new_conversation_for_bridge() -> None:
-        """A bridge's New: the same guards as the browser's New button.
-
-        An attached tab owns the replace path (its queue and startup task), so
-        the bridge is refused rather than swap the conversation underneath it.
-        """
-        nonlocal conversation, replacing
-        if attached_tab is not None:
-            raise ValueError(
-                "This workspace is open in a browser tab; start a new "
-                "conversation there"
-            )
-        if switching or replacing or (manager and manager.busy):
-            raise ValueError("Wait for the workspace or library operation to finish")
-        if conversation.lock.locked():
-            raise ValueError("Wait for agent startup to finish")
-        if conversation.active():
-            raise ValueError("Wait for the action to finish or stop it first")
-        replacing = True
-        try:
-            await conversation.close()
-            Path(config.status_file).unlink(missing_ok=True)
-            conversation = Conversation(
-                selected_config(None).model_copy(update={"prompt": None}), store, None
-            )
-            observe(conversation)
-            app.state.conversation = conversation
-        finally:
-            replacing = False
-        await conversation.start()
-        if conversation.error:
-            raise ValueError(conversation.error)
-
-    async def run_attached(name: str, factory: BridgeFactory, host: BridgeHost) -> None:
-        try:
-            await run_bridge(name, factory, host)
-        finally:
-            # A bridge that stopped (or crashed) no longer drains its queue,
-            # so stop feeding it.
-            if host.events in bridge_events:
-                bridge_events.remove(host.events)
-            conversation.observers.discard(host.events)
-
-    def start_bridges() -> list[asyncio.Task[None]]:
-        names = enabled_bridge_names()
-        if not names:
-            return []
-        if list_approval_requests is None or decide_approval_request is None:
-            logger.warning("Chat bridges need the approval service; none started")
-            return []
-        tasks = []
-        for name, factory in bridge_factories(names).items():
-            host = BridgeHost(
-                conversation=lambda: conversation,
-                start_conversation=lambda: conversation.start(),
-                new_conversation=new_conversation_for_bridge,
-                list_requests=list_approval_requests,
-                decide=decide_approval_request,
-            )
-            bridge_events.append(host.events)
-            tasks.append(asyncio.create_task(run_attached(name, factory, host)))
-        observe(conversation)
-        return tasks
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[Any]:
-        nonlocal conversation, config, store, manager
-        bridge_tasks: list[asyncio.Task[None]] = []
         async with previous_lifespan(app) as state:
             try:
-                workspaces.remember(Path(config.cwd))
-                if config.tutorial:
-                    if config.unrestricted:
-                        raise ValueError("Start the tutorial without --unrestricted")
-                    target = workspaces.target({"tutorial": "email"})
-                    store = ConversationStore(store.path, str(target))
-                    leases.enter_context(store.lease())
-                    workspaces.prepare_email()
-                    config = config.model_copy(
-                        update={
-                            "cwd": str(target),
-                            "prompt": None,
-                            "show_libraries": False,
-                            "bridge": [],
-                        }
-                    )
-                    manager = WorkspaceLibraries(
-                        target,
-                        store.path.parent
-                        / "workspaces"
-                        / hashlib.sha256(config.cwd.encode()).hexdigest(),
-                        ["email"],
-                    )
-                    if activate_workspace:
-                        config = config.model_copy(
-                            update={
-                                "runner_env": {
-                                    **config.runner_env,
-                                    **activate_workspace(target, False),
-                                }
-                            }
-                        )
-                else:
-                    leases.enter_context(store.lease())
-                existing = store.list()
-                saved = (
-                    store.load(existing[0]["id"])
-                    if existing and not config.prompt
-                    else None
-                )
-                Path(config.status_file).unlink(missing_ok=True)
-                conversation = Conversation(selected_config(saved), store, saved)
-                observe(conversation)
-                app.state.conversation = conversation
-                bridge_tasks = start_bridges()
+                sessions.open()
                 yield state
             finally:
-                for task in bridge_tasks:
-                    task.cancel()
-                await asyncio.gather(*bridge_tasks, return_exceptions=True)
-                bridge_events.clear()
-                await conversation.close()
-                if manager and not manager.busy:
-                    manager.discard()
-                leases.close()
+                await sessions.shutdown()
 
     app.router.lifespan_context = lifespan
 
     @app.websocket("/api/chat/acp")
     async def socket(websocket: WebSocket) -> None:
-        nonlocal conversation, config, store, manager, leases
-        nonlocal switching, replacing, attached_tab
         if not authorized(websocket, mutation=True):
             # Accept only to deliver the close code; never send workspace data.
             await websocket.accept()
             await websocket.close(code=1008)
             return
-        previous = attached_tab
-        if previous is None and (switching or replacing):
+        previous = sessions.attached_tab
+        if previous is None and (sessions.switching or sessions.replacing):
             # Mid-replace (a chat bridge's New, say): attaching now would subscribe
             # the tab to the conversation being closed.
             await websocket.accept()
@@ -1510,7 +1621,11 @@ def install_chat(
             return
         if previous is not None:
             # A switch in flight rebinds the attached tab, so a takeover waits.
-            if websocket.query_params.get("takeover") != "1" or switching or replacing:
+            if (
+                websocket.query_params.get("takeover") != "1"
+                or sessions.switching
+                or sessions.replacing
+            ):
                 await websocket.accept()
                 await websocket.close(code=1013, reason="Workspace open in another tab")
                 return
@@ -1524,21 +1639,21 @@ def install_chat(
                 with suppress(RuntimeError, WebSocketDisconnect):
                     await previous.close(code=4001, reason="Opened in another tab")
         await websocket.accept()
-        attached_tab = websocket
+        sessions.attached_tab = websocket
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
-        conversation.subscriber = queue
+        sessions.conversation.subscriber = queue
         await websocket.send_json(
             {
                 "method": "clauz3/restore",
                 "params": {
-                    "history": conversation.history,
-                    **conversation.state(),
+                    "history": sessions.conversation.history,
+                    **sessions.conversation.state(),
                 },
             }
         )
 
         def start() -> asyncio.Task[None]:
-            task = asyncio.create_task(conversation.start())
+            task = asyncio.create_task(sessions.conversation.start())
             task.add_done_callback(
                 lambda task: None if task.cancelled() else task.exception()
             )
@@ -1547,65 +1662,70 @@ def install_chat(
         startup = start()
 
         def idle() -> None:
-            if manager and manager.busy:
+            if sessions.libraries and sessions.libraries.busy:
                 raise ValueError("Wait for the library operation to finish")
             if not startup.done():
                 raise ValueError("Wait for agent startup to finish")
-            if conversation.active():
+            if sessions.conversation.active():
                 raise ValueError(
                     "Wait for the action to finish or press Stop "
                     "before switching conversations"
                 )
 
         def installed_with_dependencies(domains: object) -> list[str]:
-            assert manager is not None
+            assert sessions.libraries is not None
             if not isinstance(domains, list) or not all(
                 isinstance(d, str) for d in domains
             ):
                 raise ValueError("Choose library names from the installed list")
             # Libraries removed since the conversation last ran are dropped.
-            return manager.usable(domains)
+            return sessions.libraries.usable(domains)
 
         async def replace(
             identifier: str | None,
             configure: Callable[[dict[str, Any] | None], ChatConfig],
         ) -> None:
-            nonlocal conversation, startup, replacing
-            replacing = True
+            nonlocal startup
+            sessions.replacing = True
             try:
-                await conversation.close()
+                await sessions.conversation.close()
                 # Load after closing so the record includes the final saved state.
-                saved = store.load(identifier) if identifier else None
-                Path(config.status_file).unlink(missing_ok=True)
+                saved = sessions.store.load(identifier) if identifier else None
+                sessions.reset_status()
                 while not queue.empty():
                     queue.get_nowait()
-                conversation = Conversation(
-                    configure(saved).model_copy(update={"prompt": None}), store, saved
+                sessions.install(
+                    Conversation(
+                        configure(saved).model_copy(update={"prompt": None}),
+                        sessions.store,
+                        saved,
+                    )
                 )
-                observe(conversation)
-                app.state.conversation = conversation
-                if attached_tab is websocket:
-                    conversation.subscriber = queue
+                if sessions.attached_tab is websocket:
+                    sessions.conversation.subscriber = queue
                 await websocket.send_json(
                     {
                         "method": "clauz3/restore",
                         "params": {
-                            "history": conversation.history,
-                            **conversation.state(),
+                            "history": sessions.conversation.history,
+                            **sessions.conversation.state(),
                         },
                     }
                 )
                 startup = start()
             finally:
-                replacing = False
+                sessions.replacing = False
 
         async def send() -> None:
             while True:
                 try:
                     message = await asyncio.wait_for(queue.get(), timeout=0.5)
                 except TimeoutError:
-                    conversation.persist()
-                    message = {"method": "clauz3/state", "params": conversation.state()}
+                    sessions.conversation.persist()
+                    message = {
+                        "method": "clauz3/state",
+                        "params": sessions.conversation.state(),
+                    }
                 await websocket.send_json(message)
 
         sender = asyncio.create_task(send())
@@ -1618,7 +1738,7 @@ def install_chat(
                     message = json.loads(raw)
                     method = message.get("method")
                     if method == "session/prompt":
-                        if manager and manager.busy:
+                        if sessions.libraries and sessions.libraries.busy:
                             raise ValueError("Wait for the library operation to finish")
                         prompt = message.get("params", {}).get("prompt")
                         if not isinstance(prompt, str):
@@ -1626,74 +1746,81 @@ def install_chat(
                         await websocket.send_json(
                             {
                                 "method": "clauz3/queued",
-                                "params": conversation.submit(prompt),
+                                "params": sessions.conversation.submit(prompt),
                             }
                         )
                     elif method == "session/cancel":
                         # Stop ends the turn; the mailbox stays until cleared.
-                        await conversation.close()
+                        await sessions.conversation.close()
                     elif method == "clauz3/queue_clear":
-                        conversation.clear_queue()
+                        sessions.conversation.clear_queue()
                     elif method == "clauz3/queue_resume":
-                        conversation.resume_queue()
+                        sessions.conversation.resume_queue()
                     elif method in {"clauz3/queue_cancel", "clauz3/queue_edit"}:
                         params = message.get("params", {})
                         identifier = str(params.get("id", ""))
                         if method == "clauz3/queue_cancel":
-                            conversation.cancel_queued(identifier)
+                            sessions.conversation.cancel_queued(identifier)
                         else:
                             text = params.get("text")
                             if not isinstance(text, str):
                                 raise ValueError("Expected a text prompt")
-                            conversation.edit_queued(identifier, text)
+                            sessions.conversation.edit_queued(identifier, text)
                     elif method == "clauz3/workspace":
-                        if manager is None or activate_workspace is None:
+                        if (
+                            sessions.libraries is None
+                            or sessions.activate_workspace is None
+                        ):
                             raise ValueError("Workspace switching is unavailable")
-                        if manager.busy or switching:
+                        if sessions.libraries.busy or sessions.switching:
                             raise ValueError("Wait for the library operation to finish")
                         params = message.get("params", {})
-                        destination = workspaces.target(params)
-                        tutorial = workspaces.is_tutorial(destination)
+                        destination = sessions.workspaces.target(params)
+                        tutorial = sessions.workspaces.is_tutorial(destination)
                         reset = params.get("reset") is True
                         if reset and (
                             not tutorial or params.get("confirmReset") is not True
                         ):
                             raise ValueError("Confirm resetting the email tutorial")
-                        if tutorial and config.unrestricted:
+                        if tutorial and sessions.config.unrestricted:
                             raise ValueError(
                                 "Start the tutorial without --unrestricted"
                             )
-                        if str(destination) == config.cwd and not reset:
+                        if str(destination) == sessions.config.cwd and not reset:
                             await websocket.send_json(
                                 {
                                     "method": "clauz3/workspace_changed",
-                                    "params": workspaces.snapshot(config.cwd),
+                                    "params": sessions.workspaces.snapshot(
+                                        sessions.config.cwd
+                                    ),
                                 }
                             )
                             continue
-                        active = not startup.done() or conversation.active()
+                        active = not startup.done() or sessions.conversation.active()
                         if active and params.get("stop") is not True:
                             await websocket.send_json(
                                 {"method": "clauz3/confirm_workspace", "params": params}
                             )
                             continue
-                        next_store = ConversationStore(store.path, str(destination))
+                        next_store = ConversationStore(
+                            sessions.store.path, str(destination)
+                        )
                         next_leases = ExitStack()
-                        if str(destination) != config.cwd:
+                        if str(destination) != sessions.config.cwd:
                             next_leases.enter_context(next_store.lease())
-                        switching = True
+                        sessions.switching = True
                         try:
                             # Acquire the destination before stopping the source.
                             # An already-open destination leaves the source running.
                             if not startup.done():
                                 startup.cancel()
                                 await asyncio.gather(startup, return_exceptions=True)
-                            await conversation.close()
-                            manager.discard()
+                            await sessions.conversation.close()
+                            sessions.libraries.discard()
                             if tutorial:
-                                workspaces.prepare_email(reset=reset)
+                                sessions.workspaces.prepare_email(reset=reset)
                             storage = (
-                                store.path.parent
+                                sessions.store.path.parent
                                 / "workspaces"
                                 / hashlib.sha256(str(destination).encode()).hexdigest()
                             )
@@ -1706,22 +1833,22 @@ def install_chat(
                             if not tutorial and not next_manager.preferences.exists():
                                 next_manager.select(next_manager.installed())
                             runner_env = {
-                                **config.runner_env,
-                                **activate_workspace(destination, reset),
+                                **sessions.config.runner_env,
+                                **sessions.activate_workspace(destination, reset),
                             }
                             # Custom skills and startup prompts belong to the
                             # launching workspace.
-                            config = config.model_copy(
+                            sessions.config = sessions.config.model_copy(
                                 update={
                                     "cwd": str(destination),
                                     "runner_env": runner_env,
                                     "status_file": str(
-                                        Path(config.status_file).with_name(
+                                        Path(sessions.config.status_file).with_name(
                                             f"runs-{uuid4().hex}.json"
                                         )
                                     ),
-                                    "bridge": launch_bridge
-                                    if str(destination) == launch_project
+                                    "bridge": sessions.launch_bridge
+                                    if str(destination) == sessions.launch_project
                                     else [],
                                     "libraries": next_manager.selected,
                                     "prompt": None,
@@ -1729,51 +1856,62 @@ def install_chat(
                                     "show_libraries": False,
                                 }
                             )
-                            if str(destination) != store.project:
-                                leases.close()
-                                leases = next_leases.pop_all()
-                            store, manager = next_store, next_manager
-                            workspaces.remember(destination)
-                            existing = store.list()
-                            saved = store.load(existing[0]["id"]) if existing else None
-                            Path(config.status_file).unlink(missing_ok=True)
+                            if str(destination) != sessions.store.project:
+                                sessions.leases.close()
+                                sessions.leases = next_leases.pop_all()
+                            sessions.store, sessions.libraries = (
+                                next_store,
+                                next_manager,
+                            )
+                            sessions.workspaces.remember(destination)
+                            existing = sessions.store.list()
+                            saved = (
+                                sessions.store.load(existing[0]["id"])
+                                if existing
+                                else None
+                            )
+                            sessions.reset_status()
                             while not queue.empty():
                                 queue.get_nowait()
-                            conversation = Conversation(
-                                selected_config(saved), store, saved
+                            sessions.install(
+                                Conversation(
+                                    sessions.selected_config(saved),
+                                    sessions.store,
+                                    saved,
+                                )
                             )
-                            observe(conversation)
-                            app.state.conversation = conversation
-                            if attached_tab is websocket:
-                                conversation.subscriber = queue
+                            if sessions.attached_tab is websocket:
+                                sessions.conversation.subscriber = queue
                             await websocket.send_json(
                                 {
                                     "method": "clauz3/workspace_changed",
-                                    "params": workspaces.snapshot(config.cwd),
+                                    "params": sessions.workspaces.snapshot(
+                                        sessions.config.cwd
+                                    ),
                                 }
                             )
                             await websocket.send_json(
                                 {
                                     "method": "clauz3/restore",
                                     "params": {
-                                        "history": conversation.history,
-                                        **conversation.state(),
+                                        "history": sessions.conversation.history,
+                                        **sessions.conversation.state(),
                                     },
                                 }
                             )
                             startup = start()
                         finally:
-                            switching = False
+                            sessions.switching = False
                             next_leases.close()
                     elif method == "clauz3/rename":
                         params = message.get("params", {})
-                        store.rename(
+                        sessions.store.rename(
                             str(params.get("id", "")), str(params.get("title", ""))
                         )
                         await websocket.send_json(
                             {
                                 "method": "clauz3/conversations",
-                                "params": {"conversations": store.list()},
+                                "params": {"conversations": sessions.store.list()},
                             }
                         )
                     elif method in {"clauz3/new", "clauz3/select"}:
@@ -1782,69 +1920,73 @@ def install_chat(
                         if method == "clauz3/select":
                             identifier = str(params.get("id", ""))
                             if (
-                                identifier == conversation.identifier
-                                and not conversation.closed
+                                identifier == sessions.conversation.identifier
+                                and not sessions.conversation.closed
                             ):
                                 continue
-                            selected = store.load(identifier)
-                            adapter = await adapter_check(
+                            selected = sessions.store.load(identifier)
+                            adapter = await sessions.adapter_check(
                                 selected["state"].get("agent", "claude")
                             )
                             await replace(
-                                identifier, partial(selected_config, adapter=adapter)
+                                identifier,
+                                partial(sessions.selected_config, adapter=adapter),
                             )
                             continue
-                        requested_agent = params.get("agent", config.agent)
+                        requested_agent = params.get("agent", sessions.config.agent)
                         providers.provider(requested_agent)
                         providers.check_mode(
-                            requested_agent, config.unrestricted, browser_ui=True
+                            requested_agent,
+                            sessions.config.unrestricted,
+                            browser_ui=True,
                         )
                         domains = (
                             None
-                            if manager is None or params.get("domains") is None
+                            if sessions.libraries is None
+                            or params.get("domains") is None
                             else installed_with_dependencies(params["domains"])
                         )
                         # What this New would start with, stale defaults dropped.
                         target = (
                             None
-                            if manager is None
-                            else manager.usable(manager.selected)
+                            if sessions.libraries is None
+                            else sessions.libraries.usable(sessions.libraries.selected)
                             if domains is None
                             else domains
                         )
                         if (
-                            requested_agent == conversation.config.agent
-                            and not conversation.turn
-                            and not conversation.ended
+                            requested_agent == sessions.conversation.config.agent
+                            and not sessions.conversation.turn
+                            and not sessions.conversation.ended
                             # A chat that cannot start (e.g. a mode refusal)
                             # is never reused, so New always recovers.
-                            and not conversation.config.startup_error
-                            and not conversation.history_limited
+                            and not sessions.conversation.config.startup_error
+                            and not sessions.conversation.history_limited
                             and (
-                                manager is None
+                                sessions.libraries is None
                                 or target is not None
-                                and target == conversation.config.libraries
-                                and manager.fingerprint(target)
-                                == conversation.config.library_fingerprint
+                                and target == sessions.conversation.config.libraries
+                                and sessions.libraries.fingerprint(target)
+                                == sessions.conversation.config.library_fingerprint
                             )
                         ):
                             # Repeated New clicks should not fill the sidebar
                             # with unused chats. A changed selection still starts
                             # a new agent with freshly constructed authority.
                             continue
-                        if requested_agent != config.agent:
+                        if requested_agent != sessions.config.agent:
                             # Refuse an unavailable runtime before stopping this chat.
                             candidate = providers.command(requested_agent)
                             providers.check_runtime(
-                                requested_agent, candidate, config.unrestricted
+                                requested_agent, candidate, sessions.config.unrestricted
                             )
-                        adapter = await adapter_check(requested_agent)
+                        adapter = await sessions.adapter_check(requested_agent)
                         if adapter:
                             raise ValueError(adapter)
                         await replace(
                             None,
                             partial(
-                                selected_config,
+                                sessions.selected_config,
                                 domains=domains,
                                 agent=requested_agent,
                                 adapter=adapter,
@@ -1852,22 +1994,23 @@ def install_chat(
                         )
                     elif method == "clauz3/libraries":
                         idle()
-                        if manager is None:
+                        if sessions.libraries is None:
                             raise ValueError("Library management is unavailable")
                         params = message.get("params", {})
                         domains = installed_with_dependencies(params.get("domains"))
-                        current = conversation.config.libraries
+                        current = sessions.conversation.config.libraries
                         files_unchanged = (
-                            not conversation.config.libraries_changed
-                            and unchanged(
-                                current, conversation.config.library_fingerprint
+                            not sessions.conversation.config.libraries_changed
+                            and sessions.unchanged(
+                                current,
+                                sessions.conversation.config.library_fingerprint,
                             )
                         )
                         added = sorted(set(domains) - set(current))
                         removed = sorted(set(current) - set(domains))
                         if not added and not removed and files_unchanged:
                             continue
-                        started = conversation.turn > 0
+                        started = sessions.conversation.turn > 0
                         widening = bool(added) or not files_unchanged
                         if started and widening and params.get("confirm") is not True:
                             await websocket.send_json(
@@ -1882,11 +2025,13 @@ def install_chat(
                                 }
                             )
                             continue
-                        adapter = await adapter_check(conversation.config.agent)
+                        adapter = await sessions.adapter_check(
+                            sessions.conversation.config.agent
+                        )
                         await replace(
-                            conversation.identifier,
+                            sessions.conversation.identifier,
                             partial(
-                                selected_config,
+                                sessions.selected_config,
                                 domains=domains,
                                 accept_changes=True,
                                 pause=started and widening,
@@ -1903,16 +2048,18 @@ def install_chat(
                                     else []
                                 ),
                             ]
-                            conversation.library_changes += changes
-                            conversation.publish(
+                            sessions.conversation.library_changes += changes
+                            sessions.conversation.publish(
                                 {
                                     "method": "clauz3/libraries_changed",
                                     "params": {
                                         "added": added,
                                         "removed": removed,
                                         "updated": not files_unchanged,
-                                        "paused": conversation.config.approvals_paused,
-                                        "turn": conversation.turn,
+                                        "paused": (
+                                            sessions.conversation.config.approvals_paused
+                                        ),
+                                        "turn": sessions.conversation.turn,
                                     },
                                 }
                             )
@@ -1926,12 +2073,12 @@ def install_chat(
             pass
         except RuntimeError:
             # Another tab took over and closed this socket.
-            if attached_tab is websocket:
+            if sessions.attached_tab is websocket:
                 raise
         finally:
-            if attached_tab is websocket:
-                attached_tab = None
-                conversation.subscriber = None
+            if sessions.attached_tab is websocket:
+                sessions.attached_tab = None
+                sessions.conversation.subscriber = None
             sender.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await sender
