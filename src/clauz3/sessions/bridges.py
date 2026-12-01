@@ -41,6 +41,9 @@ from clauz3.approvals.decisions import Decision
 
 ENTRY_POINT_GROUP = "clauz3.bridges"
 BRIDGES_ENV = "CLAUZ3_BRIDGES"
+DEFAULT_SESSION = "browser"
+"""The session key of the browser's conversation, which a bridge's own host
+serves."""
 
 logger = logging.getLogger(__name__)
 
@@ -107,12 +110,16 @@ class BridgeConversation(Protocol):
 
 @dataclass
 class BridgeHost:
-    """What the session server offers a bridge.
+    """What the session server offers a bridge, for one session.
 
-    ``events`` receives every message the active conversation publishes (the
-    same stream the browser tab gets), including across conversation
-    replacements. It is unbounded, so a slow bridge never loses a
-    ``clauz3/turn_end``.
+    The host a bridge's factory receives serves the browser's session
+    (``DEFAULT_SESSION``). ``session(key)`` returns the host of another
+    session, opening it if needed.
+
+    ``events`` receives every message the session's conversation publishes
+    (for the browser's session, the same stream the browser tab gets),
+    including across conversation replacements. It is unbounded, so a slow
+    bridge never loses a ``clauz3/turn_end``.
     """
 
     conversation: Callable[[], BridgeConversation]
@@ -123,6 +130,21 @@ class BridgeHost:
     list_requests: Callable[[], list[dict[str, Any]]]
     decide: DecideRequest
     events: asyncio.Queue[dict[str, Any]] = field(default_factory=asyncio.Queue)
+    key: str = DEFAULT_SESSION
+    open_session: Callable[[str], BridgeHost] | None = None
+
+    def session(self, key: str) -> BridgeHost:
+        """The host for the session ``key``, which the bridge chooses.
+
+        Opens the session if it is new, without starting its agent: call
+        ``start_conversation()`` for that. The same key always returns the
+        same host, so its ``events`` queue is read in one place. Raises
+        ``ValueError`` for a key the server refuses, or when the server holds
+        only one session.
+        """
+        if self.open_session is None:
+            raise ValueError("This server holds only one session")
+        return self.open_session(key)
 
     def decide_request(
         self, request_id: str, decision: Decision, *, shown: Mapping[str, object]

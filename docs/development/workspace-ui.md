@@ -6,11 +6,14 @@
 conversation. It follows AmiGO3's browser/WebSocket/ACP-stdio architecture and
 server-owned process lifetime; the implementation lives in `sessions/chat.py`
 and packaged `sessions/web/` assets. There is no frontend build step.
-`SessionManager` in `chat.py` owns the server's one live conversation and the
-state around it: the project lease, the conversation store, the library
-manager, the attached tab and the running chat bridges. `install_chat` serves
-that state over HTTP and the WebSocket. Issue #66 plans how it grows to many
-sessions.
+`SessionManager` in `chat.py` owns the server's live conversations and the
+state around them: the project lease, the conversation store, the library
+manager, the attached tab and the running chat bridges. It holds one
+conversation per session key; the browser's key is `browser`, and chat bridges
+open others (see [Write a chat bridge](../how-to/chat-bridges.md#sessions)).
+`install_chat` serves the browser's session over HTTP and the WebSocket.
+Issue #66 plans the remaining steps: per-session run state and approvals,
+workspace isolation, routing and a gateway mode.
 
 ```text
 Browser ── WebSocket ── Session host ── ACP/stdio ── Selected agent

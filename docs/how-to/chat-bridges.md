@@ -64,12 +64,18 @@ def create_bridge(host: BridgeHost) -> ExampleBridge:
 
 | Member | Use |
 | --- | --- |
-| `events` | An unbounded queue of everything the active conversation publishes: `clauz3/user`, `session/update`, `clauz3/turn_end`, `clauz3/notice`, `clauz3/state`. It follows the session across New and conversation switches. |
-| `conversation()` | The active conversation: `submit(text)`, `clear_queue()`, `resume_queue()`, `state()`, `turn`, `close()`. `submit` queues the message in the conversation's mailbox (see below). |
+| `key` | The session this host serves. A bridge's factory gets the host of the browser's session, `browser`. |
+| `session(key)` | The host of another session, opened if it is new. See [Sessions](#sessions). |
+| `events` | An unbounded queue of everything the session's conversation publishes: `clauz3/user`, `session/update`, `clauz3/turn_end`, `clauz3/notice`, `clauz3/state`. It follows the session across New and conversation switches. |
+| `conversation()` | The session's live conversation: `submit(text)`, `clear_queue()`, `resume_queue()`, `state()`, `turn`, `close()`. `submit` queues the message in the conversation's mailbox (see below). |
 | `start_conversation()` | Start the agent if it is not running yet. |
-| `new_conversation()` | Start a fresh conversation with the browser's New guards. Raises `ValueError` with a message for the operator while a browser tab has the workspace open, an action is running, or a workspace or library operation is in progress. |
+| `new_conversation()` | Start a fresh conversation with the browser's New guards. Raises `ValueError` with a message for the operator while a browser tab has the workspace open (for the browser's session), the session's action is running, or a workspace or library operation is in progress. |
 | `list_requests()` | The approval requests, as the web UI sees them. |
 | `decide_request(id, decision, shown=...)` | Record a person's decision (`approved_once`, `approved_remember`, `rejected`, ...; never an automatic one). `shown` holds the request fields the operator saw. It must include `program_sha256`, which the receipt binds, and usually also has `program`, `guarantees` and `coverage`. The service checks them, and that the request is still undecided, under the lock that signs the receipt. Otherwise it raises `DecisionRefused` with a `status` of 404, 409 or 400. It may write the profile store, so call it with `asyncio.to_thread` from async code. |
+
+Every member except `list_requests` and `decide_request` acts on the host's
+own session. The approval requests are the server's, whichever session made
+them (see [Sessions](#sessions)).
 
 The helpers in `clauz3.approvals.descriptions` (`coverage_detail`,
 `COVERAGE_LABEL`, `coverage_severity`) render coverage the way the web UI
@@ -102,6 +108,56 @@ conversation is stopped. Stop (`close()`) keeps the queue; call
 failed with an agent error, is held (`state()["queueHeld"]`) until the next
 `submit` or a `resume_queue()`. Approval decisions never go through the
 mailbox.
+
+## Sessions
+
+A session server holds one conversation per *session key*. The browser's
+session has the key `browser`, and the host a bridge's factory receives
+serves it, so a bridge that only follows the browser needs nothing more. A
+bridge that serves several threads or channels asks for a host per key:
+
+```python
+thread = self.host.session(f"slack:{team}/{channel}/{thread_ts}")
+await thread.start_conversation()
+queued = thread.conversation().submit(text)
+```
+
+The key is opaque to the server: the bridge chooses it, so that one thread
+always reaches the same session. It may be any text of 1 to 256 characters.
+`session(key)` opens a new session with a fresh conversation, but does not
+start its agent; `start_conversation()` does. Asking again for the same key
+returns the same host, whose `events` queue follows that session only,
+across its New. `new_conversation()` on a host replaces only that host's
+session's conversation; other sessions keep running. A conversation opened
+for another session is saved in the workspace's conversation list like the
+browser's, and the browser refuses to open one while its session holds it.
+
+Each session has its own mailbox, with the semantics
+[above](#sending-while-the-agent-is-busy), and its own run-status file.
+Until sessions get their own workspaces, they share the browser's workspace,
+so they take turns: a session's queued message waits while another session's
+turn or program run is going, and starts once that finishes. It is queued, never refused, as
+`submit` returns. Stop (`close()`) and decisions never wait.
+
+The server caps how many agent processes run at once, across the browser's
+session and every other: `clauz3 ui --max-sessions N`, 4 by default. A
+session that starts past the cap stops with an error in `state()["error"]`,
+and `new_conversation()` raises `ValueError` with that message; stop another
+session, then call `new_conversation()` again.
+
+What the sessions still share, for now:
+
+- **The library selection.** The approval service authorizes one set of
+  libraries, set by the browser's conversation. A new conversation in
+  another session takes that set. While another session's agent runs, the
+  browser refuses to switch workspace, apply library changes or start a
+  conversation with other libraries. If the browser's conversation pauses
+  automatic approvals after its libraries changed, the pause applies to every
+  session.
+- **Approval requests.** `list_requests()` lists every request in the
+  server, and a request does not yet name the session that made it. Because
+  sessions take turns, the requests pending at any moment come from the
+  session that is running.
 
 ## Responsibilities
 

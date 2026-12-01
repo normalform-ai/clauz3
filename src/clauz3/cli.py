@@ -202,6 +202,16 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="allow providers whose native tools can bypass Clauz3 approval",
     )
+    ui.add_argument(
+        "--max-sessions",
+        type=_positive_int,
+        default=None,
+        metavar="N",
+        help=(
+            "most agent sessions (the browser's and chat bridges') running at "
+            "once (default: 4)"
+        ),
+    )
     ui.set_defaults(handler=_start, browser_ui=True)
     resume = subparsers.add_parser(
         "resume", help="resume a managed session with a fresh approval service"
@@ -691,6 +701,7 @@ def _start(args: argparse.Namespace) -> int:
             browser_ui=getattr(args, "browser_ui", False),
             tutorial=getattr(args, "tutorial", False),
             approver_key_fd=args.approver_key_fd,
+            max_sessions=getattr(args, "max_sessions", None),
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
