@@ -56,11 +56,10 @@ Failed sign-ins are logged with the phone's address (never what it sent),
 counted in the sheet, and limited: after 5 failures in a minute an address is
 refused for the rest of that minute.
 
-Browsers scope cookies by host, not port. A phone that signed in at
-`192.168.1.23:8765` also sends its session cookie to any other web server it
-opens at `192.168.1.23`, such as a preview server an agent started on
-`0.0.0.0:3000`, and that server could replay it. Don't browse other servers on
-this computer from a signed-in phone, or stop remote control first.
+Programs on this computer cannot pass as a phone. The LAN listener refuses any
+connection from an address this computer owns, on any interface, so a program
+that reads the terminal QR code or the copied link still cannot sign in with
+it. Each phone session also works only from the address that redeemed it.
 
 ## The credential and your terminal
 

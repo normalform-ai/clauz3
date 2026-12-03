@@ -158,16 +158,35 @@ def bind_listener(host: str, port: int) -> socket.socket:
 
 
 def is_same_host(client: str, lan_host: str) -> bool:
-    """Whether ``client`` is this computer: loopback or its own LAN address.
+    """Whether ``client`` is an address of this computer, on any interface.
+
+    Ownership, not equality with one address: a program here could connect
+    from docker0, a VPN tunnel or a second network card. An address this
+    host can bind is its own. Anything that is not an IP address is refused
+    as if it were local.
 
     >>> is_same_host("127.0.0.1", "192.168.1.23"), is_same_host("::1", "10.0.0.2")
     (True, True)
-    >>> is_same_host("192.168.1.23", "192.168.1.23")
-    True
-    >>> is_same_host("192.168.1.40", "192.168.1.23")
+    >>> is_same_host("192.0.2.77", "192.168.1.23")  # a documentation address
     False
+    >>> is_same_host("not-an-address", "192.168.1.23")
+    True
     """
-    return client == lan_host or ipaddress.ip_address(client).is_loopback
+    if client == lan_host:
+        return True
+    try:
+        address = ipaddress.ip_address(client)
+    except ValueError:
+        return True
+    if address.is_loopback:
+        return True
+    family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+    with socket.socket(family, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.bind((client, 0))
+        except OSError:  # EADDRNOTAVAIL: some other machine's address
+            return False
+    return True
 
 
 def new_credential() -> str:
@@ -344,6 +363,8 @@ class RemoteControl:
             active, self._active = self._active, None
             self._error = None
             self._failures.clear()
+            self.failed_attempts = 0
+            self.last_failure_from = None
             if active is None:
                 return
             active.server.close()

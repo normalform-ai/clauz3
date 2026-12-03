@@ -6,6 +6,7 @@ pins use a private address from the injected resolver, so no test depends on
 this machine's network.
 """
 
+import ipaddress
 import json
 import logging
 import socket
@@ -703,3 +704,25 @@ def test_a_phone_cookie_is_no_credential_on_loopback(workspace: Service) -> None
     # The phone itself, on the LAN listener, still works.
     with workspace.lan(cookies=jar) as phone:
         assert phone.get("/api/requests").status_code == 200
+
+
+def test_any_address_this_host_owns_counts_as_same_host() -> None:
+    from clauz3.approvals.remote import is_same_host
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+        except OSError:
+            pytest.skip("no network route to find a non-loopback local address")
+        local = probe.getsockname()[0]
+    if ipaddress.ip_address(local).is_loopback:
+        pytest.skip("no non-loopback local address")
+    # Not the LAN address the listener uses, but still this computer.
+    assert is_same_host(local, "10.255.0.1")
+    assert not is_same_host("192.0.2.77", "10.255.0.1")
+
+
+def test_stop_clears_the_failed_attempt_count(service: Service) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    _sign_in(service, "wrong-" + key)
+    assert service.manage("stop").json()["failed_attempts"] == 0
