@@ -48,8 +48,10 @@ globalThis.clauz3Remote = (() => {
       $("remote-action").hidden = v.managed;
       $("remote-managed").hidden = !v.managed;
     }
-    async function refresh() {
-      const response = await fetch("/api/remote", { cache: "no-store" });
+    // The badge needs only the state; the open sheet asks for the code too.
+    async function refresh(details = true) {
+      const query = details ? "?details=1" : "";
+      const response = await fetch(`/api/remote${query}`, { cache: "no-store" });
       if (!response.ok) return false;
       snapshot = await response.json();
       // The server knows whether this page came through remote control; the
@@ -64,7 +66,7 @@ globalThis.clauz3Remote = (() => {
     toggle.addEventListener("click", async () => {
       if (!(await refresh())) return;
       sheet.showModal();
-      timer = setInterval(refresh, 5000);
+      timer = setInterval(() => refresh(), 5000);
     });
     sheet.addEventListener("close", () => clearInterval(timer));
     $("remote-close").addEventListener("click", () => sheet.close());
@@ -94,7 +96,7 @@ globalThis.clauz3Remote = (() => {
       $("remote-copy").textContent = "Copied";
       setTimeout(() => ($("remote-copy").textContent = "Copy link"), 1500);
     });
-    refresh();
+    refresh(false);
   }
   if (globalThis.document) install();
   return { view, failure, install };

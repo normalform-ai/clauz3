@@ -110,14 +110,19 @@ def _serve(*, same_host: bool = False, **app_options: Any) -> Iterator[Service]:
     )
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     remote.attach(server)
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]})
+    thread = threading.Thread(
+        target=server.run, kwargs={"sockets": [listener]}, daemon=True
+    )
     thread.start()
-    while not server.started:
-        time.sleep(0.01)
-    yield Service(port, remote, lan_ports, server, thread)
-    server.should_exit = True
-    thread.join(10)
-    listener.close()
+    try:
+        while not server.started:
+            time.sleep(0.01)
+        yield Service(port, remote, lan_ports, server, thread)
+    finally:
+        # Also when a test fails: a live server thread would hang pytest.
+        server.should_exit = True
+        thread.join(10)
+        listener.close()
 
 
 @pytest.fixture
@@ -726,3 +731,30 @@ def test_stop_clears_the_failed_attempt_count(service: Service) -> None:
     key = _key(service.manage("start").json()["share_url"])
     _sign_in(service, "wrong-" + key)
     assert service.manage("stop").json()["failed_attempts"] == 0
+
+
+def test_a_lone_surrogate_key_is_a_counted_failure(service: Service) -> None:
+    service.manage("start")
+    with service.lan() as phone:
+        response = phone.post(
+            "/ui/remote/session",
+            content=b'{"key": "\\ud800"}',
+            headers={
+                "Origin": f"http://{LAN}:{service.port}",
+                "Content-Type": "application/json",
+            },
+        )
+    assert response.status_code == 401
+    assert service.remote.snapshot(manage=True)["failed_attempts"] == 1
+
+
+def test_the_badge_status_omits_the_share_url(service: Service) -> None:
+    service.manage("start")
+    bearer = {"Authorization": f"Bearer {DECIDE}"}
+    badge = httpx.get(f"{service.local}/api/remote", headers=bearer, trust_env=False)
+    assert badge.json()["state"] == "running"
+    assert badge.json()["share_url"] is None and badge.json()["qr"] is None
+    sheet = httpx.get(
+        f"{service.local}/api/remote?details=1", headers=bearer, trust_env=False
+    )
+    assert sheet.json()["share_url"].startswith(f"http://{LAN}")

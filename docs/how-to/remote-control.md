@@ -39,8 +39,9 @@ On the phone the workspace works as it does on the computer, at phone width:
 
 ## Who may decide
 
-**A phone that has scanned the code can approve and reject actions, exactly as
-you can at the computer**, until you stop remote control. The sheet says so.
+**A phone that has scanned the code can do what you can at the computer**:
+approve and reject actions, prompt the agent, browse the workspace's files,
+and switch workspaces and libraries, until you stop remote control. The sheet says so.
 Treat the code and the link like a password.
 
 What a phone cannot do:
@@ -56,10 +57,11 @@ Failed sign-ins are logged with the phone's address (never what it sent),
 counted in the sheet, and limited: after 5 failures in a minute an address is
 refused for the rest of that minute.
 
-Programs on this computer cannot pass as a phone. The LAN listener refuses any
-connection from an address this computer owns, on any interface, so a program
-that reads the terminal QR code or the copied link still cannot sign in with
-it. Each phone session also works only from the address that redeemed it.
+The LAN listener refuses any connection from an address this computer owns,
+on any interface, so a program here that reads the terminal QR code or the
+copied link cannot sign in with it. A container, VM or network namespace with
+addresses of its own looks like another device, so don't run untrusted agents
+in one while remote control is on. Each phone session also works only from the address that redeemed it.
 
 ## The credential and your terminal
 
@@ -85,7 +87,7 @@ For an untrusted network, use [Tailscale](https://tailscale.com/kb/1312/serve)
 instead of remote control:
 
 ```bash
-clauz3 ui --allowed-host mymac.tail1234.ts.net
+clauz3 ui --port 8765 --allowed-host mymac.tail1234.ts.net
 tailscale serve --bg 8765
 ```
 

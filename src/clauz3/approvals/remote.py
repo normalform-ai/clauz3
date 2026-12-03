@@ -257,11 +257,12 @@ class RemoteControl:
         """Serve LAN connections with ``server`` (a ``uvicorn.Server``)."""
         self._server = server
 
-    def snapshot(self, *, manage: bool) -> dict[str, object]:
+    def snapshot(self, *, manage: bool, reveal: bool = True) -> dict[str, object]:
         """What the Remote control sheet shows.
 
-        Only a loopback page (``manage``) gets the share URL and its QR: a
-        phone already holds the credential and cannot start or stop.
+        Only a loopback page (``manage``) gets the share URL and its QR, and
+        only when it asks to ``reveal`` them (the open sheet): a phone already
+        holds the credential and cannot start or stop.
         """
         active = self._active
         url = share_url(active.host, self.port, active.key) if active else None
@@ -270,8 +271,8 @@ class RemoteControl:
             "error": self._error,
             "manage": manage,
             "origin": http_origin(active.host, self.port) if active else None,
-            "share_url": url if manage else None,
-            "qr": qr_data_uri(url) if manage and url else None,
+            "share_url": url if manage and reveal else None,
+            "qr": qr_data_uri(url) if manage and reveal and url else None,
             "failed_attempts": self.failed_attempts,
             "last_failure_from": self.last_failure_from,
         }
@@ -409,7 +410,10 @@ class RemoteControl:
             self._failures[client] = recent
         if len(recent) >= MAX_FAILURES:
             raise TooManyAttempts
-        if not secrets.compare_digest(key.encode(), active.key.encode()):
+        # surrogatepass: a lone surrogate in the posted JSON is a wrong key,
+        # not a 500 that skips the failure count.
+        sent = key.encode("utf-8", "surrogatepass")
+        if not secrets.compare_digest(sent, active.key.encode()):
             recent.append(now)
             self._failures[client] = recent
             self.failed_attempts += 1

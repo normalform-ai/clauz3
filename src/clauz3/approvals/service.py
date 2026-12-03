@@ -946,12 +946,15 @@ def _install_remote_control(
     @app.get("/api/remote")
     def remote_status(
         request: Request,
+        details: bool = False,
         authorization: str | None = Header(default=None),
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> Response:
         check_approver(authorization, session, request.scope)
+        # The share URL (the credential) only for the open sheet, not for
+        # every workspace tab's status badge.
         return JSONResponse(
-            remote.snapshot(manage=loopback(request)),
+            remote.snapshot(manage=loopback(request), reveal=details),
             headers={"Cache-Control": "no-store"},
         )
 
