@@ -8,6 +8,7 @@
     selected = [],
     active = [],
     mockDeclarations = {},
+    problems = {},
     credentials = {},
     state = {},
     busy = false,
@@ -273,6 +274,15 @@
       if (badge) tags.append(badge);
     }
     if (tags.children.length) card.append(tags);
+    // A library that cannot be loaded refuses every program while selected.
+    for (const message of [
+      ...(library.warnings || []),
+      ...(isInstalled ? library.domains.map((d) => problems[d]).filter(Boolean) : []),
+    ]) {
+      const notice = text("p", message, "library-problem");
+      notice.setAttribute("role", "alert");
+      card.append(notice);
+    }
     for (const manifest of library.manifests || []) {
       const overview = text("details", "", "library-overview");
       overview.append(text("summary", library.domains.length > 1 ? `About ${manifest.title}` : "About this library"), text("p", manifest.description, "library-overview-description"));
@@ -397,6 +407,8 @@
       label.append(name);
       if (!installed.includes(domain))
         label.append(text("span", "not installed", "library-meta"));
+      else if (problems[domain])
+        label.append(text("span", "cannot be loaded", "library-problem"));
       else if (check.checked !== was)
         label.append(
           text("span", check.checked ? "will be added" : "will be removed", "change"),
@@ -439,6 +451,7 @@
       $("library-count").textContent = installed.length ? String(installed.length) : "";
       active = result.active;
       mockDeclarations = result.mockDeclarations || {};
+      problems = result.problems || {};
       credentials = result.credentials || {};
       selected = result.selected;
       renderChips();

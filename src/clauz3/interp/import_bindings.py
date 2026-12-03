@@ -273,11 +273,7 @@ def plan_import(name: str, *, import_roots: Iterable[Path]) -> ImportPlan:
     a :func:`resolution_phase`, the plan for a name and its resolved search
     window is computed once; outside one, every call searches afresh.
     """
-    entries = tuple(
-        path
-        for path in [*(str(root) for root in import_roots), *sys.path]
-        if type(path) is str
-    )
+    entries = _entries(import_roots)
     phase = _current_phase()
     search_paths = _search_window(entries, phase)
     key = (name, search_paths)
@@ -287,6 +283,45 @@ def plan_import(name: str, *, import_roots: Iterable[Path]) -> ImportPlan:
     if phase is not None:
         phase.plans[key] = plan
     return plan
+
+
+def require_python_importable(name: str, import_roots: Iterable[Path]) -> None:
+    """Check that a trusted-layer module exists as Python itself would find it.
+
+    Trusted modules are imported by Python, under the package their directory
+    names, so a ``tools.<domain>`` import inside a layer installed under
+    ``cz3tools/`` does not reach it. Unlike :func:`plan_import`, this does not
+    apply the ``cz3tools``/``tools`` alias that untrusted entries get.
+
+    >>> require_python_importable("tools.nowhere.trusted", [])
+    Traceback (most recent call last):
+    ...
+    ModuleNotFoundError: No module named 'tools.nowhere.trusted'
+    """
+    search_paths = _search_window(_entries(import_roots), None)
+    _plan_chain(name, list(search_paths), requested=name)
+
+
+def finds_top_level(name: str, import_roots: Iterable[Path]) -> bool:
+    """Whether the standard finders find top-level ``name`` on the import roots.
+
+    The roots come ahead of ``sys.path``, as when the prover loads a layer.
+
+    >>> finds_top_level("os", [])
+    True
+    >>> finds_top_level("not_a_real_module_anywhere", [])
+    False
+    """
+    return _find_spec(name, _search_window(_entries(import_roots), None)) is not None
+
+
+def _entries(import_roots: Iterable[Path]) -> tuple[str, ...]:
+    """Import roots ahead of ``sys.path``, as the prover and runner search."""
+    return tuple(
+        path
+        for path in [*(str(root) for root in import_roots), *sys.path]
+        if type(path) is str
+    )
 
 
 def _search_window(entries: tuple[str, ...], phase: _Phase | None) -> tuple[str, ...]:

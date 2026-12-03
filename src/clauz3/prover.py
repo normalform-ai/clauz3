@@ -2,6 +2,7 @@ import ast
 import importlib
 import inspect
 import sys
+import traceback
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -36,6 +37,7 @@ from clauz3.imports_policy import (
 )
 from clauz3.interp.library_origins import validate_trusted_module
 from clauz3.layer_state import LayerImage, LayerStateError, selected_layer
+from clauz3.libraries.health import broken_library_message
 from clauz3.libraries.layout import (
     LayoutError,
     alternate_tools_module,
@@ -927,6 +929,19 @@ def _load_trusted_modules(
             raise ProverConfigError(
                 f"cannot import trusted module {module_name!r} from {path}: {exc}"
             ) from exc
+        except ImportError as exc:
+            # The whole selected layer is loaded for every program, so name
+            # the library at fault rather than leave a bare module name.
+            root = next(r for r in trusted_root_list if path.is_relative_to(r))
+            # Name the file holding the failing import, which may be a module
+            # this one imports, not the one the loop reached first.
+            inner = [
+                frame_path
+                for frame in traceback.extract_tb(exc.__traceback__)
+                if (frame_path := Path(frame.filename).resolve()).is_relative_to(root)
+            ]
+            failing = inner[-1] if inner else path
+            raise ProverConfigError(broken_library_message(root, failing, exc)) from exc
         _require_loaded_from(module, path)
         check_condition_signatures(module)
     return loaded

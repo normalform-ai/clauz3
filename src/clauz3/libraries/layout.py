@@ -151,6 +151,38 @@ def trusted_dirs(tools: Path) -> list[Path]:
     return accepted
 
 
+def layer_location(trusted_root: Path) -> tuple[str, str]:
+    """The package directory (``cz3tools`` or ``tools``) and domain of a layer.
+
+    >>> layer_location(Path("/p/.clauz3/cz3tools/slack/trusted"))
+    ('cz3tools', 'slack')
+    >>> layer_location(Path("/p/.clauz3/tools/acme/lims/trusted"))
+    ('tools', 'acme/lims')
+    >>> layer_location(Path("/elsewhere/lims/trusted"))
+    ('', 'lims')
+    """
+    domain = trusted_root.parent
+    for depth, parent in enumerate(domain.parents):
+        if depth < MAX_DOMAIN_DEPTH and parent.name in TOOLS_PACKAGES:
+            return parent.name, domain.relative_to(parent).as_posix()
+    return "", domain.name
+
+
+def source_files(directory: Path) -> list[Path]:
+    """Files below ``directory`` other than Python's bytecode caches, sorted.
+
+    A ``tools/`` left behind by a migration to ``cz3tools/`` often holds only
+    ``__pycache__``; it is not a second layer.
+    """
+    return sorted(
+        path
+        for path in directory.rglob("*")
+        if path.is_file()
+        and path.suffix != ".pyc"
+        and "__pycache__" not in path.relative_to(directory).parts
+    )
+
+
 def has_symlink_component(path: Path, base: Path) -> bool:
     """True if ``path`` is, or is reached through, a symlink below ``base``.
 

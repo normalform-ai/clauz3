@@ -36,6 +36,7 @@ from clauz3.credentials import (
     delete_credential,
     set_credential,
 )
+from clauz3.libraries.health import library_problems
 from clauz3.libraries.install import InstallError
 from clauz3.libraries.workspace import WorkspaceLibraries
 from clauz3.sessions import providers
@@ -104,6 +105,8 @@ class ChatConfig(BaseModel):
     libraries_changed: bool = False
     # Defaults dropped because they are no longer installed; reported once.
     dropped_libraries: list[str] = []
+    # Selected libraries that cannot be loaded; every program is refused.
+    library_problems: list[str] = []
     manage_libraries: bool = False
     show_libraries: bool = False
     libraries: list[str] = []
@@ -758,6 +761,11 @@ class Conversation:
                         },
                         retain=False,
                     )
+                for problem in self.config.library_problems:
+                    self.publish(
+                        {"method": "clauz3/notice", "params": {"text": problem}},
+                        retain=False,
+                    )
                 if self.config.prompt:
                     self.submit(self.config.prompt)
                 # A message queued during startup runs now; a restored
@@ -1286,6 +1294,9 @@ class SessionManager:
                     "library_fingerprint": fingerprint,
                     "approvals_paused": paused,
                     "dropped_libraries": dropped,
+                    "library_problems": list(
+                        library_problems(manager.project, domains).values()
+                    ),
                     "bridge": bridge,
                     "prompt": None if saved else self.config.prompt,
                 }
