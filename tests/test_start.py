@@ -1,8 +1,10 @@
 """Launcher lifecycle and real MCP → runner → signed approval integration."""
 
+import contextlib
 import errno
 import json
 import os
+import queue
 import select
 import shutil
 import signal
@@ -1298,3 +1300,154 @@ def test_the_terminal_is_handed_over_only_from_the_foreground(
     monkeypatch.setattr(sys, "stdin", _Stdin(tty))
     monkeypatch.setattr(os, "tcgetpgrp", tcgetpgrp)
     assert launcher._foreground_terminal() is expected
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(shutil.which("pgrep") is None, reason="needs pgrep")
+def test_background_ui_stops_cleanly_on_sigterm(project: Path, tmp_path: Path) -> None:
+    """``clauz3 ui &`` ignores SIGINT, so it says to use ``kill``, and SIGTERM
+    stops the launcher, the service and the agent it started."""
+    from websockets.sync.client import connect
+    from websockets.typing import Origin
+
+    agent_pid = tmp_path / "agent.pid"
+    fixture = Path(__file__).parent / "fixtures/workspace_agent.py"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("claude", "claude-agent-acp"):
+        script = bin_dir / name
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import os, runpy, sys\n"
+            "if sys.argv[1:] == ['--version']:\n"
+            "    print('0.89.1')\n"
+            "    raise SystemExit(0)\n"
+            f"open({str(agent_pid)!r}, 'w').write(str(os.getpid()))\n"
+            f"runpy.run_path({str(fixture)!r}, run_name='__main__')\n"
+        )
+        script.chmod(0o700)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    # As a non-interactive shell starts a background job: SIGINT ignored,
+    # which survives exec. (preexec_fn is unsafe in a threaded process.)
+    background = (
+        "import os, signal, sys\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "os.execv(sys.executable, "
+        "[sys.executable, '-m', 'clauz3', 'ui', '--no-browser'])\n"
+    )
+    ui = subprocess.Popen(
+        [sys.executable, "-c", background],
+        cwd=project,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    stderr = ui.stderr
+    assert stderr is not None
+    # A reader thread, so a stalled launcher fails the test instead of hanging.
+    lines: queue.Queue[str] = queue.Queue()
+
+    def read() -> None:
+        for line in stderr:
+            lines.put(line)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        output = ""
+        deadline = time.monotonic() + 60
+        while "workspace ready" not in output:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or ui.poll() is not None:
+                pytest.fail(f"clauz3 ui did not become ready:\n{output}")
+            with contextlib.suppress(queue.Empty):
+                output += lines.get(timeout=min(remaining, 1))
+        assert (
+            f"It is running in the background; stop it with `kill {ui.pid}`." in output
+        )
+        assert "Ctrl-C" not in output
+        login = next(w for w in output.split() if "/ui/login?key=" in w)
+        cookies = CookieJar()
+        build_opener(HTTPCookieProcessor(cookies)).open(login, timeout=5).read()
+        origin = login.split("/ui/login")[0]
+        with connect(
+            origin.replace("http://", "ws://") + "/api/chat/acp",
+            origin=Origin(origin),
+            additional_headers={
+                "Cookie": "; ".join(f"{c.name}={c.value}" for c in cookies)
+            },
+        ) as ws:
+            for _ in range(30):
+                message = json.loads(ws.recv(timeout=10))
+                if (
+                    message["method"] == "clauz3/state"
+                    and message["params"]["sessionId"]
+                ):
+                    break
+            agent = int(agent_pid.read_text())
+            (service,) = (
+                int(pid)
+                for pid in subprocess.run(
+                    ["pgrep", "-P", str(ui.pid), "-f", "clauz3.sessions.service"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.split()
+            )
+            ui.send_signal(signal.SIGINT)
+            with pytest.raises(subprocess.TimeoutExpired):
+                ui.wait(timeout=0.5)
+            # The browser is still connected while the workspace shuts down.
+            ui.send_signal(signal.SIGTERM)
+            assert ui.wait(timeout=15) == 143
+        reader.join(timeout=5)
+        assert "Approval service stopped." in "".join(lines.queue)
+        deadline = time.monotonic() + 5
+        while (_alive(service) or _alive(agent)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(service)
+        assert not _alive(agent)
+    finally:
+        if ui.poll() is None:
+            ui.kill()
+            ui.wait()
+
+
+FOREGROUND_HINT = "Press Ctrl-C to stop (or run `kill {pid}` from another shell)."
+BACKGROUND_HINT = "It is running in the background; stop it with `kill {pid}`."
+
+
+@pytest.mark.parametrize(
+    "ignored, stdin_tty, stderr_tty, foreground, hint",
+    [
+        (False, True, True, True, FOREGROUND_HINT),
+        # A foreground `clauz3 ui < /dev/null`: stderr is still the terminal.
+        (False, False, True, True, FOREGROUND_HINT),
+        (True, True, True, True, BACKGROUND_HINT),
+        (False, True, True, False, BACKGROUND_HINT),
+        # No terminal at all, e.g. under a service manager.
+        (False, False, False, True, BACKGROUND_HINT),
+    ],
+)
+def test_stop_hint_says_how_this_process_can_be_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+    ignored: bool,
+    stdin_tty: bool,
+    stderr_tty: bool,
+    foreground: bool,
+    hint: str,
+) -> None:
+    disposition = signal.SIG_IGN if ignored else signal.default_int_handler
+    monkeypatch.setattr(signal, "getsignal", lambda signum: disposition)
+    monkeypatch.setattr(sys, "stdin", _Stdin(stdin_tty))
+    monkeypatch.setattr(sys, "stderr", _Stdin(stderr_tty))
+    monkeypatch.setattr(launcher, "_foreground", lambda fd: foreground)
+    assert launcher._stop_hint() == hint.format(pid=os.getpid())

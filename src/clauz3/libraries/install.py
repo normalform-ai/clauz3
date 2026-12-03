@@ -31,6 +31,8 @@ from clauz3.libraries.discovery import (
     global_catalog,
     global_domain,
     global_library_root,
+    global_origin,
+    legacy_layout_warning,
     library_from_manifests,
     superseded_message,
 )
@@ -41,6 +43,7 @@ from clauz3.libraries.layout import (
     ensure_project_dir,
     has_symlink_component,
     project_dir,
+    source_files,
     tools_dirs,
     trusted_dirs,
 )
@@ -148,6 +151,11 @@ def install_layer(
         assert package in TOOLS_PACKAGES, source_tools
         (other_package,) = (pkg for pkg in TOOLS_PACKAGES if pkg != package)
         dest_tools = _dest_tools(into, globally=globally, package=package)
+        if package == LEGACY_TOOLS_PACKAGE:
+            warnings.extend(
+                legacy_layout_warning(domain, global_origin(domain) if selected else "")
+                for domain in domains
+            )
         skills: list[Path] = []
         for domain in domains:
             src_domain = source_tools / domain
@@ -395,11 +403,20 @@ def _resolve_tools_dir(source: str | Path, stack: ExitStack) -> Path:
         raise InstallError(f"source path does not exist: {path}{_stdlib_hint()}")
     if path.name in TOOLS_PACKAGES and path.is_dir():
         return path
-    found = [path / pkg for pkg in TOOLS_PACKAGES if (path / pkg).is_dir()]
+    # A directory with only bytecode caches (left behind by a migration to
+    # cz3tools/) is not a layer.
+    found = [
+        path / pkg
+        for pkg in TOOLS_PACKAGES
+        if (path / pkg).is_dir() and source_files(path / pkg)
+    ]
     if len(found) > 1:
+        legacy = source_files(path / LEGACY_TOOLS_PACKAGE)
+        listed = ", ".join(str(file.relative_to(path)) for file in legacy[:5])
+        more = f" and {len(legacy) - 5} more" if len(legacy) > 5 else ""
         raise InstallError(
             f"{path} contains both {TOOLS_PACKAGE}/ and {LEGACY_TOOLS_PACKAGE}/; "
-            "keep one tools directory"
+            f"keep one tools directory ({LEGACY_TOOLS_PACKAGE}/ holds {listed}{more})"
         )
     if found:
         return found[0]

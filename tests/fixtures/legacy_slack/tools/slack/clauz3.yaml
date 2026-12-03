@@ -1,0 +1,23 @@
+# Reduced from clauz3-tools-slack before it moved to the cz3tools/ layout: its
+# modules import each other as tools.slack.trusted.*.
+schema_version: 1
+name: slack
+title: Slack
+summary: Preview or post Slack messages.
+description: |
+  Post messages to a Slack workspace through the Slack Web API, previewing
+  them by default.
+documentation: https://api.slack.com/web
+requirements:
+  setup:
+    - id: slack-custom-app
+      kind: authentication
+      title: Configure a Slack bot token
+      description: >
+        Slack's Web API requires a Bot User OAuth Token (SLACK_BOT_TOKEN).
+      instructions: |
+        Save it with `clauz3 credentials set SLACK_BOT_TOKEN`.
+      credentials:
+        - SLACK_BOT_TOKEN
+      applies_to:
+        - slack_send_message

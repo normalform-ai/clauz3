@@ -20,8 +20,14 @@ from clauz3.libraries.discovery import (
     installed_libraries,
     superseded_message,
 )
+from clauz3.libraries.health import library_problems
 from clauz3.libraries.install import install_library
-from clauz3.libraries.layout import domain_path, ensure_project_dir
+from clauz3.libraries.layout import (
+    domain_path,
+    ensure_project_dir,
+    layer_location,
+    trusted_dirs,
+)
 from clauz3.libraries.mock_metadata import MockDeclarations, mock_declarations
 from clauz3.sessions.catalogue import snapshot_catalogue
 
@@ -29,9 +35,13 @@ from clauz3.sessions.catalogue import snapshot_catalogue
 def safe_path(project: Path, domain: str) -> Path:
     if not re.fullmatch(r"[A-Za-z_][\w-]*(/[A-Za-z_][\w-]*)*", domain):
         raise ValueError("Choose an installed library from the list")
-    # An existing copy is managed where it is (installed under .clauz3/ or a
-    # legacy top-level tools/); a new one goes under .clauz3/tools/.
-    path = domain_path(project, domain)
+    # The copy the project has now (installed under .clauz3/ or a top-level
+    # cz3tools/ or tools/), or where a new one would go: .clauz3/cz3tools/.
+    # WorkspaceLibraries._target decides where a staged copy is applied.
+    return no_symlinks(project, domain_path(project, domain))
+
+
+def no_symlinks(project: Path, path: Path) -> Path:
     for component in (path, *path.parents):
         if component == project:
             break
@@ -155,6 +165,7 @@ class WorkspaceLibraries:
                 for lib in sources.values()
             ],
             "installed": installed,
+            "problems": library_problems(self.project, installed),
             "mockDeclarations": declarations,
             "credentials": credential_statuses(declared_credentials),
             "selected": self.selected,
@@ -298,6 +309,17 @@ class WorkspaceLibraries:
                     raise ValueError(
                         f"Cannot replace overlapping library trees: {left} and {right}"
                     )
+        targets = {}
+        if action != "remove":
+            for d in domains:
+                targets[d] = self._target(stage, d)
+                existing = safe_path(self.project, d)
+                if existing.exists() and self.project / targets[d] != existing:
+                    self._refuse_split(d, existing, targets[d], domains)
+                    warnings.append(
+                        f"{d} moves from {existing.relative_to(self.project)} to "
+                        f"{targets[d]}; the old copy is kept with the backup."
+                    )
         before = {d: tree_hash(safe_path(self.project, d)) for d in domains}
         after = (
             {d: tree_hash(safe_path(stage, d)) for d in domains}
@@ -343,6 +365,7 @@ class WorkspaceLibraries:
             "action": action,
             "source": source,
             "domains": domains,
+            "targets": targets,
             "before": before,
             "after": after,
             "changes": changes,
@@ -366,6 +389,48 @@ class WorkspaceLibraries:
         }
         return self.review
 
+    def _refuse_split(
+        self, domain: str, existing: Path, target: str, moving: list[str]
+    ) -> None:
+        """Refuse a move that would leave an org split across both packages.
+
+        ``acme/lims`` moving to ``cz3tools/`` while ``acme/other`` stays under
+        ``tools/`` would make both directories provide ``acme``, a layout
+        every later run refuses. Domains in the same review (``moving``) move
+        together, so they do not stay.
+        """
+        top = domain.split("/")[0]
+        old_tools = existing.parents[len(domain.split("/")) - 1]
+        staying = sorted(
+            trusted.parent.relative_to(old_tools).as_posix()
+            for trusted in trusted_dirs(old_tools)
+            if trusted.parent.relative_to(old_tools).as_posix() not in moving
+            and trusted.parent.relative_to(old_tools).parts[0] == top
+        )
+        if staying:
+            raise ValueError(
+                f"Updating {domain} moves it to {target}, but {', '.join(staying)} "
+                f"would stay in {old_tools.relative_to(self.project)}, and two "
+                f"directories cannot both provide {top}. Update or remove "
+                f"{', '.join(staying)} first."
+            )
+
+    def _target(self, stage: Path, domain: str) -> str:
+        """Where the staged copy of ``domain`` goes, relative to the project.
+
+        An existing copy is replaced where it is, unless the new one uses the
+        other package directory: a legacy library stays under ``tools/``,
+        where its own ``tools.<domain>`` imports resolve, and moves to
+        ``.clauz3/cz3tools/`` once updated to that layout. A new one goes
+        where the installer staged it.
+        """
+        staged = safe_path(stage, domain)
+        existing = safe_path(self.project, domain)
+        package, _ = layer_location(staged / "trusted")
+        if existing.exists() and layer_location(existing / "trusted")[0] == package:
+            return existing.relative_to(self.project).as_posix()
+        return staged.relative_to(stage).as_posix()
+
     def apply(self, identifier: str, active: list[str]) -> dict[str, Any]:
         review = self.review
         if review is None or identifier != review["id"] or self.staging is None:
@@ -377,7 +442,11 @@ class WorkspaceLibraries:
                 raise ValueError(
                     "Stop the conversation before changing a library it uses."
                 )
-            if tree_hash(target) != review["before"][domain]:
+            # A copy that appeared where the staged one goes would be replaced
+            # without a backup, so it counts as a change after review.
+            destination = self.project / review["targets"].get(domain, target)
+            appeared = destination != target and destination.exists()
+            if tree_hash(target) != review["before"][domain] or appeared:
                 raise ValueError(
                     "Project files changed after review. Review the change again."
                 )
@@ -404,8 +473,14 @@ class WorkspaceLibraries:
                     target.rename(old)
                 moved.append((target, old, existed))
                 if review["action"] != "remove":
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    safe_path(stage, domain).rename(target)
+                    destination = no_symlinks(
+                        self.project, self.project / review["targets"][domain]
+                    )
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    safe_path(stage, domain).rename(destination)
+                    # Only after the rename: rollback must never remove a
+                    # directory this apply did not create.
+                    moved.append((destination, old, False))
             if review["action"] == "remove":
                 self.select([d for d in self.selected if d not in review["domains"]])
         except (OSError, ValueError):

@@ -40,6 +40,7 @@ from clauz3.approvals.login_links import (
 )
 from clauz3.approvals.policy import load_approval_policy
 from clauz3.approvals.receipts import SIGNING_KEY_ENV, VERIFY_KEY_ENV, generate_keypair
+from clauz3.libraries.health import layer_problem
 from clauz3.libraries.install import InstallError
 from clauz3.libraries.layout import domain_name, expand_import_roots
 from clauz3.libraries.setup import choose_libraries
@@ -139,12 +140,40 @@ def _handle_termination() -> Iterator[None]:
         signal.signal(signal.SIGTERM, previous)
 
 
+def _stop_hint() -> str:
+    """How to stop this process: Ctrl-C reaches only a foreground job.
+
+    A job started with ``&`` or ``nohup`` is not the terminal's foreground
+    job, and a non-interactive shell also starts it with SIGINT ignored, so
+    only SIGTERM (``kill``) stops it. SIGTERM shuts down like Ctrl-C.
+    """
+    kill = f"`kill {os.getpid()}`"
+    if not _ctrl_c_reaches():
+        return f"It is running in the background; stop it with {kill}."
+    return f"Press Ctrl-C to stop (or run {kill} from another shell)."
+
+
+def _ctrl_c_reaches() -> bool:
+    """Whether Ctrl-C in this process's terminal would interrupt it.
+
+    The terminal is the first of stdin and stderr that is one, so a
+    foreground ``clauz3 ui < /dev/null`` still counts.
+    """
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        return False
+    terminal = next((s for s in (sys.stdin, sys.stderr) if s.isatty()), None)
+    return terminal is not None and _foreground(terminal.fileno())
+
+
 def _foreground_terminal() -> bool:
     """Whether stdin is this process's terminal and it is the foreground job."""
-    if not sys.stdin.isatty():
-        return False
+    return sys.stdin.isatty() and _foreground(sys.stdin.fileno())
+
+
+def _foreground(fd: int) -> bool:
+    """Whether this process is the foreground job of the terminal ``fd``."""
     try:
-        foreground = os.tcgetpgrp(sys.stdin.fileno())
+        foreground = os.tcgetpgrp(fd)
     except OSError:
         # ENOTTY: a terminal, but not this process's controlling terminal.
         return False
@@ -447,6 +476,12 @@ def start_session(
         except (InstallError, OSError, ValueError) as exc:
             raise StartError(str(exc)) from exc
         roots = discover_trusted_roots(import_roots=expand_import_roots([cwd]))
+    # Roots were discovered from these import roots, so the layout is valid;
+    # a tutorial session has none and needs no check.
+    import_roots = expand_import_roots([cwd]) if roots else []
+    for root in roots:
+        if problem := layer_problem(root, import_roots):
+            print(f"Warning: {problem}", file=sys.stderr)
     folders = [
         folder.expanduser().resolve(strict=True) for folder in (skills_dirs or [])
     ]
@@ -722,9 +757,7 @@ def start_session(
                         "approver key yourself"
                     )
                 if browser_ui:
-                    print(
-                        "Clauz3 workspace ready. Press Ctrl-C to stop.", file=sys.stderr
-                    )
+                    print(f"Clauz3 workspace ready. {_stop_hint()}", file=sys.stderr)
                     while service.poll() is None:
                         time.sleep(0.2)
                     raise StartError("workspace service exited")
