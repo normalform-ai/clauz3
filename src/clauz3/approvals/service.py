@@ -19,6 +19,7 @@ import uvicorn
 from fastapi import Cookie, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import Scope
 
 from clauz3.approvals.authority import (
     ApprovalAuthorizationError,
@@ -181,9 +182,10 @@ def create_approval_app(
     @app.get("/ui/libraries", response_class=HTMLResponse)
     @app.get("/ui/profile", response_class=HTMLResponse)
     def profile_page(
+        request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> HTMLResponse:
-        if not _is_approver(None, session):
+        if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         if chat_config is not None:
             from clauz3.sessions.chat import render_workspace
@@ -231,10 +233,11 @@ def create_approval_app(
 
     @app.get("/api/profile")
     def get_profile(
+        request: Request,
         authorization: str | None = Header(default=None),
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> dict[str, object]:
-        _check_approver(authorization, session)
+        _check_approver(authorization, session, request.scope)
         if profile is None:
             raise HTTPException(404, "profiles are not enabled")
         return profile.snapshot()
@@ -249,7 +252,7 @@ def create_approval_app(
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> dict[str, object]:
         _check_origin(origin, request)
-        _check_approver(authorization, session)
+        _check_approver(authorization, session, request.scope)
         if profile is None:
             raise HTTPException(404, "profiles are not enabled")
         try:
@@ -272,7 +275,15 @@ def create_approval_app(
                 status_code=401, detail="missing or invalid bearer token"
             )
 
-    def _is_approver(authorization: str | None, session: str | None) -> bool:
+    def _is_approver(
+        authorization: str | None, session: str | None, scope: Scope
+    ) -> bool:
+        """Whether a request comes from the approver.
+
+        A remote (phone) session counts only on the LAN listener, from the
+        address that redeemed it: on loopback it is no credential at all, so
+        a local process holding a phone's cookie gains nothing.
+        """
         if approver_token is None:
             return True
         if authorization is not None and _same_secret(
@@ -281,14 +292,19 @@ def create_approval_app(
             return True
         if session is None:
             return False
-        if remote is not None and remote.has_session(session):
-            return True
+        if REMOTE_SCOPE in scope:
+            client = scope.get("client")
+            return bool(
+                remote is not None and client and remote.has_session(session, client[0])
+            )
         with condition:
             known_sessions = tuple(approver_sessions)
         return any(_same_secret(session, known) for known in known_sessions)
 
-    def _check_approver(authorization: str | None, session: str | None) -> None:
-        if not _is_approver(authorization, session):
+    def _check_approver(
+        authorization: str | None, session: str | None, scope: Scope
+    ) -> None:
+        if not _is_approver(authorization, session, scope):
             raise HTTPException(
                 status_code=401, detail="missing or invalid approver credential"
             )
@@ -450,7 +466,7 @@ def create_approval_app(
         install_chat(
             app,
             chat_config,
-            lambda session: _is_approver(None, session),
+            lambda session, scope: _is_approver(None, session, scope),
             activate_workspace_libraries,
             activate_workspace,
             allowed_hosts=allowed_hosts,
@@ -488,7 +504,7 @@ def create_approval_app(
             expected = f"{'https' if is_https else 'http'}://{host}"
             if origin != expected:
                 raise HTTPException(status_code=403, detail="origin not allowed")
-        _check_approver(authorization, session)
+        _check_approver(authorization, session, request.scope)
         return {"ok": True}
 
     @app.get("/ui/login", response_model=None)
@@ -526,9 +542,10 @@ def create_approval_app(
     @app.get("/", response_class=HTMLResponse)
     @app.get("/ui", response_class=HTMLResponse)
     def index(
+        request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> HTMLResponse:
-        if not _is_approver(None, session):
+        if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         if chat_config is not None:
             from clauz3.sessions.chat import render_workspace
@@ -849,7 +866,7 @@ def create_approval_app(
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> dict[str, object]:
         _check_origin(origin, request)
-        _check_approver(authorization, session)
+        _check_approver(authorization, session, request.scope)
         # Issue #62: an unknown string is a protocol error, not a denial. Refuse
         # it before touching the record or the profile, so nothing is stored
         # and the runner keeps waiting for a real decision.
@@ -870,9 +887,10 @@ def create_approval_app(
 
     @app.get("/ui/rows", response_class=HTMLResponse)
     def index_rows(
+        request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> HTMLResponse:
-        if not _is_approver(None, session):
+        if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         with condition:
             return HTMLResponse(_render_rows(records=records, order=order))
@@ -880,9 +898,10 @@ def create_approval_app(
     @app.get("/ui/requests/{request_id}", response_class=HTMLResponse)
     def request_detail(
         request_id: str,
+        request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> HTMLResponse:
-        if not _is_approver(None, session):
+        if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         with condition:
             try:
@@ -914,7 +933,7 @@ class _LoopbackHosts(TrustedHostMiddleware):
 def _install_remote_control(
     app: FastAPI,
     remote: RemoteControl,
-    check_approver: Callable[[str | None, str | None], None],
+    check_approver: Callable[[str | None, str | None, Scope], None],
     check_origin: Callable[[str | None, Request], None],
 ) -> None:
     """The Remote control sheet's API and the phone's credential exchange."""
@@ -930,7 +949,7 @@ def _install_remote_control(
         authorization: str | None = Header(default=None),
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> Response:
-        check_approver(authorization, session)
+        check_approver(authorization, session, request.scope)
         return JSONResponse(
             remote.snapshot(manage=loopback(request)),
             headers={"Cache-Control": "no-store"},
@@ -955,7 +974,7 @@ def _install_remote_control(
         expected = f"{proto.strip().lower()}://{request.headers.get('host')}"
         if origin is not None and origin != expected:
             raise HTTPException(403, "origin not allowed")
-        check_approver(authorization, session)
+        check_approver(authorization, session, request.scope)
         if action not in {"start", "stop"}:
             raise HTTPException(404, "unknown remote-control action")
         try:

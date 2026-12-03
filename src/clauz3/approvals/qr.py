@@ -98,11 +98,12 @@ def render_share_qr(stream: TextIO, url: str, *, columns: int | None = None) -> 
     if result is None:
         return False
     text, width = result
-    available = (
-        columns
-        if columns is not None
-        else os.get_terminal_size(stream.fileno()).columns
-    )
+    if columns is None:
+        try:
+            columns = os.get_terminal_size(stream.fileno()).columns
+        except OSError:  # some ptys report no size: leave it to the sheet
+            return False
+    available = columns
     if width > available:
         return False
     stream.write(text)

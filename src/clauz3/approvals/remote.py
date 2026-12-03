@@ -157,6 +157,19 @@ def bind_listener(host: str, port: int) -> socket.socket:
     return listener
 
 
+def is_same_host(client: str, lan_host: str) -> bool:
+    """Whether ``client`` is this computer: loopback or its own LAN address.
+
+    >>> is_same_host("127.0.0.1", "192.168.1.23"), is_same_host("::1", "10.0.0.2")
+    (True, True)
+    >>> is_same_host("192.168.1.23", "192.168.1.23")
+    True
+    >>> is_same_host("192.168.1.40", "192.168.1.23")
+    False
+    """
+    return client == lan_host or ipaddress.ip_address(client).is_loopback
+
+
 def new_credential() -> str:
     """A fresh remote credential: 256 random bits, URL-safe."""
     return secrets.token_urlsafe(32)
@@ -179,7 +192,8 @@ class _Active:
     host: str
     key: str
     server: asyncio.base_events.Server
-    sessions: set[str] = field(default_factory=set)
+    #: Remote session -> the client address that redeemed it.
+    sessions: dict[str, str] = field(default_factory=dict)
     transports: "weakref.WeakSet[asyncio.BaseTransport]" = field(
         default_factory=weakref.WeakSet
     )
@@ -201,8 +215,10 @@ class RemoteControl:
         binder: Callable[[str, int], socket.socket] = bind_listener,
         credential_factory: Callable[[], str] = new_credential,
         clock: Callable[[], float] = time.monotonic,
+        same_host: Callable[[str, str], bool] | None = None,
     ) -> None:
         self.port = port
+        self.same_host = same_host or is_same_host
         self._host_resolver = host_resolver
         self._binder = binder
         self._credential_factory = credential_factory
@@ -315,7 +331,7 @@ class RemoteControl:
             # reconnecting phone would keep the process from stopping.
             self._server.servers.append(server)
             self._active = _Active(
-                generation, host, self._credential_factory(), server, set(), transports
+                generation, host, self._credential_factory(), server, {}, transports
             )
             self._error = None
             self._failures.clear()
@@ -343,13 +359,17 @@ class RemoteControl:
     def serves(self, generation: int) -> bool:
         return self._active is not None and self._active.generation == generation
 
-    def has_session(self, value: str | None) -> bool:
+    def has_session(self, value: str | None, client: str) -> bool:
+        """Whether ``value`` is a live remote session redeemed from ``client``."""
         active = self._active
         if not value or active is None:
             return False
         with self._sessions_lock:
-            known = tuple(active.sessions)
-        return any(secrets.compare_digest(value.encode(), s.encode()) for s in known)
+            known = tuple(active.sessions.items())
+        return any(
+            secrets.compare_digest(value.encode(), session.encode()) and owner == client
+            for session, owner in known
+        )
 
     def redeem(self, key: str, client: str) -> str | None:
         """A new remote session for the right credential, else ``None``.
@@ -382,7 +402,7 @@ class RemoteControl:
             return None
         session = secrets.token_urlsafe(32)
         with self._sessions_lock:
-            active.sessions.add(session)
+            active.sessions[session] = client
         return session
 
 
@@ -418,6 +438,12 @@ class RemoteGate:
         if host.lower() != self.authority.lower():
             await _refuse(scope, receive, send, 400, "invalid host header")
             return
+        client = scope["client"][0] if scope.get("client") else ""
+        # Programs on this computer must not pass as a phone: they could read
+        # the terminal QR or the copied link, or replay a phone's cookie.
+        if not client or self.remote.same_host(client, self.host):
+            await _refuse(scope, receive, send, 403, "use the local workspace")
+            return
         # Starlette's lenient parser, as the app uses: an odd sibling cookie
         # (another service on this IP) must neither crash nor hide the session.
         session: str | None = None
@@ -425,7 +451,7 @@ class RemoteGate:
             if name == b"cookie":
                 found = cookie_parser(value.decode("latin-1"))
                 session = found.get(APPROVER_SESSION_COOKIE, session)
-        signed_in = self.remote.has_session(session)
+        signed_in = self.remote.has_session(session, client)
         public = path in _PUBLIC_PATHS or path.startswith(_PUBLIC_PREFIXES)
         if (
             any(path == p or path.startswith(p + "/") for p in _LOOPBACK_ONLY)

@@ -1746,7 +1746,7 @@ class SessionManager:
 def install_chat(
     app: FastAPI,
     config: ChatConfig,
-    is_approver: Callable[[str | None], bool],
+    is_approver: Callable[[str | None, Any], bool],
     activate_libraries: Callable[[list[Path], bool], None] | None = None,
     activate_workspace: Callable[[Path, bool], dict[str, str]] | None = None,
     *,
@@ -1790,7 +1790,9 @@ def install_chat(
         # Remote control's gate pins a LAN request's Host to its address.
         lan = connection.scope.get(REMOTE_SCOPE) if remote is not None else None
         return bool(
-            is_approver(connection.cookies.get(APPROVER_SESSION_COOKIE))
+            is_approver(
+                connection.cookies.get(APPROVER_SESSION_COOKIE), connection.scope
+            )
             and (hostname in allowed_hostnames or (lan and hostname == lan))
             and connection.client
             and (connection.client.host == "127.0.0.1" or allow_remote_client or lan)

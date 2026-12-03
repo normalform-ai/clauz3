@@ -127,3 +127,15 @@ def test_handles_only_data_overflow(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(segno, "make_qr", broken)
     with pytest.raises(RuntimeError, match="unexpected"):
         qrmod.render_share_qr(stream, "broken", columns=80)
+
+
+def test_an_unsized_terminal_draws_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TERM", "xterm")
+
+    class Unsized(Terminal):
+        def fileno(self) -> int:
+            raise OSError("no size")
+
+    stream = Unsized()
+    assert not qrmod.render_share_qr(stream, URL)
+    assert stream.getvalue() == ""

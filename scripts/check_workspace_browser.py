@@ -75,7 +75,9 @@ def serve(port: int, directory: str, missing_session: bool = False) -> None:
         manage_libraries=True,
     )
     # Remote control on this machine's real LAN address, off until started.
-    remote = RemoteControl(port)
+    # The check's "phone" is a browser on this same computer, which the gate
+    # refuses in real use; this fixture lets it through.
+    remote = RemoteControl(port, same_host=lambda client, host: False)
     app = create_approval_app(
         remote=remote,
         auth_token="fixture-submit",

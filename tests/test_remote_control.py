@@ -86,14 +86,19 @@ def _loopback_binder(ports: list[int]):  # type: ignore[no-untyped-def]
 
 
 @contextmanager
-def _serve(**app_options: Any) -> Iterator[Service]:
+def _serve(*, same_host: bool = False, **app_options: Any) -> Iterator[Service]:
+    """The service; its "LAN" listener is on loopback, so by default the
+    same-host refusal is off and these test clients count as phones."""
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     port = listener.getsockname()[1]
     lan_ports: list[int] = []
     remote = RemoteControl(
-        port, host_resolver=lambda: LAN, binder=_loopback_binder(lan_ports)
+        port,
+        host_resolver=lambda: LAN,
+        binder=_loopback_binder(lan_ports),
+        same_host=None if same_host else (lambda client, host: False),
     )
     app = create_approval_app(
         auth_token="submit-key",
@@ -395,7 +400,7 @@ def test_rate_limit_window_passes() -> None:
     now = [0.0]
     remote = RemoteControl(1, clock=lambda: now[0])
     remote._active = type(  # a running generation without a listener
-        "A", (), {"key": "right", "sessions": set(), "generation": 1}
+        "A", (), {"key": "right", "sessions": {}, "generation": 1}
     )()
     for _ in range(MAX_FAILURES):
         assert remote.redeem("wrong", "10.0.0.9") is None
@@ -637,3 +642,64 @@ def test_doctests() -> None:
 
     for module in [remote, qr]:
         assert doctest.testmod(module).failed == 0
+
+
+# ── programs on this computer cannot pass as a phone ──────────────────────────
+
+
+def test_same_host_clients_are_refused_on_the_lan_listener() -> None:
+    with _serve(same_host=True) as running:
+        key = _key(running.manage("start").json()["share_url"])
+        with running.lan() as local_program:
+            assert local_program.get("/").status_code == 403
+            response = local_program.post(
+                "/ui/remote/session",
+                json={"key": key},
+                headers={"Origin": f"http://{LAN}:{running.port}"},
+            )
+            assert response.status_code == 403
+        assert running.remote.snapshot(manage=True)["failed_attempts"] == 0
+
+
+def test_a_session_works_only_from_the_address_that_redeemed_it() -> None:
+    remote = RemoteControl(1)
+    remote._active = type(  # a running generation without a listener
+        "A", (), {"key": "right", "sessions": {}, "generation": 1}
+    )()
+    session = remote.redeem("right", "192.168.1.40")
+    assert session is not None
+    assert remote.has_session(session, "192.168.1.40")
+    assert not remote.has_session(session, "192.168.1.41")
+
+
+def test_a_phone_cookie_is_no_credential_on_loopback(workspace: Service) -> None:
+    key = _key(workspace.manage("start").json()["share_url"])
+    cookie = _sign_in(workspace, key).cookies[APPROVER_SESSION_COOKIE]
+    jar = {APPROVER_SESSION_COOKIE: cookie}
+    origin = {"Origin": workspace.local}
+    with httpx.Client(base_url=workspace.local, cookies=jar, trust_env=False) as local:
+        assert local.get("/api/remote").status_code == 401
+        assert local.post("/api/remote/stop", headers=origin).status_code == 401
+        assert local.post("/api/remote/start", headers=origin).status_code == 401
+        decision = local.post(
+            "/api/requests/clr_x/decision",
+            json={"decision": "approved_once"},
+            headers=origin,
+        )
+        assert decision.status_code == 401
+        assert local.get("/ui").status_code == 401
+    with (
+        websockets.sync.client.connect(
+            workspace.local.replace("http://", "ws://") + "/api/chat/acp",
+            additional_headers={
+                "Origin": workspace.local,
+                "Cookie": f"{APPROVER_SESSION_COOKIE}={cookie}",
+            },
+        ) as local_socket,
+        pytest.raises(ConnectionClosed),
+    ):
+        local_socket.recv(timeout=10)
+    assert local_socket.close_code == 1008
+    # The phone itself, on the LAN listener, still works.
+    with workspace.lan(cookies=jar) as phone:
+        assert phone.get("/api/requests").status_code == 200
