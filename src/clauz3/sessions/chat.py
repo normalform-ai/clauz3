@@ -1295,7 +1295,7 @@ class SessionManager:
                     "approvals_paused": paused,
                     "dropped_libraries": dropped,
                     "library_problems": list(
-                        library_problems(manager.project, domains).values()
+                        library_problems(self.libraries.project, domains).values()
                     ),
                     "bridge": bridge,
                     "prompt": None if saved else self.config.prompt,
