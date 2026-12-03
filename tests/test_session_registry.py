@@ -260,7 +260,7 @@ def test_the_cap_refuses_another_agent(config: ChatConfig) -> None:
             await second.start_conversation()
             refused = live(second)
             assert refused.closed and refused.process is None
-            assert "already runs 1 agent sessions, its limit" in refused.error
+            assert "already runs 1 agent session, its limit" in refused.error
             assert "--max-sessions" in refused.error
             with pytest.raises(ValueError, match="its limit"):
                 await second.new_conversation()
@@ -491,31 +491,85 @@ def test_no_session_opens_during_a_workspace_switch(config: ChatConfig) -> None:
     assert list(sessions.sessions) == [DEFAULT_SESSION]
 
 
-def test_a_stopped_bridge_stops_feeding_every_session_it_opened(
+def test_a_stopped_bridge_stops_the_sessions_only_it_followed(
     config: ChatConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    keeping = asyncio.Event()
+
     class OpensAndQuits:
         def __init__(self, host: BridgeHost) -> None:
             self.host = host
 
         async def run(self) -> None:
+            await keeping.wait()
             self.host.session("slack:T1/C1")
+            self.host.session("shared")
 
-    monkeypatch.setenv(BRIDGES_ENV, "opener")
+    class Keeps:
+        def __init__(self, host: BridgeHost) -> None:
+            self.host = host
+
+        async def run(self) -> None:
+            self.host.session("shared")
+            keeping.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setenv(BRIDGES_ENV, "opener,keeper")
     monkeypatch.setattr(
-        "clauz3.sessions.chat.bridge_factories", lambda names: {"opener": OpensAndQuits}
+        "clauz3.sessions.chat.bridge_factories",
+        lambda names: {"opener": OpensAndQuits, "keeper": Keeps},
     )
 
     async def check() -> None:
         sessions = manager(config)
-        tasks = sessions.start_bridges()
-        await asyncio.gather(*tasks)
+        opener, keeper = sessions.start_bridges()
+        await opener
         opened = sessions.sessions["slack:T1/C1"]
         assert opened.events == [] and opened.conversation.observers == set()
+        # Nothing can reach it any more, so it stops rather than hold a slot
+        # under the cap or block the browser's workspace changes.
+        assert opened.conversation.closed
+        # A session another bridge still follows stays.
+        shared = sessions.sessions["shared"]
+        assert len(shared.events) == 1 and not shared.conversation.closed
+        assert len(sessions.bridge_events) == 1
+        keeper.cancel()
+        await asyncio.gather(keeper, return_exceptions=True)
+        assert shared.conversation.closed
         assert sessions.bridge_events == []
         assert sessions.conversation.observers == set()
+        assert not sessions.conversation.closed
 
     run(check)
+
+
+def test_no_session_starts_during_a_library_operation(config: ChatConfig) -> None:
+    async def check() -> None:
+        sessions = manager(config.model_copy(update={"manage_libraries": True}))
+        assert sessions.libraries is not None
+        other = host(sessions).session("a")
+        sessions.libraries.busy = True
+        await other.start_conversation()
+        assert "library operation is in progress" in live(other).error
+        assert live(other).process is None
+        # The browser's own conversation is guarded by the browser's checks.
+        assert sessions.admission(sessions.conversation) == ""
+
+    run(check)
+
+
+def test_the_pause_stays_while_another_session_runs(config: ChatConfig) -> None:
+    activations: list[tuple[list[Path], bool]] = []
+    sessions = recording_manager(config, activations)
+    sessions.selected_config(None, [], pause=True)
+    running = pretend_running(sessions, "a")
+    # Same libraries, unpaused: the selection is the same, the pause stays.
+    sessions.selected_config(None, [])
+    assert activations[-1] == ([], True)
+    assert sessions.shared["approvals_paused"]
+    running.process = None
+    sessions.selected_config(None, [])
+    assert activations[-1] == ([], False)
 
 
 class Opener:

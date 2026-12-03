@@ -17,7 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import ExitStack, asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
@@ -1096,7 +1096,9 @@ class SessionManager:
         # The library selection the approval service authorizes, as config
         # fields for conversations in other sessions (set by selected_config).
         self.shared: dict[str, Any] = {}
-        self.roots: list[Path] = []  # The authorized roots behind ``shared``.
+        # The authorized roots behind ``shared``; None until the manager first
+        # authorizes (the service then has the launch selection).
+        self.roots: list[Path] | None = None
         # No conversation writes or status-file resets before the project lease.
         default = Session(DEFAULT_SESSION, Conversation(self.config))
         self.sessions = {DEFAULT_SESSION: default}
@@ -1324,12 +1326,23 @@ class SessionManager:
             shared.get(field) == self.shared.get(field)
             for field in ("libraries", "library_fingerprint", "bridge", "startup_error")
         )
-        if self.running_others() and not same:
-            if paused and not self.shared.get("approvals_paused"):
+        others = self.running_others()
+        if others and not same:
+            # Roots are unknown until the manager first authorized some; the
+            # browser's pre-checks refuse every change until then.
+            if (
+                paused
+                and not self.shared.get("approvals_paused")
+                and self.roots is not None
+            ):
                 if self.activate_libraries:
                     self.activate_libraries(self.roots, True)
                 self.shared = {**self.shared, "approvals_paused": True}
             return
+        if others and self.shared.get("approvals_paused"):
+            # While others run, the pause only gets stricter.
+            paused = True
+            shared = {**shared, "approvals_paused": True}
         if self.activate_libraries:
             self.activate_libraries(roots, paused)
         self.roots, self.shared = roots, shared
@@ -1371,6 +1384,14 @@ class SessionManager:
         """Why ``conversation`` may not start its agent now, or ""."""
         if self.switching and conversation is not self.conversation:
             return "The workspace is switching; start a new conversation after it"
+        if (
+            self.libraries is not None
+            and self.libraries.busy
+            and conversation is not self.conversation
+        ):
+            return (
+                "A library operation is in progress; start a new conversation after it"
+            )
         running = sum(
             1
             for session in self.sessions.values()
@@ -1379,7 +1400,8 @@ class SessionManager:
         )
         if running >= self.config.max_sessions:
             return (
-                f"This server already runs {running} agent sessions, its limit. "
+                f"This server already runs {running} agent "
+                f"session{'' if running == 1 else 's'}, its limit. "
                 "Stop one and start a new conversation, or restart clauz3 ui "
                 "with a higher --max-sessions."
             )
@@ -1579,12 +1601,21 @@ class SessionManager:
         finally:
             # A bridge that stopped (or crashed) no longer drains its queues,
             # so stop feeding them, in every session it opened.
-            queues = [h.events for h in (hosts or {host.key: host}).values()]
+            family = hosts or {host.key: host}
+            queues = [h.events for h in family.values()]
             for session in self.sessions.values():
                 for events in queues:
                     if events in session.events:
                         session.events.remove(events)
                     session.conversation.observers.discard(events)
+            # Nothing can reach the sessions it opened any more, and the
+            # browser can't stop them, so they stop with it rather than hold
+            # a slot under the cap and block workspace changes.
+            await self.close_sessions(
+                key
+                for key in family
+                if key != DEFAULT_SESSION and not self.sessions[key].events
+            )
 
     def start_bridges(self) -> list[asyncio.Task[None]]:
         names = enabled_bridge_names()
@@ -1606,16 +1637,13 @@ class SessionManager:
         self.observe(self.conversation)
         return tasks
 
+    async def close_sessions(self, keys: Iterable[str]) -> None:
+        await asyncio.gather(*(self.sessions[key].conversation.close() for key in keys))
+
     async def close_others(self) -> None:
         """Close every other session's conversation; a bridge's New starts a
         fresh one in the current workspace."""
-        await asyncio.gather(
-            *(
-                session.conversation.close()
-                for key, session in self.sessions.items()
-                if key != DEFAULT_SESSION
-            )
-        )
+        await self.close_sessions(k for k in self.sessions if k != DEFAULT_SESSION)
 
     def open(self) -> None:
         """Take the project lease, restore the latest conversation, start bridges.

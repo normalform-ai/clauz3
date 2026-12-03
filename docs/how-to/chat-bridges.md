@@ -123,12 +123,14 @@ queued = thread.conversation().submit(text)
 ```
 
 The key is opaque to the server: the bridge chooses it, so that one thread
-always reaches the same session. It may be any text of 1 to 256 characters.
+always reaches the same session. It may be any text of 1 to 256 characters that is not only whitespace.
 `session(key)` opens a new session with a fresh conversation, but does not
 start its agent; `start_conversation()` does. Until it starts, the
 conversation follows the workspace's current libraries. No session opens
 while the browser switches workspace (`session(key)` raises `ValueError`),
-and a switch closes the sessions that have not started. Asking again for the same key
+and a switch closes the sessions that have not started. No session other than
+the browser's starts during a library operation. When a bridge stops, the
+sessions it opened stop too, unless another bridge follows them. Asking again for the same key
 returns the same host, whose `events` queue follows that session only,
 across its New. `new_conversation()` on a host replaces only that host's
 session's conversation; other sessions keep running. A conversation opened
@@ -162,8 +164,9 @@ What the sessions still share, for now:
   session.
 - **Approval requests.** `list_requests()` lists every request in the
   server, and a request does not yet name the session that made it. Because
-  sessions take turns, the requests pending at any moment come from the
-  session that is running.
+  sessions take turns, the requests still awaiting a decision come from the
+  session that is running, apart from those of a session that was stopped
+  while its request waited.
 
 ## Responsibilities
 
