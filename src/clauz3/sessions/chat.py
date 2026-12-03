@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
+from clauz3.approvals.remote import REMOTE_SCOPE, RemoteControl
 from clauz3.credentials import (
     CredentialError,
     credential_status,
@@ -1750,10 +1751,11 @@ def install_chat(
     activate_workspace: Callable[[Path, bool], dict[str, str]] | None = None,
     *,
     allowed_hosts: Sequence[str] | None = None,
+    remote: RemoteControl | None = None,
     list_approval_requests: Callable[[], list[dict[str, Any]]] | None = None,
     decide_approval_request: DecideRequest | None = None,
 ) -> None:
-    from clauz3.approvals.service import APPROVER_SESSION_COOKIE
+    from clauz3.approvals.login_links import APPROVER_SESSION_COOKIE
 
     sessions = SessionManager(
         app,
@@ -1785,11 +1787,13 @@ def install_chat(
             connection.url.scheme in {"https", "wss"} or forwarded_proto == "https"
         )
         expected_origin = f"{'https' if is_https else 'http'}://{host}"
+        # Remote control's gate pins a LAN request's Host to its address.
+        lan = connection.scope.get(REMOTE_SCOPE) if remote is not None else None
         return bool(
             is_approver(connection.cookies.get(APPROVER_SESSION_COOKIE))
-            and hostname in allowed_hostnames
+            and (hostname in allowed_hostnames or (lan and hostname == lan))
             and connection.client
-            and (connection.client.host == "127.0.0.1" or allow_remote_client)
+            and (connection.client.host == "127.0.0.1" or allow_remote_client or lan)
             and connection.headers.get("sec-fetch-site") != "cross-site"
             and (not mutation or origin)
             and (not origin or origin == expected_origin)
@@ -2098,6 +2102,11 @@ def install_chat(
         try:
             while True:
                 raw = await websocket.receive_text()
+                if not authorized(websocket, mutation=True):
+                    # A phone whose remote session Stop revoked gets nothing
+                    # more done on a socket that outlived it.
+                    await websocket.close(code=1008)
+                    break
                 if len(raw.encode()) > 100_000:
                     raise ValueError("Message too large")
                 try:

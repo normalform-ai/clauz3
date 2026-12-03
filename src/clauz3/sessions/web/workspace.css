@@ -2285,3 +2285,69 @@ input[role="switch"]:focus-visible {
     font-size: 12px;
   }
 }
+
+#remote-sheet {
+  width: min(28rem, calc(100% - 32px));
+  max-height: 90vh;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 22px;
+  color: var(--text);
+  background: var(--bg);
+}
+#remote-sheet::backdrop {
+  background: var(--backdrop);
+}
+#remote-sheet h2 {
+  font-size: 18px;
+  font-weight: 550;
+}
+#remote-status,
+#remote-managed,
+.remote-risks {
+  font-size: 13px;
+  line-height: 1.6;
+}
+#remote-running {
+  text-align: center;
+}
+#remote-qr {
+  display: block;
+  width: min(240px, 100%);
+  height: auto;
+  margin: 8px auto;
+  background: #fff;
+  border-radius: 8px;
+  image-rendering: pixelated;
+}
+.remote-origin {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.remote-risks {
+  padding-left: 1.2rem;
+  color: var(--text-secondary);
+}
+#remote-failures {
+  font-size: 13px;
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+#remote-action.primary {
+  background: var(--green);
+  color: var(--accent-fg);
+}
+.remote-switcher {
+  margin-top: 0;
+}
+.remote-switcher[data-state="running"] .nav-count {
+  color: var(--green);
+  font-weight: 600;
+}

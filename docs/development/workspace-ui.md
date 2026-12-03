@@ -356,3 +356,13 @@ appears there only after merging.
 An additional local check initialized `claude-agent-acp` 0.89.1 and created a
 session with the configured MCP server, capturing the spawned CLI arguments to
 verify restriction forwarding. No model prompt was sent in that check.
+
+Remote control (`approvals/remote.py`) adds a LAN listener to the running
+uvicorn server on the same event loop: it reuses the server's protocol class,
+state and app, so a phone's chat socket joins the same live conversation.
+Every LAN request goes through `RemoteGate`, which pins the Host, drops
+`Authorization` headers and non-remote session cookies, denies by default
+without a remote session, and marks the scope with `REMOTE_SCOPE` so the
+service's Host, Origin and client checks accept that LAN address only. See
+[Approve from your phone](../how-to/remote-control.md).
+`scripts/check_remote_browser.py` drives it in Chromium at iPhone width.

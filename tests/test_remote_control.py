@@ -1,0 +1,639 @@
+"""Remote control: the LAN listener, its credential and the phone's sign-in.
+
+The service runs for real (uvicorn in a thread). The "LAN" listener is bound
+on loopback by an injected binder, while the share URL and the Host the gate
+pins use a private address from the injected resolver, so no test depends on
+this machine's network.
+"""
+
+import json
+import logging
+import socket
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+import uvicorn
+import websockets.sync.client
+import websockets.sync.connection
+from websockets.exceptions import ConnectionClosed
+
+from clauz3.approvals.login_links import APPROVER_SESSION_COOKIE
+from clauz3.approvals.remote import (
+    MAX_FAILURES,
+    RemoteControl,
+    RemoteControlError,
+    usable_lan_address,
+)
+from clauz3.approvals.service import create_approval_app
+from clauz3.sessions.chat import ChatConfig
+
+ROOT = Path(__file__).parents[1]
+EMAIL = ROOT / "examples/email"
+
+LAN = "10.11.12.13"
+DECIDE = "local-decision-key"
+
+
+@dataclass
+class Service:
+    port: int
+    remote: RemoteControl
+    lan_ports: list[int]
+    server: uvicorn.Server
+    thread: threading.Thread
+
+    @property
+    def local(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def lan(self, *, cookies: dict[str, str] | None = None) -> httpx.Client:
+        """A client that reaches the LAN listener as a phone would address it."""
+        return httpx.Client(
+            base_url=f"http://127.0.0.1:{self.lan_ports[-1]}",
+            headers={"Host": f"{LAN}:{self.port}"},
+            cookies=cookies,
+            trust_env=False,
+        )
+
+    def manage(self, action: str) -> httpx.Response:
+        return httpx.post(
+            f"{self.local}/api/remote/{action}",
+            headers={"Authorization": f"Bearer {DECIDE}"},
+            trust_env=False,
+        )
+
+
+def _loopback_binder(ports: list[int]):  # type: ignore[no-untyped-def]
+    def bind(host: str, port: int) -> socket.socket:
+        assert host == LAN
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.setblocking(False)
+        ports.append(listener.getsockname()[1])
+        return listener
+
+    return bind
+
+
+@contextmanager
+def _serve(**app_options: Any) -> Iterator[Service]:
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    lan_ports: list[int] = []
+    remote = RemoteControl(
+        port, host_resolver=lambda: LAN, binder=_loopback_binder(lan_ports)
+    )
+    app = create_approval_app(
+        auth_token="submit-key",
+        decision_token=DECIDE,
+        allowed_hosts=["127.0.0.1"],
+        remote=remote,
+        **app_options,
+    )
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    remote.attach(server)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]})
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    yield Service(port, remote, lan_ports, server, thread)
+    server.should_exit = True
+    thread.join(10)
+    listener.close()
+
+
+@pytest.fixture
+def service() -> Iterator[Service]:
+    with _serve() as running:
+        yield running
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Iterator[Service]:
+    """The service with the browser workspace, as `clauz3 ui` runs it."""
+    config = ChatConfig(
+        command=[sys.executable, str(ROOT / "tests/fixtures/workspace_agent.py")],
+        cwd=str(EMAIL),
+        bridge=[
+            sys.executable,
+            "-P",
+            "-m",
+            "clauz3.sessions.tools",
+            str(EMAIL),
+            str(EMAIL / "cz3tools/email/trusted"),
+        ],
+        runner_env={},
+        status_file=str(tmp_path / "runs.json"),
+        history_file=str(tmp_path / "conversations.sqlite"),
+        libraries=["email"],
+    )
+    with _serve(chat_config=config) as running:
+        yield running
+
+
+def _expect_closed(socket_: websockets.sync.connection.Connection) -> None:
+    """The socket closes within seconds (the server sends state every 0.5 s)."""
+    deadline = time.monotonic() + 10
+    with pytest.raises(ConnectionClosed):
+        while time.monotonic() < deadline:
+            socket_.recv(timeout=10)
+        raise AssertionError("the socket stayed open")
+
+
+def _phone_socket(
+    service: Service, cookie: str | None
+) -> websockets.sync.client.ClientConnection:
+    headers = {"Origin": f"http://{LAN}:{service.port}"}
+    if cookie is not None:
+        headers["Cookie"] = f"{APPROVER_SESSION_COOKIE}={cookie}"
+    return websockets.sync.client.connect(
+        f"ws://{LAN}:{service.port}/api/chat/acp",
+        sock=socket.create_connection(("127.0.0.1", service.lan_ports[-1])),
+        additional_headers=headers,
+        open_timeout=10,
+    )
+
+
+def _key(share_url: str) -> str:
+    fragment = urlsplit(share_url).fragment
+    assert fragment.startswith("key=")
+    return fragment.removeprefix("key=")
+
+
+def _sign_in(service: Service, key: str) -> httpx.Response:
+    with service.lan() as phone:
+        return phone.post(
+            "/ui/remote/session",
+            json={"key": key},
+            headers={"Origin": f"http://{LAN}:{service.port}"},
+        )
+
+
+# ── address filtering ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "address", ["192.168.1.23", "10.0.0.7", "172.16.4.2", "fd12:3456::1"]
+)
+def test_private_lan_addresses_are_usable(address: str) -> None:
+    assert usable_lan_address(address) == address
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "127.0.0.1",
+        "::1",
+        "0.0.0.0",
+        "::",
+        "169.254.10.1",
+        "fe80::1",
+        "224.0.0.251",
+        "ff02::1",
+        "8.8.8.8",
+        "2001:4860:4860::8888",
+        "100.100.1.1",  # CGNAT (and Tailscale): shared, not private
+        "laptop.local",
+    ],
+)
+def test_other_addresses_are_refused(address: str) -> None:
+    with pytest.raises(RemoteControlError):
+        usable_lan_address(address)
+
+
+def test_a_refused_address_fails_start_and_keeps_loopback(service: Service) -> None:
+    service.remote._host_resolver = lambda: "8.8.8.8"
+    response = service.manage("start")
+    assert response.status_code == 409
+    assert "not a private address" in response.json()["detail"]
+    status = httpx.get(
+        f"{service.local}/api/remote",
+        headers={"Authorization": f"Bearer {DECIDE}"},
+        trust_env=False,
+    ).json()
+    assert status["state"] == "failed"
+    assert httpx.get(f"{service.local}/health", trust_env=False).status_code == 200
+
+
+# ── lifecycle ─────────────────────────────────────────────────────────────────
+
+
+def test_off_by_default(service: Service) -> None:
+    status = httpx.get(
+        f"{service.local}/api/remote",
+        headers={"Authorization": f"Bearer {DECIDE}"},
+        trust_env=False,
+    ).json()
+    assert status["state"] == "stopped"
+    assert status["share_url"] is None
+    assert service.lan_ports == []
+
+
+def test_start_stop_restart_rotates_the_credential(service: Service) -> None:
+    started = service.manage("start").json()
+    assert started["state"] == "running"
+    assert started["origin"] == f"http://{LAN}:{service.port}"
+    assert started["qr"].startswith("data:image/svg+xml;base64,")
+    first = _key(started["share_url"])
+    assert len(first) >= 32  # 192+ bits, URL-safe base64
+    assert first != DECIDE
+
+    signed_in = _sign_in(service, first)
+    assert signed_in.status_code == 200
+    phone_cookie = {APPROVER_SESSION_COOKIE: signed_in.cookies[APPROVER_SESSION_COOKIE]}
+    with service.lan(cookies=phone_cookie) as phone:
+        assert phone.get("/api/requests").status_code == 200
+
+    first_port = service.lan_ports[-1]
+    assert service.manage("stop").json()["state"] == "stopped"
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(f"http://127.0.0.1:{first_port}/health", trust_env=False)
+    # Loopback never stopped.
+    assert httpx.get(f"{service.local}/health", trust_env=False).status_code == 200
+
+    restarted = service.manage("start").json()
+    second = _key(restarted["share_url"])
+    assert second != first
+    assert _sign_in(service, first).status_code == 401
+    with service.lan(cookies=phone_cookie) as phone:
+        assert phone.get("/api/requests").status_code == 401
+    assert _sign_in(service, second).status_code == 200
+
+
+def test_stop_does_not_sign_out_the_local_browser(service: Service) -> None:
+    with httpx.Client(base_url=service.local, trust_env=False) as local:
+        local.get(f"/ui/login?key={DECIDE}")
+        service.manage("start")
+        service.manage("stop")
+        assert local.get("/api/remote").status_code == 200
+
+
+def test_starting_twice_keeps_the_running_credential(service: Service) -> None:
+    first = service.manage("start").json()["share_url"]
+    assert service.manage("start").json()["share_url"] == first
+
+
+# ── the gate and the fragment bootstrap ───────────────────────────────────────
+
+
+def test_sign_in_page_bootstraps_from_the_fragment(service: Service) -> None:
+    service.manage("start")
+    with service.lan() as phone:
+        page = phone.get("/")
+        assert page.status_code == 401
+        assert '<script src="/ui/assets/remote-login.js">' in page.text
+        script = phone.get("/ui/assets/remote-login.js")
+        assert script.status_code == 200
+        assert "/ui/remote/session" in script.text
+
+
+def test_lan_requests_need_a_remote_session(service: Service) -> None:
+    service.manage("start")
+    with service.lan() as phone:
+        assert phone.get("/api/requests").status_code == 401
+        assert phone.get("/ui/rows").status_code == 401
+        # The local key does not work remotely, as a header or a sign-in link.
+        bearer = {"Authorization": f"Bearer {DECIDE}"}
+        assert phone.get("/api/remote", headers=bearer).status_code == 401
+        assert phone.get(f"/ui/login?key={DECIDE}").status_code == 403
+
+
+def test_a_local_session_cookie_is_not_accepted_remotely(service: Service) -> None:
+    with httpx.Client(base_url=service.local, trust_env=False) as local:
+        local.get(f"/ui/login?key={DECIDE}")
+        local_session = local.cookies[APPROVER_SESSION_COOKIE]
+    service.manage("start")
+    with service.lan(cookies={APPROVER_SESSION_COOKIE: local_session}) as phone:
+        assert phone.get("/api/requests").status_code == 401
+
+
+def test_the_lan_listener_pins_its_host(service: Service) -> None:
+    service.manage("start")
+    with service.lan() as phone:
+        for host in ["127.0.0.1", f"127.0.0.1:{service.port}", "evil.example"]:
+            assert phone.get("/health", headers={"Host": host}).status_code == 400
+
+
+def test_a_phone_cannot_manage_remote_control(service: Service) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    cookie = _sign_in(service, key).cookies[APPROVER_SESSION_COOKIE]
+    origin = {"Origin": f"http://{LAN}:{service.port}"}
+    with service.lan(cookies={APPROVER_SESSION_COOKIE: cookie}) as phone:
+        assert phone.post("/api/remote/stop", headers=origin).status_code == 403
+        assert phone.post("/api/remote/start", headers=origin).status_code == 403
+        # Status, but not the share URL: the phone already has it.
+        status = phone.get("/api/remote").json()
+        assert status["state"] == "running"
+        assert status["manage"] is False
+        assert status["share_url"] is None and status["qr"] is None
+        # Nor submit programs as the runner would.
+        assert phone.post("/api/requests", json={}).status_code == 403
+
+
+def test_exchange_checks_origin(service: Service) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    with service.lan() as phone:
+        for headers in [{}, {"Origin": "http://evil.example"}]:
+            response = phone.post(
+                "/ui/remote/session", json={"key": key}, headers=headers
+            )
+            assert response.status_code == 403
+
+
+def test_exchange_is_unavailable_on_loopback(service: Service) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    response = httpx.post(
+        f"{service.local}/ui/remote/session",
+        json={"key": key},
+        headers={"Origin": service.local},
+        trust_env=False,
+    )
+    assert response.status_code == 404
+
+
+def test_session_cookie_is_http_only_and_strict(service: Service) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    header = _sign_in(service, key).headers["set-cookie"].lower()
+    assert "httponly" in header
+    assert "samesite=strict" in header
+
+
+def test_failed_attempts_are_rate_limited_and_logged(
+    service: Service, caplog: pytest.LogCaptureFixture
+) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    caplog.set_level(logging.WARNING, logger="clauz3.approvals.remote")
+    for _ in range(MAX_FAILURES):
+        assert _sign_in(service, "wrong-" + key).status_code == 401
+    # Locked out for the window, even with the right key.
+    assert _sign_in(service, key).status_code == 429
+    status = httpx.get(
+        f"{service.local}/api/remote",
+        headers={"Authorization": f"Bearer {DECIDE}"},
+        trust_env=False,
+    ).json()
+    assert status["failed_attempts"] == MAX_FAILURES
+    assert status["last_failure_from"] == "127.0.0.1"
+    rejections = [r for r in caplog.records if "rejected a sign-in" in r.message]
+    assert len(rejections) == MAX_FAILURES
+    assert all(key not in r.getMessage() for r in caplog.records)
+
+
+def test_rate_limit_window_passes() -> None:
+    now = [0.0]
+    remote = RemoteControl(1, clock=lambda: now[0])
+    remote._active = type(  # a running generation without a listener
+        "A", (), {"key": "right", "sessions": set(), "generation": 1}
+    )()
+    for _ in range(MAX_FAILURES):
+        assert remote.redeem("wrong", "10.0.0.9") is None
+    now[0] += 61
+    assert remote.redeem("right", "10.0.0.9") is not None
+
+
+# ── no credential in logs or terminal output ──────────────────────────────────
+
+
+def test_credential_never_reaches_logs_or_stderr(
+    service: Service,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    from clauz3.sessions.launcher import _start_remote
+
+    caplog.set_level(logging.DEBUG)
+    # The launcher's --remote path, with stderr redirected (not a terminal).
+    _start_remote(service.local, DECIDE, show_qr=True)
+    key = _key(service.remote.snapshot(manage=True)["share_url"])  # type: ignore[arg-type]
+    _sign_in(service, key)
+    _sign_in(service, "wrong")
+    service.manage("stop")
+    out, err = capfd.readouterr()
+    assert f"Remote control: on at http://{LAN}:{service.port}" in err
+    assert "Remote control sheet" in err
+    for text in [out, err, caplog.text]:
+        assert key not in text
+        assert "#key=" not in text
+
+
+def test_launcher_reports_a_refused_start(
+    service: Service, capfd: pytest.CaptureFixture[str]
+) -> None:
+    from clauz3.sessions.launcher import _start_remote
+
+    service.remote._host_resolver = lambda: "127.0.0.1"
+    _start_remote(service.local, DECIDE, show_qr=True)
+    assert "Remote control did not start: remote control refuses 127.0.0.1" in (
+        capfd.readouterr().err
+    )
+
+
+# ── command line ──────────────────────────────────────────────────────────────
+
+
+def test_ui_offers_remote_and_no_qr(capsys: pytest.CaptureFixture[str]) -> None:
+    from clauz3.cli import main
+
+    with pytest.raises(SystemExit):
+        main(["ui", "--help"])
+    help_text = capsys.readouterr().out
+    assert "--remote" in help_text
+    assert "--no-qr" in help_text
+
+
+def test_remote_cannot_be_combined_with_a_direct_bind(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from clauz3.cli import main
+
+    assert main(["ui", "--remote", "--host", "0.0.0.0", "--no-browser"]) == 2
+    assert "--remote adds its own LAN listener" in capsys.readouterr().err
+
+
+# ── a phone's chat socket and decisions ───────────────────────────────────────
+
+
+def test_a_phone_decides_through_the_lan_listener(service: Service) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    cookie = _sign_in(service, key).cookies[APPROVER_SESSION_COOKIE]
+    threading.Thread(
+        target=httpx.post,
+        args=(f"{service.local}/requests",),
+        kwargs={
+            "json": {"program_sha256": "abc123"},
+            "headers": {"Authorization": "Bearer submit-key"},
+            "trust_env": False,
+            "timeout": 30,
+        },
+        daemon=True,
+    ).start()
+    with service.lan(cookies={APPROVER_SESSION_COOKIE: cookie}) as phone:
+        for _ in range(200):
+            if phone.get("/api/requests").json():
+                break
+            time.sleep(0.02)
+        decision = {"decision": "approved_once"}
+        lan = {"Origin": f"http://{LAN}:{service.port}"}
+        wrong = {"Origin": "http://evil.example"}
+        url = "/api/requests/clr_abc123/decision"
+        assert phone.post(url, json=decision, headers=wrong).status_code == 403
+        assert phone.post(url, json=decision, headers=lan).status_code == 200
+        assert phone.get("/api/requests/clr_abc123").json()["status"] == "approved"
+
+
+def test_a_phone_chat_socket_needs_a_remote_session(workspace: Service) -> None:
+    workspace.manage("start")
+    with _phone_socket(workspace, None) as socket_, pytest.raises(ConnectionClosed):
+        socket_.recv(timeout=10)
+    assert socket_.close_code == 1008
+
+
+def test_stop_closes_a_phone_chat_socket_promptly(workspace: Service) -> None:
+    key = _key(workspace.manage("start").json()["share_url"])
+    cookie = _sign_in(workspace, key).cookies[APPROVER_SESSION_COOKIE]
+    with _phone_socket(workspace, cookie) as phone:
+        assert json.loads(phone.recv(timeout=20))["method"] == "clauz3/restore"
+        started = time.monotonic()
+        assert workspace.manage("stop").json()["state"] == "stopped"
+        assert time.monotonic() - started < 5
+        _expect_closed(phone)
+
+
+def test_a_revoked_session_gets_nothing_on_a_live_socket(workspace: Service) -> None:
+    key = _key(workspace.manage("start").json()["share_url"])
+    cookie = _sign_in(workspace, key).cookies[APPROVER_SESSION_COOKIE]
+    with _phone_socket(workspace, cookie) as phone:
+        assert json.loads(phone.recv(timeout=20))["method"] == "clauz3/restore"
+        # Revoke the session without closing the transport, as a race with
+        # Stop could: the next message is refused.
+        workspace.remote._active.sessions.clear()  # type: ignore[union-attr]
+        phone.send(json.dumps({"method": "session/prompt", "params": {"prompt": "x"}}))
+        _expect_closed(phone)
+        assert phone.close_code == 1008
+
+
+def test_exchange_rejects_a_malformed_body(service: Service) -> None:
+    service.manage("start")
+    with service.lan() as phone:
+        response = phone.post(
+            "/ui/remote/session",
+            content=b"{not json",
+            headers={
+                "Origin": f"http://{LAN}:{service.port}",
+                "Content-Type": "application/json",
+            },
+        )
+    assert response.status_code == 400
+
+
+def test_launcher_survives_an_unreachable_service(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    from clauz3.sessions.launcher import _start_remote
+
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    _start_remote(f"http://127.0.0.1:{port}", DECIDE, show_qr=True)
+    assert "Remote control did not start:" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "siblings",
+    [
+        "a<b=1",  # a name SimpleCookie refuses outright
+        "other=a b",  # a value with a space
+        "path=/x",  # a reserved attribute name
+        "theme=été",  # non-ASCII
+    ],
+)
+def test_odd_sibling_cookies_neither_crash_nor_hide_the_session(
+    service: Service, siblings: str
+) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    session = _sign_in(service, key).cookies[APPROVER_SESSION_COOKIE]
+    with service.lan() as phone:
+        page = phone.get("/", headers={b"Cookie": siblings.encode()})
+        assert page.status_code == 401  # the sign-in page, not a 500
+        header = f"{siblings}; {APPROVER_SESSION_COOKIE}={session}"
+        response = phone.get("/api/requests", headers={b"Cookie": header.encode()})
+        assert response.status_code == 200
+
+
+def test_lifecycle_needs_this_exact_origin(service: Service) -> None:
+    with httpx.Client(base_url=service.local, trust_env=False) as local:
+        local.get(f"/ui/login?key={DECIDE}")
+        other_port = {"Origin": "http://127.0.0.1:3000"}
+        assert local.post("/api/remote/start", headers=other_port).status_code == 403
+        same = {"Origin": service.local}
+        assert local.post("/api/remote/start", headers=same).status_code == 200
+
+
+def test_a_page_on_another_lan_port_cannot_decide(service: Service) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    cookie = _sign_in(service, key).cookies[APPROVER_SESSION_COOKIE]
+    with service.lan(cookies={APPROVER_SESSION_COOKIE: cookie}) as phone:
+        for origin in [f"http://{LAN}:3000", f"http://{LAN}"]:
+            response = phone.post(
+                "/api/requests/clr_x/decision",
+                json={"decision": "approved_once"},
+                headers={"Origin": origin},
+            )
+            assert response.status_code == 403
+            response = phone.post(
+                "/api/profile/disable", json={"id": "x"}, headers={"Origin": origin}
+            )
+            assert response.status_code == 403
+
+
+def test_exchange_caps_its_body(service: Service) -> None:
+    service.manage("start")
+    with service.lan() as phone:
+        response = phone.post(
+            "/ui/remote/session",
+            json={"key": "x" * 10_000},
+            headers={"Origin": f"http://{LAN}:{service.port}"},
+        )
+    assert response.status_code == 413
+
+
+def test_shutdown_closes_the_lan_listener(workspace: Service) -> None:
+    key = _key(workspace.manage("start").json()["share_url"])
+    cookie = _sign_in(workspace, key).cookies[APPROVER_SESSION_COOKIE]
+    lan_port = workspace.lan_ports[-1]
+    with _phone_socket(workspace, cookie) as phone:
+        assert json.loads(phone.recv(timeout=20))["method"] == "clauz3/restore"
+        workspace.server.should_exit = True
+        _expect_closed(phone)
+    # The phone would reconnect at once; the LAN listener must be gone.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", lan_port)) != 0:
+                break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the LAN listener still accepts after shutdown")
+    workspace.thread.join(15)
+    assert not workspace.thread.is_alive()
+
+
+def test_doctests() -> None:
+    import doctest
+
+    from clauz3.approvals import qr, remote
+
+    for module in [remote, qr]:
+        assert doctest.testmod(module).failed == 0

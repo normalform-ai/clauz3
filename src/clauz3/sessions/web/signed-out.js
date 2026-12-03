@@ -18,6 +18,12 @@ globalThis.clauz3SignedOut = (() => {
       "Actions waiting for your approval are still waiting, but they cannot be approved from this tab until you sign in again.",
     ],
   ];
+  // A phone signed in by remote control is signed out when it stops or restarts.
+  const remoteParagraph = [
+    "On a phone or tablet? Remote control was stopped or restarted. Scan the current QR code in the ",
+    { code: "Remote control" },
+    " sheet on the computer.",
+  ];
   let active = false;
   const api = {
     get active() {
@@ -27,6 +33,9 @@ globalThis.clauz3SignedOut = (() => {
     // means a request was refused (an origin or a library), not signed out.
     response: (status) => status === 401,
     close: (code) => code === 1008,
+    // Set by remote.js from the server's answer: this page reached the
+    // workspace through remote control (a phone), not this computer.
+    remoteDevice: (doc) => doc.documentElement?.dataset?.remoteDevice === "true",
     enter(doc = globalThis.document) {
       if (active) return;
       active = true;
@@ -36,7 +45,10 @@ globalThis.clauz3SignedOut = (() => {
       const title = doc.createElement("h1");
       title.textContent = heading;
       page.append(title);
-      for (const parts of paragraphs) {
+      const shown = api.remoteDevice(doc)
+        ? [paragraphs[0], remoteParagraph, paragraphs[2]]
+        : paragraphs;
+      for (const parts of shown) {
         const paragraph = doc.createElement("p");
         for (const part of parts) {
           if (typeof part === "string") paragraph.append(part);
