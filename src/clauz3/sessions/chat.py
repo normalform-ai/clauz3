@@ -298,7 +298,7 @@ class Conversation:
         # agent now ("" when it may), and whether another session's work holds
         # its mailbox back.
         self.admission: Callable[[], str] = lambda: ""
-        self.waiting: Callable[[], bool] = lambda: False
+        self.waiting: Callable[[], str] = lambda: ""
         if saved:
             self.history = saved["history"]
             self.history_bytes = sum(len(json.dumps(m).encode()) for m in self.history)
@@ -374,6 +374,8 @@ class Conversation:
                 for position, item in enumerate(self.queue, 1)
             ],
             "queueHeld": self.held,
+            # The session whose turn or run holds the mailbox back, if any.
+            "waitingFor": self.waiting() if self.queue and not self.busy else "",
             "cwd": self.config.cwd,
             "libraries": self.config.libraries,
             "libraryFingerprint": self.config.library_fingerprint,
@@ -1094,6 +1096,7 @@ class SessionManager:
         # The library selection the approval service authorizes, as config
         # fields for conversations in other sessions (set by selected_config).
         self.shared: dict[str, Any] = {}
+        self.roots: list[Path] = []  # The authorized roots behind ``shared``.
         # No conversation writes or status-file resets before the project lease.
         default = Session(DEFAULT_SESSION, Conversation(self.config))
         self.sessions = {DEFAULT_SESSION: default}
@@ -1309,10 +1312,45 @@ class SessionManager:
         self, roots: list[Path], paused: bool, shared: dict[str, Any]
     ) -> None:
         """Set the approval service's library selection; other sessions'
-        new conversations take ``shared``."""
+        new conversations take ``shared``.
+
+        While another session's agent runs, the selection never changes under
+        it. The browser's pre-checks (``check_libraries``) refuse such a
+        change first; this is the backstop, for which the browser's
+        conversation carries the error or has its requests refused. A pause
+        still applies: it only makes approvals stricter.
+        """
+        same = all(
+            shared.get(field) == self.shared.get(field)
+            for field in ("libraries", "library_fingerprint", "bridge", "startup_error")
+        )
+        if self.running_others() and not same:
+            if paused and not self.shared.get("approvals_paused"):
+                if self.activate_libraries:
+                    self.activate_libraries(self.roots, True)
+                self.shared = {**self.shared, "approvals_paused": True}
+            return
         if self.activate_libraries:
             self.activate_libraries(roots, paused)
-        self.shared = shared
+        self.roots, self.shared = roots, shared
+        # Sessions opened but not started take the new selection when they do.
+        for key, session in self.sessions.items():
+            conversation = session.conversation
+            if (
+                key != DEFAULT_SESSION
+                and conversation.process is None
+                and not conversation.ended
+                and not conversation.lock.locked()
+            ):
+                conversation.config = self.session_config(key)
+
+    def activate_project(self, project: Path, reset: bool) -> dict[str, str]:
+        """Point the approval service at ``project``: it authorizes no
+        libraries there until the browser's conversation selects them."""
+        assert self.activate_workspace is not None
+        environment = self.activate_workspace(project, reset)
+        self.roots, self.shared = [], {"startup_error": NO_SHARED_LIBRARIES}
+        return environment
 
     @staticmethod
     def running(conversation: Conversation) -> bool:
@@ -1347,13 +1385,24 @@ class SessionManager:
             )
         return ""
 
-    def waiting(self, conversation: Conversation) -> bool:
-        """Whether another session's turn or run holds ``conversation``'s
-        mailbox back: sessions share the workspace, so they take turns."""
-        return any(
-            session.conversation is not conversation and session.conversation.active()
+    def waiting(self, conversation: Conversation) -> str:
+        """The key of another session whose turn or run holds
+        ``conversation``'s mailbox back, or "": sessions share the workspace,
+        so they take turns."""
+        others = [
+            session
             for session in self.sessions.values()
-        )
+            if session.conversation is not conversation
+            and not session.conversation.closed
+        ]
+        # A running turn needs no status file read.
+        for session in others:
+            if session.conversation.busy:
+                return session.key
+        for session in others:
+            if session.conversation.active():
+                return session.key
+        return ""
 
     def check_alone(self, action: str) -> None:
         """Refuse a workspace-wide change while another session's agent runs."""
@@ -1362,13 +1411,16 @@ class SessionManager:
                 f"Stop the other sessions ({', '.join(running)}) before {action}"
             )
 
-    def check_libraries(self, domains: list[str]) -> None:
-        """Refuse to authorize other libraries while another session runs with
-        the current ones: the approval service authorizes one selection."""
-        if self.libraries is None:
+    def check_libraries(self, domains: list[str], fingerprint: str | None) -> None:
+        """Refuse to authorize other libraries, or other files of them, while
+        another session runs with the current ones: the approval service
+        authorizes one selection. ``fingerprint`` is the files the
+        conversation would use; ``None`` means the current ones."""
+        if self.libraries is None or not (running := self.running_others()):
             return
-        if (running := self.running_others()) and sorted(domains) != self.shared.get(
-            "libraries"
+        current = self.shared.get("library_fingerprint")
+        if sorted(domains) != self.shared.get("libraries") or (
+            fingerprint and fingerprint != current
         ):
             raise ValueError(
                 f"Other sessions ({', '.join(running)}) use this workspace's "
@@ -1406,6 +1458,10 @@ class SessionManager:
         Opening never starts the agent; the cap applies when it starts.
         """
         if key not in self.sessions:
+            if self.switching:
+                raise ValueError(
+                    "The workspace is switching; open the session after it"
+                )
             if not key.strip() or len(key) > MAX_SESSION_KEY:
                 raise ValueError(f"A session key has 1–{MAX_SESSION_KEY} characters")
             self.reset_status(key)
@@ -1462,7 +1518,7 @@ class SessionManager:
         if session.conversation.active():
             raise ValueError("Wait for the action to finish or stop it first")
         if key == DEFAULT_SESSION and self.libraries is not None:
-            self.check_libraries(self.libraries.usable(self.libraries.selected))
+            self.check_libraries(self.libraries.usable(self.libraries.selected), None)
         session.replacing = True
         try:
             await session.conversation.close()
@@ -1595,7 +1651,7 @@ class SessionManager:
                     update={
                         "runner_env": {
                             **self.config.runner_env,
-                            **self.activate_workspace(target, False),
+                            **self.activate_project(target, False),
                         }
                     }
                 )
@@ -2085,7 +2141,7 @@ def install_chat(
                                 next_manager.select(next_manager.installed())
                             runner_env = {
                                 **sessions.config.runner_env,
-                                **sessions.activate_workspace(destination, reset),
+                                **sessions.activate_project(destination, reset),
                             }
                             # Custom skills and startup prompts belong to the
                             # launching workspace.
@@ -2177,10 +2233,13 @@ def install_chat(
                                 continue
                             sessions.check_unclaimed(identifier)
                             selected = sessions.store.load(identifier)
+                            # Its recorded files too: a saved chat whose files
+                            # changed would de-authorize the current ones.
                             sessions.check_libraries(
                                 selected["state"].get(
                                     "libraries", sessions.config.libraries
-                                )
+                                ),
+                                selected["state"].get("libraryFingerprint"),
                             )
                             adapter = await sessions.adapter_check(
                                 selected["state"].get("agent", "claude")
@@ -2232,7 +2291,7 @@ def install_chat(
                             # a new agent with freshly constructed authority.
                             continue
                         if target is not None:
-                            sessions.check_libraries(target)
+                            sessions.check_libraries(target, None)
                         if requested_agent != sessions.config.agent:
                             # Refuse an unavailable runtime before stopping this chat.
                             candidate = providers.command(requested_agent)
@@ -2269,7 +2328,9 @@ def install_chat(
                         removed = sorted(set(current) - set(domains))
                         if not added and not removed and files_unchanged:
                             continue
-                        sessions.check_libraries(domains)
+                        sessions.check_libraries(
+                            domains, sessions.libraries.fingerprint(domains)
+                        )
                         started = sessions.conversation.turn > 0
                         widening = bool(added) or not files_unchanged
                         if started and widening and params.get("confirm") is not True:

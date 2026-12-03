@@ -15,7 +15,12 @@ from starlette.websockets import WebSocket
 
 from clauz3.approvals.decisions import Decision
 from clauz3.sessions.bridges import BRIDGES_ENV, DEFAULT_SESSION, BridgeHost
-from clauz3.sessions.chat import ChatConfig, Conversation, SessionManager
+from clauz3.sessions.chat import (
+    NO_SHARED_LIBRARIES,
+    ChatConfig,
+    Conversation,
+    SessionManager,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "tests/fixtures/workspace_agent.py"
@@ -207,6 +212,9 @@ def test_each_session_has_its_own_mailbox(config: ChatConfig) -> None:
         assert [i["text"] for i in a.queue] == ["second in a"]
         assert [i["text"] for i in b.queue] == ["first in b"]
         assert agent_b.turns == []
+        # The state says which session it waits for.
+        assert b.state()["waitingFor"] == "a"
+        assert a.state()["waitingFor"] == ""
         # Clearing one mailbox leaves the other.
         assert a.clear_queue() == 1
         assert [i["text"] for i in b.queue] == ["first in b"]
@@ -348,15 +356,15 @@ def test_workspace_wide_changes_wait_for_other_sessions(config: ChatConfig) -> N
             with pytest.raises(ValueError, match=r"Stop the other sessions \(a\)"):
                 sessions.check_alone("switching workspace")
             current = sessions.shared["libraries"]
-            sessions.check_libraries(current)
+            sessions.check_libraries(current, None)
             with pytest.raises(ValueError, match="before changing libraries"):
-                sessions.check_libraries([*current, "email"])
+                sessions.check_libraries([*current, "email"], None)
             with pytest.raises(ValueError, match="open in session a"):
                 sessions.check_unclaimed(live(other).identifier)
             await sessions.close_others()
             assert live(other).closed
             sessions.check_alone("switching workspace")
-            sessions.check_libraries(["email"])
+            sessions.check_libraries(["email"], None)
             sessions.check_unclaimed(live(other).identifier)
         finally:
             await sessions.shutdown()
@@ -382,6 +390,105 @@ def test_other_sessions_take_the_authorized_libraries(config: ChatConfig) -> Non
     assert other.library_fingerprint == browser.library_fingerprint
     assert other.bridge == browser.bridge
     assert other.approvals_paused
+
+
+def recording_manager(
+    config: ChatConfig, activations: list[tuple[list[Path], bool]]
+) -> SessionManager:
+    return SessionManager(
+        FastAPI(),
+        config.model_copy(update={"manage_libraries": True}),
+        lambda roots, paused: activations.append((list(roots), paused)),
+        list_approval_requests=no_requests,
+        decide_approval_request=no_decision,
+    )
+
+
+def pretend_running(sessions: SessionManager, key: str) -> Conversation:
+    """Mark a session's agent as running without starting a process."""
+    conversation = sessions.session(key).conversation
+    conversation.process = cast(Any, object())
+    return conversation
+
+
+def test_a_saved_chat_with_changed_files_never_deauthorizes_a_running_session(
+    config: ChatConfig,
+) -> None:
+    activations: list[tuple[list[Path], bool]] = []
+    sessions = recording_manager(config, activations)
+    sessions.selected_config(None, [])
+    authorized = dict(sessions.shared)
+    running = pretend_running(sessions, "a")
+    stale = {
+        "state": {"agent": "claude", "libraries": [], "libraryFingerprint": "stale"}
+    }
+    # The browser's Select is refused up front ...
+    with pytest.raises(ValueError, match=r"Other sessions \(a\)"):
+        sessions.check_libraries([], "stale")
+    sessions.check_libraries([], authorized["library_fingerprint"])
+    sessions.check_libraries([], None)
+    # ... and were it not, the selection would stay: only the browser's
+    # conversation carries the error.
+    before = list(activations)
+    browser = sessions.selected_config(stale)
+    assert browser.startup_error and browser.libraries_changed
+    assert activations == before
+    assert sessions.shared == authorized
+    # So the browser can continue with the current files.
+    sessions.check_libraries([], authorized["library_fingerprint"])
+    running.process = None
+
+
+def test_a_pause_reaches_the_service_while_another_session_runs(
+    config: ChatConfig,
+) -> None:
+    activations: list[tuple[list[Path], bool]] = []
+    sessions = recording_manager(config, activations)
+    sessions.selected_config(None, [])
+    authorized = dict(sessions.shared)
+    running = pretend_running(sessions, "a")
+    other = Path(config.cwd) / "other"
+    sessions.authorize([other], True, {**authorized, "libraries": ["other"]})
+    # The roots stay; the pause applies, since it only makes approvals stricter.
+    assert activations[-1] == ([], True)
+    assert sessions.shared == {**authorized, "approvals_paused": True}
+    running.process = None
+
+
+def test_an_unstarted_session_takes_a_later_selection(config: ChatConfig) -> None:
+    activations: list[tuple[list[Path], bool]] = []
+    sessions = recording_manager(config, activations)
+    sessions.selected_config(None, [])
+    opened = sessions.session("a").conversation
+    status_file = opened.config.status_file
+    sessions.authorize(
+        [],
+        False,
+        {"libraries": ["new"], "library_fingerprint": "f", "bridge": ["new-tools"]},
+    )
+    assert opened.config.bridge == ["new-tools"]
+    assert opened.config.libraries == ["new"]
+    assert opened.config.status_file == status_file
+    # A workspace switch authorizes nothing in the new project until the
+    # browser's conversation selects libraries there.
+    switched: list[Path] = []
+
+    def activate_workspace(project: Path, reset: bool) -> dict[str, str]:
+        switched.append(project)
+        return {"token": "new"}
+
+    sessions.activate_workspace = activate_workspace
+    assert sessions.activate_project(Path(config.cwd), False) == {"token": "new"}
+    assert sessions.shared == {"startup_error": NO_SHARED_LIBRARIES}
+    assert sessions.session("b").conversation.config.startup_error
+
+
+def test_no_session_opens_during_a_workspace_switch(config: ChatConfig) -> None:
+    sessions = manager(config)
+    sessions.switching = True
+    with pytest.raises(ValueError, match="workspace is switching"):
+        host(sessions).session("a")
+    assert list(sessions.sessions) == [DEFAULT_SESSION]
 
 
 def test_a_stopped_bridge_stops_feeding_every_session_it_opened(
@@ -507,3 +614,53 @@ def _drain(host: BridgeHost) -> list[dict[str, Any]]:
     while not host.events.empty():
         events.append(host.events.get_nowait())
     return events
+
+
+def test_the_browser_cannot_select_a_stale_chat_while_a_bridge_session_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: ChatConfig
+) -> None:
+    """Through the server: a saved chat whose library files changed would
+    de-authorize the running session's libraries, so Select is refused."""
+    from fastapi.testclient import TestClient
+
+    from clauz3.approvals.service import create_approval_app
+
+    Opener.hosts.clear()
+    monkeypatch.setenv(BRIDGES_ENV, "opener")
+    monkeypatch.setattr(
+        "clauz3.sessions.chat.bridge_factories", lambda names: {"opener": Opener}
+    )
+    app = create_approval_app(
+        auth_token="submit",
+        decision_token="decide",
+        chat_config=config.model_copy(update={"manage_libraries": True}),
+    )
+    with TestClient(
+        app, base_url="http://127.0.0.1", client=("127.0.0.1", 1)
+    ) as client:
+        portal = client.portal
+        assert portal is not None
+        (browser_host,) = Opener.hosts
+        slack = browser_host.session("slack:T1/C1")
+        portal.call(slack.start_conversation)
+        assert live(slack).session_id
+        store = live(browser_host).store
+        assert store is not None
+        stale = store.create()
+        store.save(
+            stale,
+            {"agent": "claude", "libraries": [], "libraryFingerprint": "stale"},
+        )
+
+        assert client.get("/ui/login?key=decide").status_code == 200
+        with client.websocket_connect(
+            "ws://127.0.0.1/api/chat/acp", headers={"Origin": "http://127.0.0.1"}
+        ) as ws:
+            while not ws.receive_json()["params"].get("sessionId"):
+                pass
+            ws.send_json({"method": "clauz3/select", "params": {"id": stale}})
+            while (message := ws.receive_json())["method"] != "clauz3/notice":
+                pass
+            assert "stop them before changing libraries" in message["params"]["text"]
+            assert live(browser_host).identifier != stale
+        assert not live(slack).closed

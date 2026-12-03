@@ -125,7 +125,10 @@ queued = thread.conversation().submit(text)
 The key is opaque to the server: the bridge chooses it, so that one thread
 always reaches the same session. It may be any text of 1 to 256 characters.
 `session(key)` opens a new session with a fresh conversation, but does not
-start its agent; `start_conversation()` does. Asking again for the same key
+start its agent; `start_conversation()` does. Until it starts, the
+conversation follows the workspace's current libraries. No session opens
+while the browser switches workspace (`session(key)` raises `ValueError`),
+and a switch closes the sessions that have not started. Asking again for the same key
 returns the same host, whose `events` queue follows that session only,
 across its New. `new_conversation()` on a host replaces only that host's
 session's conversation; other sessions keep running. A conversation opened
@@ -137,7 +140,10 @@ Each session has its own mailbox, with the semantics
 Until sessions get their own workspaces, they share the browser's workspace,
 so they take turns: a session's queued message waits while another session's
 turn or program run is going, and starts once that finishes. It is queued, never refused, as
-`submit` returns. Stop (`close()`) and decisions never wait.
+`submit` returns. While it waits, `state()["waitingFor"]` names the session it
+waits for. A run waiting for an approval holds every other session back until
+someone decides it or stops that session. Stop (`close()`) and decisions
+never wait.
 
 The server caps how many agent processes run at once, across the browser's
 session and every other: `clauz3 ui --max-sessions N`, 4 by default. A
@@ -150,8 +156,8 @@ What the sessions still share, for now:
 - **The library selection.** The approval service authorizes one set of
   libraries, set by the browser's conversation. A new conversation in
   another session takes that set. While another session's agent runs, the
-  browser refuses to switch workspace, apply library changes or start a
-  conversation with other libraries. If the browser's conversation pauses
+  browser refuses to switch workspace, apply library changes, or start or
+  select a conversation with other libraries or other files of them. If the browser's conversation pauses
   automatic approvals after its libraries changed, the pause applies to every
   session.
 - **Approval requests.** `list_requests()` lists every request in the
