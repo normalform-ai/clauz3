@@ -17,6 +17,7 @@ from clauz3.approvals.decisions import Decision
 from clauz3.sessions.bridges import BRIDGES_ENV, DEFAULT_SESSION, BridgeHost
 from clauz3.sessions.chat import (
     NO_SHARED_LIBRARIES,
+    SESSIONS_HOLD_LIBRARIES,
     ChatConfig,
     Conversation,
     SessionManager,
@@ -495,6 +496,7 @@ def test_a_stopped_bridge_stops_the_sessions_only_it_followed(
     config: ChatConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     keeping = asyncio.Event()
+    opens: list[Conversation] = []
 
     class OpensAndQuits:
         def __init__(self, host: BridgeHost) -> None:
@@ -502,7 +504,7 @@ def test_a_stopped_bridge_stops_the_sessions_only_it_followed(
 
         async def run(self) -> None:
             await keeping.wait()
-            self.host.session("slack:T1/C1")
+            opens.append(live(self.host.session("slack:T1/C1")))
             self.host.session("shared")
 
     class Keeps:
@@ -524,18 +526,19 @@ def test_a_stopped_bridge_stops_the_sessions_only_it_followed(
         sessions = manager(config)
         opener, keeper = sessions.start_bridges()
         await opener
-        opened = sessions.sessions["slack:T1/C1"]
-        assert opened.events == [] and opened.conversation.observers == set()
+        assert "slack:T1/C1" not in sessions.sessions
+        (opened,) = opens
         # Nothing can reach it any more, so it stops rather than hold a slot
-        # under the cap or block the browser's workspace changes.
-        assert opened.conversation.closed
+        # under the cap or block the browser's workspace changes, and leaves
+        # the registry.
+        assert opened.closed and opened.observers == set()
         # A session another bridge still follows stays.
         shared = sessions.sessions["shared"]
         assert len(shared.events) == 1 and not shared.conversation.closed
         assert len(sessions.bridge_events) == 1
         keeper.cancel()
         await asyncio.gather(keeper, return_exceptions=True)
-        assert shared.conversation.closed
+        assert shared.conversation.closed and "shared" not in sessions.sessions
         assert sessions.bridge_events == []
         assert sessions.conversation.observers == set()
         assert not sessions.conversation.closed
@@ -556,6 +559,33 @@ def test_no_session_starts_during_a_library_operation(config: ChatConfig) -> Non
         assert sessions.admission(sessions.conversation) == ""
 
     run(check)
+
+
+def test_a_declined_selection_stops_the_browsers_conversation(
+    config: ChatConfig,
+) -> None:
+    activations: list[tuple[list[Path], bool]] = []
+    sessions = recording_manager(config, activations)
+    sessions.selected_config(None, [])
+    running = pretend_running(sessions, "a")
+    # Another session runs with another selection (say it changed while the
+    # browser awaited its adapter check).
+    sessions.shared = {**sessions.shared, "libraries": ["other"]}
+    before = list(activations)
+    browser = sessions.selected_config(None, [])
+    assert browser.startup_error == SESSIONS_HOLD_LIBRARIES
+    assert activations == before and sessions.shared["libraries"] == ["other"]
+    running.process = None
+
+
+def test_no_session_starts_while_the_browser_replaces_its_conversation(
+    config: ChatConfig,
+) -> None:
+    sessions = manager(config)
+    other = sessions.session("a").conversation
+    sessions.replacing = True
+    assert "switching workspace or conversation" in sessions.admission(other)
+    assert sessions.admission(sessions.conversation) == ""
 
 
 def test_the_pause_stays_while_another_session_runs(config: ChatConfig) -> None:
@@ -717,4 +747,23 @@ def test_the_browser_cannot_select_a_stale_chat_while_a_bridge_session_runs(
                 pass
             assert "stop them before changing libraries" in message["params"]["text"]
             assert live(browser_host).identifier != stale
+            # Nor switch workspace ...
+            ws.send_json(
+                {
+                    "method": "clauz3/workspace",
+                    "params": {"tutorial": "email", "stop": True},
+                }
+            )
+            while (message := ws.receive_json())["method"] != "clauz3/notice":
+                pass
+            assert "Stop the other sessions (slack:T1/C1)" in message["params"]["text"]
+            assert live(browser_host).config.cwd == config.cwd
+        # ... nor apply library changes.
+        applied = client.post(
+            "/api/workspace/libraries/apply",
+            json={"id": "anything"},
+            headers={"Origin": "http://127.0.0.1"},
+        )
+        assert applied.status_code == 400
+        assert "Stop the other sessions (slack:T1/C1)" in applied.json()["detail"]
         assert not live(slack).closed

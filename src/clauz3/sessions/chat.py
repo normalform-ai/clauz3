@@ -76,6 +76,10 @@ LIBRARIES_CHANGED = (
     "This conversation's libraries changed since it last ran. Its history is "
     "saved; continue with the current libraries or start a new conversation."
 )
+SESSIONS_HOLD_LIBRARIES = (
+    "Other sessions are running with this workspace's current libraries. "
+    "Stop them, then start a new conversation."
+)
 NO_SHARED_LIBRARIES = (
     "This workspace's libraries are not loaded. Start or select a "
     "conversation in the browser, then start a new conversation here."
@@ -1257,7 +1261,7 @@ class SessionManager:
             if "--skills-snapshot" in self.config.bridge:
                 index = self.config.bridge.index("--skills-snapshot")
                 bridge += self.config.bridge[index : index + 2]
-            self.authorize(
+            if not self.authorize(
                 roots,
                 paused,
                 {
@@ -1266,7 +1270,16 @@ class SessionManager:
                     "approvals_paused": paused,
                     "bridge": bridge,
                 },
-            )
+            ):
+                return base.model_copy(
+                    update={
+                        "libraries": sorted(domains),
+                        "library_fingerprint": fingerprint,
+                        "approvals_paused": paused,
+                        "startup_error": SESSIONS_HOLD_LIBRARIES,
+                        "prompt": None,
+                    }
+                )
             return base.model_copy(
                 update={
                     "libraries": sorted(domains),
@@ -1312,15 +1325,16 @@ class SessionManager:
 
     def authorize(
         self, roots: list[Path], paused: bool, shared: dict[str, Any]
-    ) -> None:
+    ) -> bool:
         """Set the approval service's library selection; other sessions'
         new conversations take ``shared``.
 
         While another session's agent runs, the selection never changes under
         it. The browser's pre-checks (``check_libraries``) refuse such a
-        change first; this is the backstop, for which the browser's
-        conversation carries the error or has its requests refused. A pause
-        still applies: it only makes approvals stricter.
+        change first; this is the backstop. It returns False when it declines,
+        and the browser's conversation then carries an error instead of
+        starting with roots the service does not authorize. A pause still
+        applies: it only makes approvals stricter.
         """
         same = all(
             shared.get(field) == self.shared.get(field)
@@ -1338,7 +1352,7 @@ class SessionManager:
                 if self.activate_libraries:
                     self.activate_libraries(self.roots, True)
                 self.shared = {**self.shared, "approvals_paused": True}
-            return
+            return False
         if others and self.shared.get("approvals_paused"):
             # While others run, the pause only gets stricter.
             paused = True
@@ -1356,6 +1370,7 @@ class SessionManager:
                 and not conversation.lock.locked()
             ):
                 conversation.config = self.session_config(key)
+        return True
 
     def activate_project(self, project: Path, reset: bool) -> dict[str, str]:
         """Point the approval service at ``project``: it authorizes no
@@ -1382,8 +1397,11 @@ class SessionManager:
 
     def admission(self, conversation: Conversation) -> str:
         """Why ``conversation`` may not start its agent now, or ""."""
-        if self.switching and conversation is not self.conversation:
-            return "The workspace is switching; start a new conversation after it"
+        if conversation is not self.conversation and (self.switching or self.replacing):
+            return (
+                "The browser is switching workspace or conversation; start a "
+                "new conversation after it"
+            )
         if (
             self.libraries is not None
             and self.libraries.busy
@@ -1611,11 +1629,15 @@ class SessionManager:
             # Nothing can reach the sessions it opened any more, and the
             # browser can't stop them, so they stop with it rather than hold
             # a slot under the cap and block workspace changes.
-            await self.close_sessions(
+            orphans = [
                 key
                 for key in family
                 if key != DEFAULT_SESSION and not self.sessions[key].events
-            )
+            ]
+            await self.close_sessions(orphans)
+            for key in orphans:
+                del self.sessions[key]
+                self.reset_status(key)
 
     def start_bridges(self) -> list[asyncio.Task[None]]:
         names = enabled_bridge_names()

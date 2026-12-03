@@ -129,8 +129,9 @@ start its agent; `start_conversation()` does. Until it starts, the
 conversation follows the workspace's current libraries. No session opens
 while the browser switches workspace (`session(key)` raises `ValueError`),
 and a switch closes the sessions that have not started. No session other than
-the browser's starts during a library operation. When a bridge stops, the
-sessions it opened stop too, unless another bridge follows them. Asking again for the same key
+the browser's starts during a library operation, or while the browser replaces
+its conversation. When a bridge stops, the sessions it opened stop too and
+leave the registry, unless another bridge follows them. Asking again for the same key
 returns the same host, whose `events` queue follows that session only,
 across its New. `new_conversation()` on a host replaces only that host's
 session's conversation; other sessions keep running. A conversation opened
@@ -143,7 +144,8 @@ Until sessions get their own workspaces, they share the browser's workspace,
 so they take turns: a session's queued message waits while another session's
 turn or program run is going, and starts once that finishes. It is queued, never refused, as
 `submit` returns. While it waits, `state()["waitingFor"]` names the session it
-waits for. A run waiting for an approval holds every other session back until
+waits for. A session's own queued messages run back to back, so a message in
+another session starts once that mailbox is empty or held. A run waiting for an approval holds every other session back until
 someone decides it or stops that session. Stop (`close()`) and decisions
 never wait.
 
@@ -159,7 +161,10 @@ What the sessions still share, for now:
   libraries, set by the browser's conversation. A new conversation in
   another session takes that set. While another session's agent runs, the
   browser refuses to switch workspace, apply library changes, or start or
-  select a conversation with other libraries or other files of them. If the browser's conversation pauses
+  select a conversation with other libraries or other files of them. Should
+  such a change slip past those checks, the browser's conversation stops with
+  an error rather than start with libraries the service does not authorize.
+  If the browser's conversation pauses
   automatic approvals after its libraries changed, the pause applies to every
   session.
 - **Approval requests.** `list_requests()` lists every request in the
