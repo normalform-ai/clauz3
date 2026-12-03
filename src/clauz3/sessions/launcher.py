@@ -402,6 +402,7 @@ def start_session(
     browser_ui: bool = False,
     tutorial: bool = False,
     approver_key_fd: int | None = None,
+    max_sessions: int | None = None,
     _resume: SessionRecord | None = None,
 ) -> int:
     """Start in the current directory, returning the agent's exit status.
@@ -657,6 +658,11 @@ def start_session(
                             "manage_libraries": True,
                             "show_libraries": setup or not roots,
                             "browser_url": effective_browser_url,
+                            **(
+                                {"max_sessions": max_sessions}
+                                if max_sessions is not None
+                                else {}
+                            ),
                         }
                     )
                 )

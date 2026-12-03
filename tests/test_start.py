@@ -5,6 +5,7 @@ import errno
 import json
 import os
 import queue
+import re
 import select
 import shutil
 import signal
@@ -1374,7 +1375,12 @@ def test_background_ui_stops_cleanly_on_sigterm(project: Path, tmp_path: Path) -
             f"It is running in the background; stop it with `kill {ui.pid}`." in output
         )
         assert "Ctrl-C" not in output
-        login = next(w for w in output.split() if "/ui/login?key=" in w)
+        # The link is never printed; it is saved for `clauz3 login-url`.
+        from clauz3.approvals.login_links import login_url
+
+        port = re.search(r"http://127\.0\.0\.1:(\d+)", output)
+        assert port is not None, output
+        login = login_url(int(port.group(1)))
         cookies = CookieJar()
         build_opener(HTTPCookieProcessor(cookies)).open(login, timeout=5).read()
         origin = login.split("/ui/login")[0]

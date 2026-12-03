@@ -17,7 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import ExitStack, asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
@@ -27,7 +27,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
 from clauz3.credentials import (
@@ -41,6 +41,7 @@ from clauz3.libraries.install import InstallError
 from clauz3.libraries.workspace import WorkspaceLibraries
 from clauz3.sessions import providers
 from clauz3.sessions.bridges import (
+    DEFAULT_SESSION,
     BridgeFactory,
     BridgeHost,
     DecideRequest,
@@ -59,6 +60,8 @@ ADAPTER_VERSION = "0.89.1"
 MAX_MESSAGE = 2_000_000
 MAX_HISTORY = 8_000_000
 MAX_QUEUE = 20
+DEFAULT_MAX_SESSIONS = 4
+MAX_SESSION_KEY = 256
 HISTORY_NOTICE = (
     "Transcript storage limit reached. This action can finish, but later output "
     "will not be saved. Start a new conversation before sending another prompt."
@@ -73,6 +76,14 @@ TERMINAL_PHASES = {"completed", "failed", "refused", "cancelled"}
 LIBRARIES_CHANGED = (
     "This conversation's libraries changed since it last ran. Its history is "
     "saved; continue with the current libraries or start a new conversation."
+)
+SESSIONS_HOLD_LIBRARIES = (
+    "Other sessions are running with this workspace's current libraries. "
+    "Stop them, then start a new conversation."
+)
+NO_SHARED_LIBRARIES = (
+    "This workspace's libraries are not loaded. Start or select a "
+    "conversation in the browser, then start a new conversation here."
 )
 
 
@@ -102,6 +113,8 @@ class ChatConfig(BaseModel):
     model: str | None = None
     prompt: str | None = None
     browser_url: str | None = None
+    # Live agent processes across every session of the server.
+    max_sessions: int = Field(default=DEFAULT_MAX_SESSIONS, ge=1)
 
 
 def adapter_problem(executable: str) -> str:
@@ -288,6 +301,11 @@ class Conversation:
         self.lifetime_server: asyncio.AbstractServer | None = None
         self.lifetime_directory: tempfile.TemporaryDirectory[str] | None = None
         self.bridges: set[asyncio.StreamWriter] = set()
+        # Set by the session manager: why this conversation may not start its
+        # agent now ("" when it may), and whether another session's work holds
+        # its mailbox back.
+        self.admission: Callable[[], str] = lambda: ""
+        self.waiting: Callable[[], str] = lambda: ""
         if saved:
             self.history = saved["history"]
             self.history_bytes = sum(len(json.dumps(m).encode()) for m in self.history)
@@ -363,6 +381,8 @@ class Conversation:
                 for position, item in enumerate(self.queue, 1)
             ],
             "queueHeld": self.held,
+            # The session whose turn or run holds the mailbox back, if any.
+            "waitingFor": self.waiting() if self.queue and not self.busy else "",
             "cwd": self.config.cwd,
             "libraries": self.config.libraries,
             "libraryFingerprint": self.config.library_fingerprint,
@@ -566,6 +586,10 @@ class Conversation:
                 return
             if self.config.startup_error:
                 self.error = self.config.startup_error
+                await self.close()
+                return
+            if refusal := self.admission():
+                self.error = refusal
                 await self.close()
                 return
             try:
@@ -860,6 +884,7 @@ class Conversation:
             or self.ended
             or self.history_limited
             or self.active()
+            or self.waiting()
         ):
             return
         item = self.queue[0]
@@ -984,14 +1009,38 @@ def render_workspace() -> str:
     )
 
 
-class SessionManager:
-    """The session server's live conversation and the state around it.
+class Session:
+    """One conversation in the registry, under the key a front end chose.
 
-    A server holds exactly one live conversation. It belongs to one
-    workspace: its project lease, conversation store, library manager and
-    status file. At most one browser tab is attached to it, and every running
-    chat bridge observes it. ``install_chat`` serves this state over HTTP and
-    the websocket; the manager owns it so that the state is explicit.
+    The key is opaque: a browser, ``slack:T/C/thread`` and so on. The
+    conversation is replaced by New; the session, and the bridge event queues
+    following it, stay.
+    """
+
+    def __init__(self, key: str, conversation: Conversation) -> None:
+        self.key = key
+        self.conversation = conversation
+        # True while New closes this session's conversation for the next.
+        self.replacing = False
+        # One event queue per bridge host following this session.
+        self.events: list[asyncio.Queue[dict[str, Any]]] = []
+
+
+class SessionManager:
+    """The session server's live conversations and the state around them.
+
+    A server holds one conversation per session key in ``sessions``. The
+    browser's is ``DEFAULT_SESSION``; chat bridges open others by key. All of
+    them share one workspace: its project lease, conversation store, library
+    manager and the approval service's library selection, which the browser's
+    conversation sets. At most one browser tab is attached to the default
+    session. ``install_chat`` serves this state over HTTP and the websocket;
+    the manager owns it so that the state is explicit.
+
+    Until sessions have their own workspaces, they take turns: a session's
+    mailbox waits while another session's turn or run is going, so runs (and
+    their approval requests) never interleave. ``config.max_sessions`` caps
+    the agent processes running at once.
 
     >>> import tempfile
     >>> from fastapi import FastAPI
@@ -1006,6 +1055,11 @@ class SessionManager:
     (False, True)
     >>> sessions.switching, sessions.replacing, sessions.libraries is None
     (False, False, True)
+    >>> list(sessions.sessions)
+    ['browser']
+    >>> other = sessions.status_file("slack:T1/C1")
+    >>> other != sessions.status_file(DEFAULT_SESSION) == config.status_file
+    True
     >>> temporary.cleanup()
     """
 
@@ -1037,8 +1091,6 @@ class SessionManager:
         self.leases = ExitStack()
         # True while a tab switches workspace.
         self.switching = False
-        # True while a tab's New/Select is closing one conversation for the next.
-        self.replacing = False
         # The one browser tab attached to the conversation; another tab may take over.
         self.attached_tab: WebSocket | None = None
         self.libraries = (
@@ -1052,11 +1104,42 @@ class SessionManager:
             if self.config.manage_libraries
             else None
         )
-        # One event queue per running chat bridge (see clauz3.sessions.bridges).
-        self.bridge_events: list[asyncio.Queue[dict[str, Any]]] = []
         self.bridge_tasks: list[asyncio.Task[None]] = []
+        # The library selection the approval service authorizes, as config
+        # fields for conversations in other sessions (set by selected_config).
+        self.shared: dict[str, Any] = {}
+        # The authorized roots behind ``shared``; None until the manager first
+        # authorizes (the service then has the launch selection).
+        self.roots: list[Path] | None = None
         # No conversation writes or status-file resets before the project lease.
-        self.conversation = Conversation(self.config)  # Unpersisted until open().
+        default = Session(DEFAULT_SESSION, Conversation(self.config))
+        self.sessions = {DEFAULT_SESSION: default}
+        self.attach(default, default.conversation)  # Unpersisted until open().
+
+    @property
+    def default(self) -> Session:
+        return self.sessions[DEFAULT_SESSION]
+
+    @property
+    def conversation(self) -> Conversation:
+        """The browser's conversation."""
+        return self.default.conversation
+
+    @property
+    def replacing(self) -> bool:
+        """True while the browser's New/Select closes one conversation for
+        the next."""
+        return self.default.replacing
+
+    @replacing.setter
+    def replacing(self, value: bool) -> None:
+        self.default.replacing = value
+
+    @property
+    def bridge_events(self) -> list[asyncio.Queue[dict[str, Any]]]:
+        """One event queue per running chat bridge, following the browser's
+        session (see clauz3.sessions.bridges)."""
+        return self.default.events
 
     def selected_config(
         self,
@@ -1162,8 +1245,7 @@ class SessionManager:
                     else self.libraries.selected
                 )
             if saved and not accept_changes and not self.unchanged(domains, previous):
-                if self.activate_libraries:
-                    self.activate_libraries([], False)
+                self.authorize([], False, {"startup_error": NO_SHARED_LIBRARIES})
                 return base.model_copy(
                     update={
                         "libraries": domains,
@@ -1187,8 +1269,25 @@ class SessionManager:
             if "--skills-snapshot" in self.config.bridge:
                 index = self.config.bridge.index("--skills-snapshot")
                 bridge += self.config.bridge[index : index + 2]
-            if self.activate_libraries:
-                self.activate_libraries(roots, paused)
+            if not self.authorize(
+                roots,
+                paused,
+                {
+                    "libraries": sorted(domains),
+                    "library_fingerprint": fingerprint,
+                    "approvals_paused": paused,
+                    "bridge": bridge,
+                },
+            ):
+                return base.model_copy(
+                    update={
+                        "libraries": sorted(domains),
+                        "library_fingerprint": fingerprint,
+                        "approvals_paused": paused,
+                        "startup_error": SESSIONS_HOLD_LIBRARIES,
+                        "prompt": None,
+                    }
+                )
             return base.model_copy(
                 update={
                     "libraries": sorted(domains),
@@ -1196,15 +1295,14 @@ class SessionManager:
                     "approvals_paused": paused,
                     "dropped_libraries": dropped,
                     "library_problems": list(
-                        library_problems(manager.project, domains).values()
+                        library_problems(self.libraries.project, domains).values()
                     ),
                     "bridge": bridge,
                     "prompt": None if saved else self.config.prompt,
                 }
             )
         except (OSError, ValueError) as exc:
-            if self.activate_libraries:
-                self.activate_libraries([], False)
+            self.authorize([], False, {"startup_error": NO_SHARED_LIBRARIES})
             return base.model_copy(
                 update={
                     "libraries": domains or [],
@@ -1236,79 +1334,321 @@ class SessionManager:
             not fingerprint or self.libraries.fingerprint(domains) == fingerprint
         )
 
+    def authorize(
+        self, roots: list[Path], paused: bool, shared: dict[str, Any]
+    ) -> bool:
+        """Set the approval service's library selection; other sessions'
+        new conversations take ``shared``.
+
+        While another session's agent runs, the selection never changes under
+        it. The browser's pre-checks (``check_libraries``) refuse such a
+        change first; this is the backstop. It returns False when it declines,
+        and the browser's conversation then carries an error instead of
+        starting with roots the service does not authorize. A pause still
+        applies: it only makes approvals stricter.
+        """
+        same = all(
+            shared.get(field) == self.shared.get(field)
+            for field in ("libraries", "library_fingerprint", "bridge", "startup_error")
+        )
+        others = self.running_others()
+        if others and not same:
+            # Roots are unknown until the manager first authorized some; the
+            # browser's pre-checks refuse every change until then.
+            if (
+                paused
+                and not self.shared.get("approvals_paused")
+                and self.roots is not None
+            ):
+                if self.activate_libraries:
+                    self.activate_libraries(self.roots, True)
+                self.shared = {**self.shared, "approvals_paused": True}
+            return False
+        if others and self.shared.get("approvals_paused"):
+            # While others run, the pause only gets stricter.
+            paused = True
+            shared = {**shared, "approvals_paused": True}
+        if self.activate_libraries:
+            self.activate_libraries(roots, paused)
+        self.roots, self.shared = roots, shared
+        # Sessions opened but not started take the new selection when they do.
+        for key, session in self.sessions.items():
+            conversation = session.conversation
+            if (
+                key != DEFAULT_SESSION
+                and conversation.process is None
+                and not conversation.ended
+                and not conversation.lock.locked()
+            ):
+                conversation.config = self.session_config(key)
+        return True
+
+    def activate_project(self, project: Path, reset: bool) -> dict[str, str]:
+        """Point the approval service at ``project``: it authorizes no
+        libraries there until the browser's conversation selects them."""
+        assert self.activate_workspace is not None
+        environment = self.activate_workspace(project, reset)
+        self.roots, self.shared = [], {"startup_error": NO_SHARED_LIBRARIES}
+        return environment
+
+    @staticmethod
+    def running(conversation: Conversation) -> bool:
+        """Whether the conversation's agent process is starting or running."""
+        return not conversation.closed and (
+            conversation.process is not None or conversation.lock.locked()
+        )
+
+    def running_others(self) -> list[str]:
+        """The keys of other sessions whose agent is starting or running."""
+        return [
+            key
+            for key, session in self.sessions.items()
+            if key != DEFAULT_SESSION and self.running(session.conversation)
+        ]
+
+    def admission(self, conversation: Conversation) -> str:
+        """Why ``conversation`` may not start its agent now, or ""."""
+        if conversation is not self.conversation and (self.switching or self.replacing):
+            return (
+                "The browser is switching workspace or conversation; start a "
+                "new conversation after it"
+            )
+        if (
+            self.libraries is not None
+            and self.libraries.busy
+            and conversation is not self.conversation
+        ):
+            return (
+                "A library operation is in progress; start a new conversation after it"
+            )
+        running = sum(
+            1
+            for session in self.sessions.values()
+            if session.conversation is not conversation
+            and self.running(session.conversation)
+        )
+        if running >= self.config.max_sessions:
+            return (
+                f"This server already runs {running} agent "
+                f"session{'' if running == 1 else 's'}, its limit. "
+                "Stop one and start a new conversation, or restart clauz3 ui "
+                "with a higher --max-sessions."
+            )
+        return ""
+
+    def waiting(self, conversation: Conversation) -> str:
+        """The key of another session whose turn or run holds
+        ``conversation``'s mailbox back, or "": sessions share the workspace,
+        so they take turns."""
+        others = [
+            session
+            for session in self.sessions.values()
+            if session.conversation is not conversation
+            and not session.conversation.closed
+        ]
+        # A running turn needs no status file read.
+        for session in others:
+            if session.conversation.busy:
+                return session.key
+        for session in others:
+            if session.conversation.active():
+                return session.key
+        return ""
+
+    def check_alone(self, action: str) -> None:
+        """Refuse a workspace-wide change while another session's agent runs."""
+        if running := self.running_others():
+            raise ValueError(
+                f"Stop the other sessions ({', '.join(running)}) before {action}"
+            )
+
+    def check_libraries(self, domains: list[str], fingerprint: str | None) -> None:
+        """Refuse to authorize other libraries, or other files of them, while
+        another session runs with the current ones: the approval service
+        authorizes one selection. ``fingerprint`` is the files the
+        conversation would use; ``None`` means the current ones."""
+        if self.libraries is None or not (running := self.running_others()):
+            return
+        current = self.shared.get("library_fingerprint")
+        if sorted(domains) != self.shared.get("libraries") or (
+            fingerprint and fingerprint != current
+        ):
+            raise ValueError(
+                f"Other sessions ({', '.join(running)}) use this workspace's "
+                "current libraries; stop them before changing libraries"
+            )
+
+    def check_unclaimed(self, identifier: str) -> None:
+        """Refuse to open a conversation that another session holds open."""
+        for key, session in self.sessions.items():
+            if (
+                key != DEFAULT_SESSION
+                and session.conversation.identifier == identifier
+                and not session.conversation.closed
+            ):
+                raise ValueError(f"That conversation is open in session {key}")
+
+    def status_file(self, key: str) -> str:
+        """The run-status file of the session ``key``. The browser's is the
+        configured one; other sessions' runs never write or reset it."""
+        if key == DEFAULT_SESSION:
+            return self.config.status_file
+        digest = hashlib.sha256(key.encode()).hexdigest()[:32]
+        return str(Path(self.config.status_file).with_name(f"runs-{digest}.json"))
+
+    def session_config(self, key: str) -> ChatConfig:
+        """The config for a new conversation in a session other than the
+        browser's: the libraries the approval service currently authorizes."""
+        return self.config.model_copy(
+            update={**self.shared, "prompt": None, "status_file": self.status_file(key)}
+        )
+
+    def session(self, key: str) -> Session:
+        """The session ``key``, opened with a fresh conversation if it is new.
+
+        Opening never starts the agent; the cap applies when it starts.
+        """
+        if key not in self.sessions:
+            if self.switching:
+                raise ValueError(
+                    "The workspace is switching; open the session after it"
+                )
+            if not key.strip() or len(key) > MAX_SESSION_KEY:
+                raise ValueError(f"A session key has 1–{MAX_SESSION_KEY} characters")
+            self.reset_status(key)
+            session = Session(
+                key, Conversation(self.session_config(key), self.store, None)
+            )
+            self.sessions[key] = session
+            self.attach(session, session.conversation)
+        return self.sessions[key]
+
+    def attach(self, session: Session, conversation: Conversation) -> None:
+        """Make ``conversation`` the session's live one."""
+        session.conversation = conversation
+        conversation.observers.update(session.events)
+        conversation.admission = partial(self.admission, conversation)
+        conversation.waiting = partial(self.waiting, conversation)
+
     def observe(self, conversation: Conversation) -> None:
         conversation.observers.update(self.bridge_events)
 
-    def reset_status(self) -> None:
-        """Remove the status file before a new conversation starts writing it."""
-        Path(self.config.status_file).unlink(missing_ok=True)
+    def reset_status(self, key: str = DEFAULT_SESSION) -> None:
+        """Remove a session's status file before a new conversation starts
+        writing it."""
+        Path(self.status_file(key)).unlink(missing_ok=True)
 
-    def install(self, conversation: Conversation) -> None:
-        """Make ``conversation`` the live one: bridges observe it and
-        ``app.state.conversation`` names it."""
-        self.conversation = conversation
-        self.observe(conversation)
-        self.app.state.conversation = conversation
+    def install(self, conversation: Conversation, key: str = DEFAULT_SESSION) -> None:
+        """Make ``conversation`` the live one of session ``key``: bridges
+        observe it, and for the browser's ``app.state.conversation`` names it."""
+        self.attach(self.sessions[key], conversation)
+        if key == DEFAULT_SESSION:
+            self.app.state.conversation = conversation
 
-    async def new_conversation_for_bridge(self) -> None:
+    async def new_conversation_for_bridge(self, key: str = DEFAULT_SESSION) -> None:
         """A bridge's New: the same guards as the browser's New button.
 
-        An attached tab owns the replace path (its queue and startup task), so
-        the bridge is refused rather than swap the conversation underneath it.
+        An attached tab owns the browser session's replace path (its queue and
+        startup task), so the bridge is refused rather than swap the
+        conversation underneath it.
         """
-        if self.attached_tab is not None:
+        session = self.sessions[key]
+        if key == DEFAULT_SESSION and self.attached_tab is not None:
             raise ValueError(
                 "This workspace is open in a browser tab; start a new "
                 "conversation there"
             )
-        if self.switching or self.replacing or (self.libraries and self.libraries.busy):
+        if (
+            self.switching
+            or session.replacing
+            or (self.libraries and self.libraries.busy)
+        ):
             raise ValueError("Wait for the workspace or library operation to finish")
-        if self.conversation.lock.locked():
+        if session.conversation.lock.locked():
             raise ValueError("Wait for agent startup to finish")
-        if self.conversation.active():
+        if session.conversation.active():
             raise ValueError("Wait for the action to finish or stop it first")
-        self.replacing = True
+        if key == DEFAULT_SESSION and self.libraries is not None:
+            self.check_libraries(self.libraries.usable(self.libraries.selected), None)
+        session.replacing = True
         try:
-            await self.conversation.close()
-            self.reset_status()
-            self.install(
-                Conversation(
-                    self.selected_config(None).model_copy(update={"prompt": None}),
-                    self.store,
-                    None,
-                )
+            await session.conversation.close()
+            self.reset_status(key)
+            config = (
+                self.selected_config(None).model_copy(update={"prompt": None})
+                if key == DEFAULT_SESSION
+                else self.session_config(key)
             )
+            self.install(Conversation(config, self.store, None), key)
         finally:
-            self.replacing = False
-        await self.conversation.start()
-        if self.conversation.error:
-            raise ValueError(self.conversation.error)
+            session.replacing = False
+        await session.conversation.start()
+        if session.conversation.error:
+            raise ValueError(session.conversation.error)
 
     def bridge_host(
         self,
         list_requests: Callable[[], list[dict[str, Any]]],
         decide: DecideRequest,
+        key: str = DEFAULT_SESSION,
+        hosts: dict[str, BridgeHost] | None = None,
     ) -> BridgeHost:
-        """A host for one bridge, always pointing at the live conversation."""
-        return BridgeHost(
-            conversation=lambda: self.conversation,
-            start_conversation=lambda: self.conversation.start(),
-            new_conversation=self.new_conversation_for_bridge,
+        """A bridge's host for session ``key``, always pointing at its live
+        conversation. ``hosts`` holds the bridge's hosts by key, so
+        ``session(key)`` returns the same host each time."""
+        family: dict[str, BridgeHost] = {} if hosts is None else hosts
+
+        def open_session(other: str) -> BridgeHost:
+            if other not in family:
+                session = self.session(other)
+                host = self.bridge_host(list_requests, decide, other, family)
+                session.events.append(host.events)
+                session.conversation.observers.add(host.events)
+            return family[other]
+
+        host = BridgeHost(
+            conversation=lambda: self.sessions[key].conversation,
+            start_conversation=lambda: self.sessions[key].conversation.start(),
+            new_conversation=partial(self.new_conversation_for_bridge, key),
             list_requests=list_requests,
             decide=decide,
+            key=key,
+            open_session=open_session,
         )
+        family[key] = host
+        return host
 
     async def run_attached(
-        self, name: str, factory: BridgeFactory, host: BridgeHost
+        self,
+        name: str,
+        factory: BridgeFactory,
+        host: BridgeHost,
+        hosts: dict[str, BridgeHost] | None = None,
     ) -> None:
         try:
             await run_bridge(name, factory, host)
         finally:
-            # A bridge that stopped (or crashed) no longer drains its queue,
-            # so stop feeding it.
-            if host.events in self.bridge_events:
-                self.bridge_events.remove(host.events)
-            self.conversation.observers.discard(host.events)
+            # A bridge that stopped (or crashed) no longer drains its queues,
+            # so stop feeding them, in every session it opened.
+            family = hosts or {host.key: host}
+            queues = [h.events for h in family.values()]
+            for session in self.sessions.values():
+                for events in queues:
+                    if events in session.events:
+                        session.events.remove(events)
+                    session.conversation.observers.discard(events)
+            # Nothing can reach the sessions it opened any more, and the
+            # browser can't stop them, so they stop with it rather than hold
+            # a slot under the cap and block workspace changes.
+            orphans = [
+                key
+                for key in family
+                if key != DEFAULT_SESSION and not self.sessions[key].events
+            ]
+            await self.close_sessions(orphans)
+            for key in orphans:
+                del self.sessions[key]
+                self.reset_status(key)
 
     def start_bridges(self) -> list[asyncio.Task[None]]:
         names = enabled_bridge_names()
@@ -1321,11 +1661,22 @@ class SessionManager:
             return []
         tasks = []
         for name, factory in bridge_factories(names).items():
-            host = self.bridge_host(list_requests, decide)
+            hosts: dict[str, BridgeHost] = {}
+            host = self.bridge_host(list_requests, decide, hosts=hosts)
             self.bridge_events.append(host.events)
-            tasks.append(asyncio.create_task(self.run_attached(name, factory, host)))
+            tasks.append(
+                asyncio.create_task(self.run_attached(name, factory, host, hosts))
+            )
         self.observe(self.conversation)
         return tasks
+
+    async def close_sessions(self, keys: Iterable[str]) -> None:
+        await asyncio.gather(*(self.sessions[key].conversation.close() for key in keys))
+
+    async def close_others(self) -> None:
+        """Close every other session's conversation; a bridge's New starts a
+        fresh one in the current workspace."""
+        await self.close_sessions(k for k in self.sessions if k != DEFAULT_SESSION)
 
     def open(self) -> None:
         """Take the project lease, restore the latest conversation, start bridges.
@@ -1361,7 +1712,7 @@ class SessionManager:
                     update={
                         "runner_env": {
                             **self.config.runner_env,
-                            **self.activate_workspace(target, False),
+                            **self.activate_project(target, False),
                         }
                     }
                 )
@@ -1381,8 +1732,11 @@ class SessionManager:
         for task in self.bridge_tasks:
             task.cancel()
         await asyncio.gather(*self.bridge_tasks, return_exceptions=True)
-        self.bridge_events.clear()
-        await self.conversation.close()
+        for session in self.sessions.values():
+            session.events.clear()
+        await asyncio.gather(
+            *(session.conversation.close() for session in self.sessions.values())
+        )
         if self.libraries and not self.libraries.busy:
             self.libraries.discard()
         self.leases.close()
@@ -1508,6 +1862,7 @@ def install_chat(
                         "Wait for the current action to finish or press Stop "
                         "before applying library changes."
                     )
+                sessions.check_alone("applying library changes")
                 active = (
                     []
                     if sessions.conversation.closed
@@ -1813,6 +2168,7 @@ def install_chat(
                                 {"method": "clauz3/confirm_workspace", "params": params}
                             )
                             continue
+                        sessions.check_alone("switching workspace")
                         next_store = ConversationStore(
                             sessions.store.path, str(destination)
                         )
@@ -1827,6 +2183,7 @@ def install_chat(
                                 startup.cancel()
                                 await asyncio.gather(startup, return_exceptions=True)
                             await sessions.conversation.close()
+                            await sessions.close_others()
                             sessions.libraries.discard()
                             if tutorial:
                                 sessions.workspaces.prepare_email(reset=reset)
@@ -1845,7 +2202,7 @@ def install_chat(
                                 next_manager.select(next_manager.installed())
                             runner_env = {
                                 **sessions.config.runner_env,
-                                **sessions.activate_workspace(destination, reset),
+                                **sessions.activate_project(destination, reset),
                             }
                             # Custom skills and startup prompts belong to the
                             # launching workspace.
@@ -1935,7 +2292,16 @@ def install_chat(
                                 and not sessions.conversation.closed
                             ):
                                 continue
+                            sessions.check_unclaimed(identifier)
                             selected = sessions.store.load(identifier)
+                            # Its recorded files too: a saved chat whose files
+                            # changed would de-authorize the current ones.
+                            sessions.check_libraries(
+                                selected["state"].get(
+                                    "libraries", sessions.config.libraries
+                                ),
+                                selected["state"].get("libraryFingerprint"),
+                            )
                             adapter = await sessions.adapter_check(
                                 selected["state"].get("agent", "claude")
                             )
@@ -1985,6 +2351,8 @@ def install_chat(
                             # with unused chats. A changed selection still starts
                             # a new agent with freshly constructed authority.
                             continue
+                        if target is not None:
+                            sessions.check_libraries(target, None)
                         if requested_agent != sessions.config.agent:
                             # Refuse an unavailable runtime before stopping this chat.
                             candidate = providers.command(requested_agent)
@@ -2021,6 +2389,9 @@ def install_chat(
                         removed = sorted(set(current) - set(domains))
                         if not added and not removed and files_unchanged:
                             continue
+                        sessions.check_libraries(
+                            domains, sessions.libraries.fingerprint(domains)
+                        )
                         started = sessions.conversation.turn > 0
                         widening = bool(added) or not files_unchanged
                         if started and widening and params.get("confirm") is not True:

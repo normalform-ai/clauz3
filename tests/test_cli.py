@@ -1,5 +1,7 @@
 from pathlib import Path
+from typing import Any
 
+import pytest
 from _pytest.capture import CaptureFixture
 
 from clauz3.cli import main
@@ -317,3 +319,22 @@ def test_clauz3_approval_keygen_emits_usable_keypair(
         now=1_000_000.0,
     )
     assert nonce == "n"
+
+
+def test_clauz3_ui_passes_max_sessions(
+    monkeypatch: pytest.MonkeyPatch, capsys: CaptureFixture[str]
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def start_session(**kwargs: Any) -> int:
+        calls.append(kwargs)
+        return 0
+
+    monkeypatch.setattr("clauz3.sessions.launcher.start_session", start_session)
+    assert main(["ui", "--no-browser", "--max-sessions", "2"]) == 0
+    assert main(["ui", "--no-browser"]) == 0
+    # Omitted, the server's default (ChatConfig.max_sessions) applies.
+    assert [call["max_sessions"] for call in calls] == [2, None]
+    with pytest.raises(SystemExit):
+        main(["ui", "--max-sessions", "0"])
+    assert "--max-sessions" in capsys.readouterr().err

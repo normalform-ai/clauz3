@@ -142,7 +142,7 @@ Run from the project directory. The command uses the same selected skill
 snapshots, approval policies, and remembered approval profile as `clauz3 start`.
 Library setup happens in the browser; an empty folder or `--setup` opens
 **Libraries** directly. Supported flags are `--setup`, `--skills-dir` (repeatable),
-`--policy`, `--model`, `--prompt`, `--host`, `--port`, `--allowed-host` (repeatable, or `$CLAUZ3_ALLOWED_HOSTS`), `--browser-url` (or `$CLAUZ3_BROWSER_URL`), `--unrestricted`, `--no-browser` and `--approver-key-fd`. The sign-in key is
+`--policy`, `--model`, `--prompt`, `--host`, `--port`, `--allowed-host` (repeatable, or `$CLAUZ3_ALLOWED_HOSTS`), `--browser-url` (or `$CLAUZ3_BROWSER_URL`), `--max-sessions` (the most agent sessions, the browser's and those chat bridges open, running at once; default 4), `--unrestricted`, `--no-browser` and `--approver-key-fd`. The sign-in key is
 never printed: `--no-browser` skips opening the browser, and you sign in later
 with [`clauz3 login-url`](#clauz3-login-url). By default the server binds only to
 `127.0.0.1`. Press Ctrl-C in the terminal to stop it.
