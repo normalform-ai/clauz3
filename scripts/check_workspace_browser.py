@@ -33,10 +33,11 @@ def serve(port: int, directory: str, missing_session: bool = False) -> None:
         VERIFY_KEY_ENV,
         generate_keypair,
     )
+    from clauz3.approvals.remote import RemoteControl
     from clauz3.approvals.service import create_approval_app
     from clauz3.sessions.chat import ChatConfig
 
-    workspace = Path(directory) / "email"
+    workspace = Path(directory).resolve() / "email"
     (workspace / "cases").mkdir(parents=True, exist_ok=True)
     (workspace / ".claude").mkdir(exist_ok=True)
     (workspace / "cases/only_bob_pass.py").write_text(
@@ -45,7 +46,7 @@ def serve(port: int, directory: str, missing_session: bool = False) -> None:
     (workspace / "preview.html").write_text(
         "<script>window.fileExecuted = true</script>"
     )
-    shutil.copytree(EMAIL / "tools", workspace / "tools", dirs_exist_ok=True)
+    shutil.copytree(EMAIL / "cz3tools", workspace / "cz3tools", dirs_exist_ok=True)
     (workspace / "binary.dat").write_bytes(b"\x00\xff")
     signing, verifying = generate_keypair()
     os.environ[SIGNING_KEY_ENV] = signing
@@ -62,7 +63,7 @@ def serve(port: int, directory: str, missing_session: bool = False) -> None:
             "-m",
             "clauz3.sessions.tools",
             str(workspace),
-            str(workspace / "tools/email/trusted"),
+            str(workspace / "cz3tools/email/trusted"),
         ],
         runner_env={
             APPROVAL_SERVICE_ENV: f"http://127.0.0.1:{port}",
@@ -73,7 +74,12 @@ def serve(port: int, directory: str, missing_session: bool = False) -> None:
         libraries=["email"],
         manage_libraries=True,
     )
+    # Remote control on this machine's real LAN address, off until started.
+    # The check's "phone" is a browser on this same computer, which the gate
+    # refuses in real use; this fixture lets it through.
+    remote = RemoteControl(port, same_host=lambda client, host: False)
     app = create_approval_app(
+        remote=remote,
         auth_token="fixture-submit",
         decision_token="fixture-decide",
         chat_config=config,
@@ -81,11 +87,16 @@ def serve(port: int, directory: str, missing_session: bool = False) -> None:
         allowed_hosts=["127.0.0.1"],
         authorized_layers=(
             ApprovedLayer(
-                trusted_roots=(EMAIL / "tools/email/trusted",), import_roots=(EMAIL,)
+                trusted_roots=(workspace / "cz3tools/email/trusted",),
+                import_roots=(workspace,),
             ),
         ),
     )
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    )
+    remote.attach(server)
+    server.run()
 
 
 def check() -> None:

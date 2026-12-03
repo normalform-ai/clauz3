@@ -22,8 +22,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
-from urllib.error import URLError
-from urllib.request import ProxyHandler, build_opener
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 from clauz3.approvals import login_links
@@ -39,6 +39,7 @@ from clauz3.approvals.login_links import (
     keep_link,
 )
 from clauz3.approvals.policy import load_approval_policy
+from clauz3.approvals.qr import render_share_qr
 from clauz3.approvals.receipts import SIGNING_KEY_ENV, VERIFY_KEY_ENV, generate_keypair
 from clauz3.libraries.health import layer_problem
 from clauz3.libraries.install import InstallError
@@ -249,6 +250,48 @@ def _wait_ready(process: subprocess.Popen[bytes], url: str) -> None:
     raise StartError("approval service did not become ready within 15 seconds")
 
 
+def _start_remote(url: str, decision: str, *, show_qr: bool) -> None:
+    """Turn on remote control through the service's loopback API.
+
+    The share URL holds the remote credential, so it is shown only as a QR
+    on an interactive terminal (``--no-qr`` suppresses that too) and never as
+    text. A refusal, such as no private LAN address, leaves the local
+    workspace running.
+    """
+    request = Request(
+        f"{url}/api/remote/start",
+        method="POST",
+        headers={"Authorization": f"Bearer {decision}"},
+    )
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
+            snapshot = json.load(response)
+    except HTTPError as exc:
+        detail = exc.reason
+        if exc.headers.get_content_type() == "application/json":
+            payload = json.loads(exc.read())
+            if isinstance(payload, dict) and "detail" in payload:
+                detail = payload["detail"]
+        print(f"Remote control did not start: {detail}", file=sys.stderr)
+        return
+    except OSError as exc:  # unreachable service or timeout: keep the UI running
+        print(f"Remote control did not start: {exc}", file=sys.stderr)
+        return
+    print(
+        f"Remote control: on at {snapshot['origin']}. Anyone holding its QR code "
+        "can approve actions. Plain HTTP: use a network you trust.",
+        file=sys.stderr,
+    )
+    if show_qr and render_share_qr(sys.stderr, snapshot["share_url"]):
+        print("Scan this with your phone's camera.", file=sys.stderr)
+    else:
+        print(
+            "Scan the QR code in the workspace's Remote control sheet.",
+            file=sys.stderr,
+        )
+    print("Stop it from that sheet, or stop clauz3.", file=sys.stderr, flush=True)
+
+
 def _bridge_command(cwd: Path, roots: list[Path]) -> list[str]:
     return [
         sys.executable,
@@ -403,6 +446,8 @@ def start_session(
     tutorial: bool = False,
     approver_key_fd: int | None = None,
     max_sessions: int | None = None,
+    remote: bool = False,
+    show_qr: bool = True,
     _resume: SessionRecord | None = None,
 ) -> int:
     """Start in the current directory, returning the agent's exit status.
@@ -411,6 +456,10 @@ def start_session(
     browser, the private link file read by ``clauz3 login-url``, or, with
     ``approver_key_fd``, a descriptor inherited from a trusted parent process.
     """
+    if remote and host != "127.0.0.1":
+        raise StartError(
+            "--remote adds its own LAN listener; it cannot be combined with --host"
+        )
     try:
         providers.check_mode(agent, unrestricted, browser_ui=browser_ui)
         if approver_key_fd is not None:
@@ -762,6 +811,8 @@ def start_session(
                         "link; set CLAUZ3_DOT_DECISION_TOKEN to choose the "
                         "approver key yourself"
                     )
+                if remote:
+                    _start_remote(url, decision, show_qr=show_qr)
                 if browser_ui:
                     print(f"Clauz3 workspace ready. {_stop_hint()}", file=sys.stderr)
                     while service.poll() is None:

@@ -14,6 +14,7 @@ dependencies = [
     "jsonschema>=4,<5",
     "mcp>=1.0,<2",
     "pyyaml>=6,<7",
+    "segno>=1.6.6",
     "uvicorn>=0.48.0",
     "websockets>=14,<17",
     "z3-solver>=4.16.0.0",

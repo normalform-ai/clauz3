@@ -37,6 +37,10 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from clauz3.libraries.discovery import global_library_root
 
+#: Cookie carrying an approver browser session, local (minted by
+#: ``/ui/login``) or remote (minted by remote control's credential exchange).
+APPROVER_SESSION_COOKIE = "clauz3_approver_session"
+
 
 class LoginLinkError(Exception):
     """No running clauz3 server has a saved sign-in link."""

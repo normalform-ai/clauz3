@@ -1,11 +1,12 @@
 """FastAPI approval service for clauz3 run."""
 
 import hmac
+import json
 import secrets
 import socket
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from hashlib import sha256
 from html import escape
@@ -16,8 +17,9 @@ from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import Cookie, FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import Scope
 
 from clauz3.approvals.authority import (
     ApprovalAuthorizationError,
@@ -48,6 +50,9 @@ from clauz3.approvals.descriptions import (
     render_guarantees,
 )
 from clauz3.approvals.login_links import (
+    APPROVER_SESSION_COOKIE as APPROVER_SESSION_COOKIE,
+)
+from clauz3.approvals.login_links import (
     check_handoff_fd,
     forget_link,
     hand_off_key,
@@ -62,6 +67,13 @@ from clauz3.approvals.policy import (
 from clauz3.approvals.profiles.store import ProfileStore
 from clauz3.approvals.profiles.verification import verify as verify_profile
 from clauz3.approvals.receipts import signing_key
+from clauz3.approvals.remote import (
+    REMOTE_SCOPE,
+    SESSION_PATH,
+    RemoteControl,
+    RemoteControlError,
+    TooManyAttempts,
+)
 from clauz3.approvals.ui import SCRIPT as UI_SCRIPT
 from clauz3.approvals.ui import STYLE as UI_STYLE
 from clauz3.approvals.workspace import WEB as APPROVAL_WEB
@@ -70,9 +82,6 @@ from clauz3.libraries.mock_metadata import mock_declarations
 
 if TYPE_CHECKING:
     from clauz3.sessions.chat import ChatConfig
-
-#: Cookie carrying an approver browser session minted by ``/ui/login``.
-APPROVER_SESSION_COOKIE = "clauz3_approver_session"
 
 #: Default cap on how long ``POST /requests`` blocks a worker waiting for a
 #: human decision before returning 503, so unanswered requests cannot pin the
@@ -90,6 +99,7 @@ def create_approval_app(
     max_wait_seconds: float | None = DEFAULT_MAX_WAIT_SECONDS,
     profile: ProfileStore | None = None,
     chat_config: "ChatConfig | None" = None,
+    remote: RemoteControl | None = None,
 ) -> FastAPI:
     """Create a simple localhost approval-service app.
 
@@ -129,6 +139,10 @@ def create_approval_app(
       layers. Matching independently verifies consent in a bounded subprocess;
       unsupported requests remain manual. Explicit policies and profiles cannot
       yet be composed. Protect the store just like an operator's policy file.
+    - ``remote`` — remote control (see :mod:`clauz3.approvals.remote`). Its
+      sessions count as approver sessions; requests on its LAN listener pass
+      the Host and Origin checks for that LAN address only, and its lifecycle
+      endpoints accept only loopback callers.
     """
 
     # Freeze the operator's registry; later mutations of a caller-owned list
@@ -159,7 +173,7 @@ def create_approval_app(
     approver_sessions: set[str] = set()
     app = FastAPI(title="clauz3 approval service")
     if allowed_hosts is not None:
-        app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+        app.add_middleware(_LoopbackHosts, allowed_hosts=list(allowed_hosts))
     records: dict[str, dict[str, object]] = {}
     record_layers: dict[str, ApprovedLayer] = {}
     order: list[str] = []
@@ -168,9 +182,10 @@ def create_approval_app(
     @app.get("/ui/libraries", response_class=HTMLResponse)
     @app.get("/ui/profile", response_class=HTMLResponse)
     def profile_page(
+        request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> HTMLResponse:
-        if not _is_approver(None, session):
+        if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         if chat_config is not None:
             from clauz3.sessions.chat import render_workspace
@@ -194,6 +209,8 @@ def create_approval_app(
             "history.js",
             "queue.js",
             "signed-out.js",
+            "remote.js",
+            "remote-login.js",
             "logo.svg",
             "favicon.svg",
         }:
@@ -216,10 +233,11 @@ def create_approval_app(
 
     @app.get("/api/profile")
     def get_profile(
+        request: Request,
         authorization: str | None = Header(default=None),
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> dict[str, object]:
-        _check_approver(authorization, session)
+        _check_approver(authorization, session, request.scope)
         if profile is None:
             raise HTTPException(404, "profiles are not enabled")
         return profile.snapshot()
@@ -228,12 +246,13 @@ def create_approval_app(
     def change_profile(
         action: str,
         payload: dict[str, object],
+        request: Request,
         authorization: str | None = Header(default=None),
         origin: str | None = Header(default=None),
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> dict[str, object]:
-        _check_origin(origin)
-        _check_approver(authorization, session)
+        _check_origin(origin, request)
+        _check_approver(authorization, session, request.scope)
         if profile is None:
             raise HTTPException(404, "profiles are not enabled")
         try:
@@ -256,7 +275,15 @@ def create_approval_app(
                 status_code=401, detail="missing or invalid bearer token"
             )
 
-    def _is_approver(authorization: str | None, session: str | None) -> bool:
+    def _is_approver(
+        authorization: str | None, session: str | None, scope: Scope
+    ) -> bool:
+        """Whether a request comes from the approver.
+
+        A remote (phone) session counts only on the LAN listener, from the
+        address that redeemed it: on loopback it is no credential at all, so
+        a local process holding a phone's cookie gains nothing.
+        """
         if approver_token is None:
             return True
         if authorization is not None and _same_secret(
@@ -265,23 +292,40 @@ def create_approval_app(
             return True
         if session is None:
             return False
+        if REMOTE_SCOPE in scope:
+            client = scope.get("client")
+            return bool(
+                remote is not None and client and remote.has_session(session, client[0])
+            )
         with condition:
             known_sessions = tuple(approver_sessions)
         return any(_same_secret(session, known) for known in known_sessions)
 
-    def _check_approver(authorization: str | None, session: str | None) -> None:
-        if not _is_approver(authorization, session):
+    def _check_approver(
+        authorization: str | None, session: str | None, scope: Scope
+    ) -> None:
+        if not _is_approver(authorization, session, scope):
             raise HTTPException(
                 status_code=401, detail="missing or invalid approver credential"
             )
 
-    def _check_origin(origin: str | None) -> None:
+    def _check_origin(origin: str | None, request: Request) -> None:
         # Non-browser clients (the runner) send no Origin and are unaffected.
         # A same-origin browser POST sends Origin: http://<host>:<port>; reject
         # one whose hostname isn't allow-listed, so a drive-by page on another
         # origin cannot POST a decision even within the same Host. (The Host
         # check defeats DNS-rebinding; this is the complementary CSRF guard.)
-        if origin is None or allowed_hosts is None:
+        if origin is None:
+            return
+        if REMOTE_SCOPE in request.scope:
+            # A phone's cookie is host-scoped and SameSite ignores ports, so a
+            # page from another server on the LAN address would pass a
+            # hostname check. Compare the whole origin with the Host the
+            # gate pinned.
+            if origin != f"http://{request.headers.get('host')}":
+                raise HTTPException(status_code=403, detail="origin not allowed")
+            return
+        if allowed_hosts is None:
             return
         hostname = urlparse(origin).hostname
         if hostname is None or hostname not in set(allowed_hosts):
@@ -422,10 +466,11 @@ def create_approval_app(
         install_chat(
             app,
             chat_config,
-            lambda session: _is_approver(None, session),
+            lambda session, scope: _is_approver(None, session, scope),
             activate_workspace_libraries,
             activate_workspace,
             allowed_hosts=allowed_hosts,
+            remote=remote,
             list_approval_requests=_list_requests_internal,
             decide_approval_request=_apply_decision,
         )
@@ -433,6 +478,9 @@ def create_approval_app(
     @app.get("/health")
     def health() -> dict[str, object]:
         return {"ok": True}
+
+    if remote is not None:
+        _install_remote_control(app, remote, _check_approver, _check_origin)
 
     @app.get("/api/auth/verify")
     def verify_approver(
@@ -443,7 +491,7 @@ def create_approval_app(
     ) -> dict[str, object]:
         if request.headers.get("sec-fetch-site") == "cross-site":
             raise HTTPException(status_code=403, detail="cross-site request")
-        _check_origin(origin)
+        _check_origin(origin, request)
         if origin is not None:
             host = request.headers.get("host", "")
             forwarded_proto = (
@@ -456,7 +504,7 @@ def create_approval_app(
             expected = f"{'https' if is_https else 'http'}://{host}"
             if origin != expected:
                 raise HTTPException(status_code=403, detail="origin not allowed")
-        _check_approver(authorization, session)
+        _check_approver(authorization, session, request.scope)
         return {"ok": True}
 
     @app.get("/ui/login", response_model=None)
@@ -494,9 +542,10 @@ def create_approval_app(
     @app.get("/", response_class=HTMLResponse)
     @app.get("/ui", response_class=HTMLResponse)
     def index(
+        request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> HTMLResponse:
-        if not _is_approver(None, session):
+        if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         if chat_config is not None:
             from clauz3.sessions.chat import render_workspace
@@ -509,10 +558,11 @@ def create_approval_app(
     @app.post("/api/requests")
     def create_request(
         payload: dict[str, object],
+        request: Request,
         authorization: str | None = Header(default=None),
         origin: str | None = Header(default=None),
     ) -> dict[str, object]:
-        _check_origin(origin)
+        _check_origin(origin, request)
         with condition:
             _check_auth(authorization)
             generation = workspace_generation
@@ -810,12 +860,13 @@ def create_approval_app(
     def decide_request(
         request_id: str,
         payload: dict[str, object],
+        request: Request,
         authorization: str | None = Header(default=None),
         origin: str | None = Header(default=None),
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> dict[str, object]:
-        _check_origin(origin)
-        _check_approver(authorization, session)
+        _check_origin(origin, request)
+        _check_approver(authorization, session, request.scope)
         # Issue #62: an unknown string is a protocol error, not a denial. Refuse
         # it before touching the record or the profile, so nothing is stored
         # and the runner keeps waiting for a real decision.
@@ -836,9 +887,10 @@ def create_approval_app(
 
     @app.get("/ui/rows", response_class=HTMLResponse)
     def index_rows(
+        request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> HTMLResponse:
-        if not _is_approver(None, session):
+        if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         with condition:
             return HTMLResponse(_render_rows(records=records, order=order))
@@ -846,9 +898,10 @@ def create_approval_app(
     @app.get("/ui/requests/{request_id}", response_class=HTMLResponse)
     def request_detail(
         request_id: str,
+        request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
     ) -> HTMLResponse:
-        if not _is_approver(None, session):
+        if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         with condition:
             try:
@@ -861,6 +914,117 @@ def create_approval_app(
         return HTMLResponse(_render_request(record))
 
     return app
+
+
+class _LoopbackHosts(TrustedHostMiddleware):
+    """The Host allow-list, except for requests the remote gate let through.
+
+    :class:`~clauz3.approvals.remote.RemoteGate` already requires their Host
+    to be exactly the LAN address it listens on.
+    """
+
+    async def __call__(self, scope, receive, send):  # type: ignore[no-untyped-def]
+        if REMOTE_SCOPE in scope:
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
+def _install_remote_control(
+    app: FastAPI,
+    remote: RemoteControl,
+    check_approver: Callable[[str | None, str | None, Scope], None],
+    check_origin: Callable[[str | None, Request], None],
+) -> None:
+    """The Remote control sheet's API and the phone's credential exchange."""
+
+    def loopback(request: Request) -> bool:
+        return REMOTE_SCOPE not in request.scope and bool(
+            request.client and request.client.host in {"127.0.0.1", "::1"}
+        )
+
+    @app.get("/api/remote")
+    def remote_status(
+        request: Request,
+        details: bool = False,
+        authorization: str | None = Header(default=None),
+        session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
+    ) -> Response:
+        check_approver(authorization, session, request.scope)
+        # The share URL (the credential) only for the open sheet, not for
+        # every workspace tab's status badge.
+        return JSONResponse(
+            remote.snapshot(manage=loopback(request), reveal=details),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/remote/{action}")
+    async def remote_lifecycle(
+        action: str,
+        request: Request,
+        authorization: str | None = Header(default=None),
+        origin: str | None = Header(default=None),
+        session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
+    ) -> Response:
+        # Starting, stopping and rotating stay with the computer's own user:
+        # a phone holding the remote credential cannot manage the listener.
+        if not loopback(request):
+            raise HTTPException(403, "remote control is managed from this computer")
+        check_origin(origin, request)
+        # The full origin, port included: SameSite ignores ports, so another
+        # local web server's page could otherwise post with the cookie.
+        proto = request.headers.get("x-forwarded-proto", "http").partition(",")[0]
+        expected = f"{proto.strip().lower()}://{request.headers.get('host')}"
+        if origin is not None and origin != expected:
+            raise HTTPException(403, "origin not allowed")
+        check_approver(authorization, session, request.scope)
+        if action not in {"start", "stop"}:
+            raise HTTPException(404, "unknown remote-control action")
+        try:
+            await (remote.start() if action == "start" else remote.stop())
+        except RemoteControlError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return JSONResponse(
+            remote.snapshot(manage=True), headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post(SESSION_PATH)
+    async def remote_session(request: Request) -> Response:
+        lan = request.scope.get(REMOTE_SCOPE)
+        if lan is None:
+            raise HTTPException(404)
+        if request.headers.get("origin") != http_origin(lan, remote.port):
+            raise HTTPException(403, "origin not allowed")
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > 4096:  # a key is 43 characters
+                raise HTTPException(413, "request too large")
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            raise HTTPException(400, "expected a JSON body") from None
+        key = payload.get("key") if isinstance(payload, dict) else None
+        if not isinstance(key, str) or not key:
+            raise HTTPException(400, "missing key")
+        client = request.client.host if request.client else "unknown"
+        try:
+            token = remote.redeem(key, client)
+        except TooManyAttempts:
+            raise HTTPException(
+                429, "too many failed sign-in attempts; wait a minute"
+            ) from None
+        if token is None:
+            raise HTTPException(401, "this remote-control link is no longer valid")
+        response = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+        response.set_cookie(
+            APPROVER_SESSION_COOKIE,
+            token,
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+        return response
 
 
 def _same_secret(given: str, expected: str) -> bool:
@@ -879,6 +1043,10 @@ def _approver_login_required() -> HTMLResponse:
             link.</p>
             <p>Run <code>clauz3 login-url</code> in a terminal on this computer
             to sign in again in your browser.</p>
+            <p id="remote-sign-in">On a phone or tablet? Scan the QR code in
+            the workspace's <strong>Remote control</strong> sheet on the
+            computer again. Each start of remote control makes a new one.</p>
+            <script src="/ui/assets/remote-login.js"></script>
             """,
         ),
         status_code=401,

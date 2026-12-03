@@ -214,6 +214,19 @@ def _build_parser() -> argparse.ArgumentParser:
             "once (default: 4)"
         ),
     )
+    ui.add_argument(
+        "--remote",
+        action="store_true",
+        help=(
+            "start remote control: a second listener on this computer's private "
+            "LAN address so a phone can sign in by QR code and approve"
+        ),
+    )
+    ui.add_argument(
+        "--no-qr",
+        action="store_true",
+        help="with --remote, do not draw the sign-in QR code in this terminal",
+    )
     ui.set_defaults(handler=_start, browser_ui=True)
     resume = subparsers.add_parser(
         "resume", help="resume a managed session with a fresh approval service"
@@ -704,6 +717,8 @@ def _start(args: argparse.Namespace) -> int:
             tutorial=getattr(args, "tutorial", False),
             approver_key_fd=args.approver_key_fd,
             max_sessions=getattr(args, "max_sessions", None),
+            remote=getattr(args, "remote", False),
+            show_qr=not getattr(args, "no_qr", False),
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -26,6 +26,7 @@
       <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
       <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
       <symbol id="icon-files" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></symbol>
+      <symbol id="icon-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/></symbol>
       <symbol id="icon-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></symbol>
     </svg>
     <aside class="sidebar">
@@ -89,6 +90,18 @@
         <span class="theme-swatch" aria-hidden="true"></span>
         <span>Theme</span>
         <span id="theme-current" class="nav-count">Parchment</span>
+      </button>
+      <button
+        id="remote-toggle"
+        type="button"
+        class="theme-switcher remote-switcher"
+        aria-haspopup="dialog"
+        aria-controls="remote-sheet"
+        title="Approve from your phone"
+      >
+        <svg class="icon"><use href="#icon-phone" /></svg>
+        <span>Remote control</span>
+        <span id="remote-state" class="nav-count">Off</span>
       </button>
       <div class="sidebar-bottom">
         <span class="proof-dot" aria-hidden="true"></span>
@@ -388,6 +401,45 @@
       <div class="menu-heading">Color theme</div>
       <div id="theme-options"></div>
     </div>
+    <dialog id="remote-sheet" aria-labelledby="remote-title">
+      <div class="files-heading">
+        <h2 id="remote-title">Remote control</h2>
+        <button id="remote-close" aria-label="Close remote control">×</button>
+      </div>
+      <p id="remote-status" role="status"></p>
+      <div id="remote-running" hidden>
+        <img id="remote-qr" alt="QR code that signs a phone in to this workspace" />
+        <p class="remote-origin">
+          <code id="remote-origin"></code
+          ><button id="remote-copy" type="button">Copy link</button>
+        </p>
+      </div>
+      <ul class="remote-risks">
+        <li>
+          <strong>Whoever scans this code can do what you can here</strong>:
+          approve and reject actions, prompt the agent, browse files, and
+          change workspaces and libraries, until you stop remote control.
+        </li>
+        <li>
+          <strong>Plain HTTP.</strong> Anyone who can watch traffic on this
+          network could capture the link or the session. Use a network you
+          trust, or see the docs for Tailscale.
+        </li>
+        <li>
+          Treat the code and link like a password. Stopping signs out every
+          phone; starting again makes a new code. This computer stays signed in.
+        </li>
+      </ul>
+      <p id="remote-failures" role="alert" hidden></p>
+      <p id="remote-managed" hidden>
+        Remote control is started and stopped from the computer running clauz3.
+      </p>
+      <div class="dialog-actions">
+        <button id="remote-action" type="button" class="primary">
+          Start remote control
+        </button>
+      </div>
+    </dialog>
     <dialog id="library-review" aria-labelledby="library-review-title">
       <div class="files-heading">
         <h2 id="library-review-title">Review library</h2>
@@ -415,6 +467,7 @@
     <script src="/ui/assets/workspaces.js" defer></script>
     <script src="/ui/assets/libraries.js" defer></script>
     <script src="/ui/assets/files.js" defer></script>
+    <script src="/ui/assets/remote.js" defer></script>
     <script src="/ui/approval-assets/profile.js" defer></script>
   </body>
 </html>
