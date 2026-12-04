@@ -273,6 +273,7 @@ provider and conversation with fresh bridge credentials.
 | --- | --- |
 | `--no-browser` | Do not open the approver UI; sign in later with `clauz3 login-url`. The key is never printed. |
 | `--approver-key-fd FD` | Hand the approver key to a trusted parent process; see [Approver key handoff](#approver-key-handoff). |
+| `--embedded` | For a host that runs Claude itself: start the service, hand the key and the session's bridge to `--approver-key-fd`, start no agent, and stop when standard input closes. See [Embedded sessions](#embedded-sessions). |
 | `--host HOST` | Bind address for the approval service; defaults to `127.0.0.1`. |
 | `--port PORT` | Bind on this port; default `0` chooses a free port. |
 | `--allowed-host HOST` | Additional allowed `Host` header for container or reverse-proxy deployment (repeatable, or comma-separated in `$CLAUZ3_ALLOWED_HOSTS`). |
@@ -535,6 +536,42 @@ status `2` and an error when no saved link belongs to a running server.
 
 Browser sessions and the sign-in key are not kept across restarts, so a
 restart always signs out open tabs.
+
+### Embedded sessions
+
+`clauz3 start claude --embedded --no-browser --approver-key-fd 3` is for a host
+that drives Claude itself, for example through the Claude Agent SDK (Orca's
+chat does this). clauz3 checks the bridge, starts the approval service with
+fresh keys and tokens, and writes one JSON line to the descriptor. Besides
+`origin`, `key` and `login_url`, it holds everything the host needs to start a
+restricted Claude:
+
+| Field | Use |
+| --- | --- |
+| `session_id` | The clauz3 session id. |
+| `mcp_server_name`, `mcp_server` | The only MCP server to give Claude: `{command, args, env}`. Its `env` holds the submission token and verifying key, never the decision token or signing key, and a `no_proxy`/`NO_PROXY` that lets it reach the loopback service behind a proxy. |
+| `allowed_tools` | The bridge's six tools, as Claude names them. |
+| `tools`, `setting_sources` | Both empty: no built-in tools, no user or project settings. |
+| `settings` | Claude settings that turn off hooks, connectors, plugins and executable skills. |
+| `permission_mode` | `dontAsk`: anything not allowed is refused, never asked. |
+| `cli_flags` | Claude CLI flags to pass as well: `--strict-mcp-config`, `--no-chrome`, `--restricted`. |
+| `agent_env` | Environment to add for the Claude process: `ENABLE_CLAUDEAI_MCP_SERVERS=false` and the same `no_proxy`/`NO_PROXY`. |
+| `env_unset` | `{prefixes, names}`: variables to remove from the Claude process's environment first (stale `CLAUZ3_APPROVAL*` credentials, another session's `CLAUZ3_RUN_STATUS_FILE`, `CLAUZ3_SESSION_LIFETIME_SOCKET`, and so on), as the terminal launch scrubs them. |
+| `min_claude_version` | The oldest Claude Code the restriction set was verified with; the host should refuse an older one. |
+| `instructions` | Text to append to Claude's system prompt. |
+
+These are the restriction set the terminal launch applies, from the same
+constants, so the two cannot drift.
+
+clauz3 starts no agent and opens no browser (`--embedded` implies
+`--no-browser`). Its standard input must be a pipe or socket the host holds:
+clauz3 keeps the service running until it reaches end of file (the host
+closes it, or exits), then stops the service. `--embedded` supports `claude`
+only and refuses `--prompt`, `--model` (the host picks it), `--unrestricted`, a start without
+`--approver-key-fd`, and a standard input that is closed, a terminal, a file
+or `/dev/null`. It saves no session record, so `clauz3 resume` cannot reopen
+it: the host owns the conversation, and each host launch is a new embedded
+session.
 
 ### Approver key handoff
 

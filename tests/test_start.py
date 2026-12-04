@@ -1,6 +1,7 @@
 """Launcher lifecycle and real MCP → runner → signed approval integration."""
 
 import contextlib
+import doctest
 import errno
 import json
 import os
@@ -1457,3 +1458,186 @@ def test_stop_hint_says_how_this_process_can_be_stopped(
     monkeypatch.setattr(sys, "stderr", _Stdin(stderr_tty))
     monkeypatch.setattr(launcher, "_foreground", lambda fd: foreground)
     assert launcher._stop_hint() == hint.format(pid=os.getpid())
+
+
+def test_embedded_session_hands_the_host_its_bridge(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """An embedding host gets the key and the bridge, and runs Claude itself."""
+    from clauz3.mcp import MCPClient
+
+    monkeypatch.setenv("CLAUZ3_PROOF_TIMEOUT_SECONDS", "20")
+    # A host behind a proxy: the bridge must still reach the loopback service.
+    for name in ("HTTP_PROXY", "http_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+    def forbidden(name: str) -> str:
+        raise AssertionError(f"looked up {name}: embedded starts no agent")
+
+    monkeypatch.setattr("clauz3.sessions.launcher.shutil.which", forbidden)
+    key_read, key_write = os.pipe()
+    stdin_read, stdin_write = os.pipe()
+    monkeypatch.setattr(sys, "stdin", os.fdopen(stdin_read))
+    argv = [
+        "start",
+        "claude",
+        "--embedded",
+        "--no-browser",
+        "--approver-key-fd",
+        str(key_write),
+        "--policy",
+        str(EMAIL / "approval-policy.json"),
+    ]
+
+    def host() -> dict[str, Any]:
+        """The embedding host: read the session, drive the bridge, then hang up."""
+        try:
+            # A start that fails before the hand-off leaves the pipe open: time
+            # out rather than hang the suite.
+            if not select.select([key_read], [], [], 60)[0]:
+                raise TimeoutError("no hand-off from clauz3")
+            with os.fdopen(key_read) as stream:
+                handed: dict[str, Any] = json.loads(stream.read())
+            bridge = handed["mcp_server"]
+            with MCPClient(
+                command=bridge["command"],
+                args=bridge["args"],
+                env={**os.environ, **bridge["env"]},
+            ) as client:
+                handed["tool_names"] = {t["name"] for t in client.list_tools()}
+                source = (EMAIL / "cases/only_bob_pass.py").read_text()
+                handed["approved"] = client.call("run", source=source)
+            return handed
+        finally:
+            os.close(stdin_write)
+
+    # clauz3 installs signal handlers, so it runs on this thread; the host on another.
+    with ThreadPoolExecutor(1) as pool:
+        hosted = pool.submit(host)
+        assert main(argv) == 0
+        handed = hosted.result(timeout=30)
+    assert handed["login_url"] == f"{handed['origin']}/ui/login?key={handed['key']}"
+    assert set(handed) - {"tool_names", "approved"} == {
+        "origin",
+        "key",
+        "login_url",
+        "session_id",
+        "mcp_server_name",
+        "mcp_server",
+        "allowed_tools",
+        "tools",
+        "setting_sources",
+        "settings",
+        "permission_mode",
+        "cli_flags",
+        "agent_env",
+        "env_unset",
+        "min_claude_version",
+        "instructions",
+    }
+    # The same restriction set the terminal launch applies.
+    assert handed["cli_flags"] == launcher.RESTRICTED_CLI_FLAGS
+    assert handed["agent_env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+    assert handed["env_unset"] == {
+        "prefixes": launcher.SCRUBBED_ENV_PREFIXES,
+        "names": launcher.SCRUBBED_ENV_NAMES,
+    }
+    assert "in their browser" not in handed["instructions"]
+    assert handed["tools"] == [] and handed["setting_sources"] == []
+    assert handed["permission_mode"] == "dontAsk"
+    assert handed["settings"]["disableAllHooks"] is True
+    assert handed["allowed_tools"] == launcher.SESSION_TOOLS
+    assert "approvals panel" in handed["instructions"]
+    bridge = handed["mcp_server"]
+    # The bridge gets submission credentials only, and reaches the service
+    # directly even behind a proxy (this test sets one).
+    assert set(bridge["env"]) == {
+        "CLAUZ3_APPROVAL_SERVICE",
+        "CLAUZ3_APPROVAL_TOKEN",
+        "CLAUZ3_APPROVAL_VERIFY_KEY",
+        "CLAUZ3_PROOF_TIMEOUT_SECONDS",
+        "no_proxy",
+        "NO_PROXY",
+    }
+    assert bridge["env"]["no_proxy"].endswith(",127.0.0.1,localhost")
+    assert handed["key"] not in json.dumps(bridge)
+    assert handed["tool_names"] == {
+        "run",
+        "tools",
+        "libraries",
+        "status",
+        "list_skills",
+        "read_skill",
+    }
+    assert "approval: auto_approved receipt=clz2." in handed["approved"]
+    with pytest.raises((URLError, OSError)):
+        urlopen(handed["origin"] + "/health", timeout=0.5)
+    captured = capfd.readouterr()
+    assert handed["key"] not in captured.out + captured.err
+    assert "(embedded)" in captured.err
+    # The host owned the conversation: there is no record to resume.
+    assert main(["resume", handed["session_id"], "--no-browser"]) == 2
+    assert "error:" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "agent, flags, stdin, key, message",
+    [
+        ("claude", [], "pipe", False, "--embedded needs --approver-key-fd"),
+        ("claude", ["--prompt", "hi"], "pipe", True, "--embedded starts no agent"),
+        ("claude", ["--unrestricted"], "pipe", True, "always restricted"),
+        ("claude", ["--model", "opus"], "pipe", True, "the host picks the model"),
+        ("codex", [], "pipe", True, "supports claude only"),
+        # /dev/null reads end-of-file at once: the session would stop as it starts.
+        ("claude", [], "devnull", True, "pipe or socket the host keeps open"),
+        ("claude", [], "closed", True, "pipe or socket the host keeps open"),
+    ],
+)
+def test_embedded_refuses_what_the_host_could_not_restrict(
+    agent: str,
+    flags: list[str],
+    stdin: str,
+    key: bool,
+    message: str,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    stdin_read, stdin_write = os.pipe()
+    streams = {
+        "pipe": os.fdopen(stdin_read),
+        "devnull": open(os.devnull),  # noqa: SIM115
+        "closed": None,
+    }
+    monkeypatch.setattr(sys, "stdin", streams[stdin])
+    read, write = os.pipe()
+    key_args = ["--approver-key-fd", str(write)] if key else []
+    assert main(["start", agent, "--embedded", *key_args, *flags]) == 2
+    assert message in capsys.readouterr().err
+    for stream in streams.values():
+        if stream is not None:
+            stream.close()
+    for fd in (stdin_write, read, write):
+        os.close(fd)
+
+
+def test_embedded_refuses_remote_control() -> None:
+    """Only `clauz3 ui` has --remote; a library caller can still ask for both."""
+    with pytest.raises(launcher.StartError, match="cannot be combined with --remote"):
+        launcher.start_session(
+            agent="claude", embedded=True, approver_key_fd=3, remote=True
+        )
+
+
+def test_launcher_doctests() -> None:
+    result = doctest.testmod(launcher, optionflags=doctest.ELLIPSIS)
+    assert result.attempted > 0
+    assert result.failed == 0
