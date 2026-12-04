@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
+from urllib.parse import urlsplit
 
 from clauz3 import __version__, interp
 from clauz3 import decorators as decorators_mod
@@ -117,6 +118,17 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="localhost approval port (default: choose a free port)",
+    )
+    start.add_argument(
+        "--embedded",
+        action="store_true",
+        help=(
+            "for embedding hosts that run Claude themselves (e.g. Orca's chat): "
+            "start the approval service, write the key and the session's bridge "
+            "and Claude options to --approver-key-fd, start no agent, and stop "
+            "when standard input (a pipe the host holds) closes; implies "
+            "--no-browser and saves no resumable session"
+        ),
     )
     start.add_argument("--policy", type=Path, help="operator-authored approval policy")
     start.add_argument("--model", help="agent model name")
@@ -734,6 +746,7 @@ def _start(args: argparse.Namespace) -> int:
                 else None
             ),
             show_qr=not getattr(args, "no_qr", False),
+            embedded=getattr(args, "embedded", False),
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -770,7 +783,12 @@ def _add_approver_key_fd(parser: argparse.ArgumentParser) -> None:
 
 
 def _login_url(args: argparse.Namespace) -> int:
-    from clauz3.approvals.login_links import LoginLinkError, login_url, open_in_browser
+    from clauz3.approvals.login_links import (
+        LoginLinkError,
+        can_open_browser,
+        login_url,
+        open_in_browser,
+    )
 
     # Refuse before reading the link: piped or captured output (an agent's
     # shell tool, a log) must never receive it.
@@ -789,10 +807,19 @@ def _login_url(args: argparse.Namespace) -> int:
     if args.print_link:
         print(url)
         return 0
-    if not open_in_browser(url):
+    if not can_open_browser():
         print(
             "error: could not open a browser; run `clauz3 login-url --print` "
             "in a terminal nobody else can read",
+            file=sys.stderr,
+        )
+        return 2
+    if not open_in_browser(url):
+        port = urlsplit(url).port
+        print(
+            f"error: the clauz3 server on port {port} did not issue a one-time "
+            "sign-in ticket, so no browser was opened (the key is never put on "
+            "a command line). It may be an older clauz3: restart it with this one.",
             file=sys.stderr,
         )
         return 2
