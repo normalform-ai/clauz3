@@ -11,6 +11,7 @@ dependencies = [
     "cryptography>=42",
     "deal>=4.24.6",
     "fastapi>=0.136.3",
+    "ifaddr>=0.2",
     "jsonschema>=4,<5",
     "mcp>=1.0,<2",
     "pyyaml>=6,<7",

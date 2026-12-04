@@ -407,6 +407,7 @@
         <button id="remote-close" aria-label="Close remote control">×</button>
       </div>
       <p id="remote-status" role="status"></p>
+      <p id="remote-unavailable" hidden></p>
       <div id="remote-running" hidden>
         <img id="remote-qr" alt="QR code that signs a phone in to this workspace" />
         <p class="remote-origin">
@@ -420,7 +421,7 @@
           approve and reject actions, prompt the agent, browse files, and
           change workspaces and libraries, until you stop remote control.
         </li>
-        <li>
+        <li id="remote-risk-http">
           <strong>Plain HTTP.</strong> Anyone who can watch traffic on this
           network could capture the link or the session. Use a network you
           trust, or see the docs for Tailscale.
@@ -434,7 +435,45 @@
       <p id="remote-managed" hidden>
         Remote control is started and stopped from the computer running clauz3.
       </p>
+      <details id="remote-help" class="remote-help">
+        <summary>Can't start? Ways to connect your phone</summary>
+        <dl>
+          <dt>Phone hotspot</dt>
+          <dd>
+            On this computer, join your iPhone's Personal Hotspot. It gets a
+            private <code>172.20.10.x</code> address; then press Start.
+          </dd>
+          <dt>Home Wi-Fi</dt>
+          <dd>
+            Any network that gives this computer a <code>192.168.x</code> or
+            <code>10.x</code> address. Put the phone on the same network.
+          </dd>
+          <dt>Tailscale: works anywhere, over HTTPS</dt>
+          <dd>
+            Install Tailscale on both devices and sign in to the same tailnet.
+            Then press <strong>Start with Tailscale</strong>, or run
+            <code>clauz3 ui --tailscale</code>. By hand instead: run
+            <code>tailscale serve --bg &lt;port&gt;</code>, restart with
+            <code>--allowed-host &lt;mac&gt;.&lt;tailnet&gt;.ts.net</code>, and
+            open that Tailscale address on the phone.
+            <p id="remote-tailscale-note" hidden></p>
+            <div id="remote-tailscale-commands" hidden>
+              <pre><code id="remote-commands"></code></pre>
+              <button id="remote-copy-commands" type="button">Copy commands</button>
+            </div>
+          </dd>
+        </dl>
+        <a
+          href="https://normalform-ai.github.io/clauz3/how-to/remote-control/"
+          target="_blank"
+          rel="noopener"
+          >Full guide: approve from your phone</a
+        >
+      </details>
       <div class="dialog-actions">
+        <button id="remote-tailscale" type="button" hidden>
+          Start with Tailscale
+        </button>
         <button id="remote-action" type="button" class="primary">
           Start remote control
         </button>

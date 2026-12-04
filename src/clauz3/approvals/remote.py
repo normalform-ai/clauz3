@@ -19,9 +19,13 @@ pins the ``Host`` header, drops ``Authorization`` headers (only the remote
 session cookie authenticates there), and refuses the local sign-in link, run
 submissions and the remote-control lifecycle, which stay loopback-only.
 
->>> share_url("192.168.1.23", 8765, "abc")
-'http://192.168.1.23:8765/#key=abc'
->>> share_url("fd00::5", 8765, "abc")
+Remote control can instead go through Tailscale (``start("tailscale")``): the
+remote listener then binds an ephemeral loopback port, and one ``tailscale
+serve`` entry proxies HTTPS on the workspace's port number to it (see
+:mod:`clauz3.approvals.tailscale`). The same gate, credential and sessions
+apply; the phone's address comes from tailscaled's ``X-Forwarded-For``.
+
+>>> http_origin("fd00::5", 8765) + "/#key=abc"
 'http://[fd00::5]:8765/#key=abc'
 """
 
@@ -33,23 +37,30 @@ import ipaddress
 import logging
 import secrets
 import socket
+import sys
 import threading
 import time
 import weakref
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import ifaddr
 import segno
 from starlette.requests import cookie_parser
 
 from clauz3.approvals.login_links import APPROVER_SESSION_COOKIE, http_origin
+from clauz3.approvals.tailscale import Tailscale, commands
 
 logger = logging.getLogger(__name__)
 
 #: Scope key :class:`RemoteGate` sets on every request it lets through: the
 #: LAN host the request was addressed to. Its absence means loopback.
 REMOTE_SCOPE = "clauz3.remote_host"
+
+#: Scope key alongside :data:`REMOTE_SCOPE`: the origin the phone uses,
+#: ``http://<lan>:<port>`` or ``https://<name>.ts.net[:<port>]``.
+REMOTE_ORIGIN_SCOPE = "clauz3.remote_origin"
 
 #: Path that exchanges the remote credential for a session cookie.
 SESSION_PATH = "/ui/remote/session"
@@ -72,9 +83,25 @@ class TooManyAttempts(Exception):
     """A client failed the credential exchange too often; wait and retry."""
 
 
-def share_url(host: str, port: int, key: str) -> str:
-    """The URL to scan, with the credential in the fragment only."""
-    return f"{http_origin(host, port)}/#key={key}"
+def _refusal(value: str) -> str | None:
+    """Why ``value`` is no private LAN address, or ``None`` if it is one."""
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return "not a numeric address"
+    return (
+        "loopback"
+        if address.is_loopback
+        else "a wildcard address"
+        if address.is_unspecified
+        else "link-local"
+        if address.is_link_local
+        else "multicast"
+        if address.is_multicast
+        else "not a private address"
+        if not address.is_private
+        else None
+    )
 
 
 def usable_lan_address(value: str) -> str:
@@ -99,34 +126,141 @@ def usable_lan_address(value: str) -> str:
     remote control refuses 100.100.1.1: not a private address
     remote control refuses ::1: loopback
     remote control refuses fe80::1: link-local
-    remote control needs a numeric address, not my-laptop.local
+    remote control refuses my-laptop.local: not a numeric address
     """
-    try:
-        address = ipaddress.ip_address(value)
-    except ValueError:
-        raise RemoteControlError(
-            f"remote control needs a numeric address, not {value}"
-        ) from None
-    reason = (
-        "loopback"
-        if address.is_loopback
-        else "a wildcard address"
-        if address.is_unspecified
-        else "link-local"
-        if address.is_link_local
-        else "multicast"
-        if address.is_multicast
-        else "not a private address"
-        if not address.is_private
-        else None
-    )
+    reason = _refusal(value)
     if reason is not None:
         raise RemoteControlError(f"remote control refuses {value}: {reason}")
     return value
 
 
-def primary_lan_host() -> str:
-    """The private address of the interface that holds the default route.
+#: Interfaces a phone on the same Wi-Fi cannot reach: VM and container
+#: bridges (macOS bridge100, VMware vmnet, docker0), and tunnels (VPNs,
+#: Tailscale's own utun), whose private addresses belong to another network.
+VIRTUAL_PREFIXES = (
+    "bridge", "vmnet", "vboxnet", "docker", "br-", "virbr", "veth", "vnic",
+    "podman", "cni", "lxcbr", "lxdbr", "utun", "tun", "tap", "wg", "ipsec",
+    "tailscale", "zt",
+)  # fmt: skip
+
+
+def is_virtual_interface(name: str) -> bool:
+    """Whether ``name`` is a VM bridge or tunnel rather than a real network.
+
+    >>> [is_virtual_interface(n) for n in ["en0", "wlan0", "eth0", "bridge100",
+    ...                                     "vmnet8", "docker0", "utun4"]]
+    [False, False, False, True, True, True, True]
+    """
+    return name.lower().startswith(VIRTUAL_PREFIXES)
+
+
+@dataclass(frozen=True)
+class Interface:
+    """One address of one network interface."""
+
+    name: str
+    address: str
+
+
+@dataclass(frozen=True)
+class LanChoice:
+    """The address remote control would listen on, or why there is none."""
+
+    address: str | None
+    reason: str | None = None
+    interface: str | None = None
+
+
+#: How the reasons name this computer.
+MACHINE = "This Mac" if sys.platform == "darwin" else "This computer"
+
+
+def choose_lan_address(
+    default: str | None, interfaces: Sequence[Interface], machine: str = MACHINE
+) -> LanChoice:
+    """The private LAN address to listen on, by the same rules as Start.
+
+    ``default`` is the address of the interface holding the default route.
+    It wins when usable; otherwise any other private address on a real
+    interface does (a Mac on public Ethernet that also joined a phone's
+    hotspot). VM bridges and tunnels never count.
+
+    >>> lbl = [Interface("en0", "198.128.28.29"),
+    ...        Interface("bridge100", "192.168.64.1"),
+    ...        Interface("utun8", "fd7a:115c:a1e0::1")]
+    >>> print(choose_lan_address("198.128.28.29", lbl, "This Mac").reason)
+    ... # doctest: +NORMALIZE_WHITESPACE
+    This Mac's network address is public (198.128.28.29),
+    so remote control can't listen safely here.
+    >>> print(choose_lan_address(None, lbl[1:], "This Mac").reason)
+    ... # doctest: +NORMALIZE_WHITESPACE
+    This Mac's only private address (192.168.64.1) belongs to a virtual
+    network (bridge100), which a phone can't reach.
+    >>> hotspot = [*lbl, Interface("en1", "172.20.10.2")]
+    >>> choose_lan_address("198.128.28.29", hotspot)
+    LanChoice(address='172.20.10.2', reason=None, interface='en1')
+    >>> choose_lan_address("192.168.1.23", [Interface("en0", "192.168.1.23")])
+    LanChoice(address='192.168.1.23', reason=None, interface='en0')
+    >>> print(choose_lan_address(None, [], "This Mac").reason)
+    This Mac isn't connected to a network.
+    >>> print(choose_lan_address("100.80.1.2", [], "This Mac").reason)
+    ... # doctest: +NORMALIZE_WHITESPACE
+    This Mac's network address (100.80.1.2) is a shared carrier or VPN
+    address, not a private one, so remote control can't listen safely here.
+    """
+    names = {item.address: item.name for item in interfaces}
+
+    def usable(address: str) -> bool:
+        return _refusal(address) is None and not is_virtual_interface(
+            names.get(address, "")
+        )
+
+    if default is not None and usable(default):
+        return LanChoice(default, interface=names.get(default))
+    # IPv4 first: a phone types or scans it more reliably than a bracketed ULA.
+    for item in sorted(interfaces, key=lambda i: ":" in i.address):
+        if usable(item.address):
+            return LanChoice(item.address, interface=item.name)
+    bridged = next(
+        (
+            item
+            for item in sorted(interfaces, key=lambda i: ":" in i.address)
+            if _refusal(item.address) is None
+        ),
+        None,
+    )
+    refusal = _refusal(default) if default is not None else None
+    if refusal == "not a private address":
+        assert default is not None
+        if ipaddress.ip_address(default) in ipaddress.ip_network("100.64.0.0/10"):
+            return LanChoice(
+                None,
+                f"{machine}'s network address ({default}) is a shared carrier or "
+                "VPN address, not a private one, so remote control can't listen "
+                "safely here.",
+            )
+        return LanChoice(
+            None,
+            f"{machine}'s network address is public ({default}), so remote "
+            "control can't listen safely here.",
+        )
+    if default is not None and refusal is None:
+        bridged = Interface(names[default], default)
+    if bridged is not None:
+        return LanChoice(
+            None,
+            f"{machine}'s only private address ({bridged.address}) belongs to a "
+            f"virtual network ({bridged.name}), which a phone can't reach.",
+        )
+    if default is not None:
+        return LanChoice(
+            None, f"{machine} has no usable network address ({default} is {refusal})."
+        )
+    return LanChoice(None, f"{machine} isn't connected to a network.")
+
+
+def default_route_address() -> str | None:
+    """The address of the interface that holds the default route, if any.
 
     Connecting a UDP socket picks the outgoing interface without sending
     anything; 192.0.2.1 is a documentation address.
@@ -134,11 +268,19 @@ def primary_lan_host() -> str:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         try:
             probe.connect(("192.0.2.1", 9))
-        except OSError as exc:
-            raise RemoteControlError(
-                f"could not find this computer's network address: {exc}"
-            ) from None
-        return usable_lan_address(probe.getsockname()[0])
+        except OSError:  # ENETUNREACH: no default route
+            return None
+        address: str = probe.getsockname()[0]
+        return address
+
+
+def list_interfaces() -> list[Interface]:
+    """Every address of every interface, in the system's order."""
+    return [
+        Interface(adapter.name, ip.ip if isinstance(ip.ip, str) else ip.ip[0])
+        for adapter in ifaddr.get_adapters()
+        for ip in adapter.ips
+    ]
 
 
 def bind_listener(host: str, port: int) -> socket.socket:
@@ -203,12 +345,40 @@ def qr_data_uri(url: str) -> str:
     return "data:image/svg+xml;base64," + base64.b64encode(output.getvalue()).decode()
 
 
+@dataclass(frozen=True)
+class Route:
+    """How a phone reaches a running remote control.
+
+    ``lan``: a listener on the private LAN address, plain HTTP. ``tailscale``:
+    a loopback listener that ``tailscale serve`` proxies HTTPS to; every
+    connection then comes from tailscaled on loopback, which names the phone
+    in ``X-Forwarded-For``.
+
+    >>> Route("tailscale", "mac.tail1234.ts.net", "https://mac.tail1234.ts.net:8765").authority
+    'mac.tail1234.ts.net:8765'
+    """
+
+    via: str
+    #: The hostname the phone uses (what :data:`REMOTE_SCOPE` carries).
+    host: str
+    #: The origin the phone opens, without a trailing slash.
+    origin: str
+
+    @property
+    def authority(self) -> str:
+        return self.origin.partition("://")[2]
+
+    @property
+    def behind_proxy(self) -> bool:
+        return self.via == "tailscale"
+
+
 @dataclass
 class _Active:
     """One running generation of remote control."""
 
     generation: int
-    host: str
+    route: Route
     key: str
     server: asyncio.base_events.Server
     #: Remote session -> the client address that redeemed it.
@@ -219,18 +389,21 @@ class _Active:
 
 
 class RemoteControl:
-    """The LAN listener's lifecycle, credential and remote sessions.
+    """The remote listener's lifecycle, credential and remote sessions.
 
     :meth:`attach` hands it the running uvicorn server; :meth:`start` and
     :meth:`stop` then run on that server's event loop (from async endpoints),
-    so the LAN listener shares the loop, the app and its live conversations.
+    so the remote listener shares the loop, the app and its live
+    conversations.
     """
 
     def __init__(
         self,
         port: int,
         *,
-        host_resolver: Callable[[], str] = primary_lan_host,
+        host_resolver: Callable[[], str | None] = default_route_address,
+        interfaces: Callable[[], Sequence[Interface]] = list_interfaces,
+        tailscale: Tailscale | None = None,
         binder: Callable[[str, int], socket.socket] = bind_listener,
         credential_factory: Callable[[], str] = new_credential,
         clock: Callable[[], float] = time.monotonic,
@@ -238,7 +411,9 @@ class RemoteControl:
     ) -> None:
         self.port = port
         self.same_host = same_host or is_same_host
+        self.tailscale = tailscale or Tailscale()
         self._host_resolver = host_resolver
+        self._interfaces = interfaces
         self._binder = binder
         self._credential_factory = credential_factory
         self._clock = clock
@@ -254,43 +429,95 @@ class RemoteControl:
         self.last_failure_from: str | None = None
 
     def attach(self, server: Any) -> None:
-        """Serve LAN connections with ``server`` (a ``uvicorn.Server``)."""
+        """Serve remote connections with ``server`` (a ``uvicorn.Server``)."""
         self._server = server
+
+    def lan_choice(self) -> LanChoice:
+        """The LAN address Start would use now, or why there is none."""
+        return choose_lan_address(self._host_resolver(), self._interfaces())
+
+    def availability(self) -> dict[str, object]:
+        """Whether each route can start now, for the sheet and its badge.
+
+        Reads the network and ``tailscale status`` (read-only); it changes
+        nothing.
+        """
+        lan = self.lan_choice()
+        tailscale = self.tailscale.status()
+        return {
+            "lan": {"ok": lan.address is not None, "address": lan.address,
+                    "reason": lan.reason},
+            "tailscale": {
+                "ok": tailscale.ok,
+                "installed": tailscale.installed,
+                "name": tailscale.name,
+                "reason": tailscale.reason,
+                "commands": commands(self.port, tailscale.name)
+                if tailscale.name
+                else [],
+            },
+        }  # fmt: skip
 
     def snapshot(self, *, manage: bool, reveal: bool = True) -> dict[str, object]:
         """What the Remote control sheet shows.
 
         Only a loopback page (``manage``) gets the share URL and its QR, and
         only when it asks to ``reveal`` them (the open sheet): a phone already
-        holds the credential and cannot start or stop.
+        holds the credential and cannot start or stop. A stopped remote
+        control also tells a loopback page whether each route could start.
         """
         active = self._active
-        url = share_url(active.host, self.port, active.key) if active else None
+        url = f"{active.route.origin}/#key={active.key}" if active else None
         return {
             "state": "running" if active else "failed" if self._error else "stopped",
             "error": self._error,
             "manage": manage,
-            "origin": http_origin(active.host, self.port) if active else None,
+            "via": active.route.via if active else None,
+            "origin": active.route.origin if active else None,
+            "port": self.port,
             "share_url": url if manage and reveal else None,
             "qr": qr_data_uri(url) if manage and reveal and url else None,
+            "availability": self.availability() if manage and not active else None,
             "failed_attempts": self.failed_attempts,
             "last_failure_from": self.last_failure_from,
         }
 
-    async def start(self) -> None:
-        """Start the LAN listener with a fresh credential; a no-op if running."""
+    def _lan_route(self) -> tuple[Route, socket.socket]:
+        choice = self.lan_choice()
+        if choice.address is None:
+            raise RemoteControlError(choice.reason or "no private LAN address")
+        host = usable_lan_address(choice.address)
+        listener = self._binder(host, self.port)
+        return Route("lan", host, http_origin(host, self.port)), listener
+
+    async def _tailscale_route(self) -> tuple[Route, socket.socket]:
+        status = await asyncio.to_thread(self.tailscale.status)
+        if status.name is None:
+            raise RemoteControlError(status.reason or "Tailscale is not available")
+        # tailscaled is the only intended client of this loopback listener.
+        listener = self._binder("127.0.0.1", 0)
+        target = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        problem = await asyncio.to_thread(self.tailscale.serve, self.port, target)
+        if problem is not None:
+            listener.close()
+            raise RemoteControlError(problem)
+        authority = status.name if self.port == 443 else f"{status.name}:{self.port}"
+        return Route("tailscale", status.name, f"https://{authority}"), listener
+
+    async def start(self, via: str = "lan") -> None:
+        """Start a remote listener with a fresh credential; a no-op if running.
+
+        ``via`` is ``lan`` (the private LAN address) or ``tailscale`` (an
+        HTTPS ``tailscale serve`` entry on the workspace's port number).
+        """
         async with self._lock:
             if self._active is not None:
                 return
             if self._server is None:
                 raise RemoteControlError("remote control is not attached to a server")
-            try:
-                host = usable_lan_address(self._host_resolver())
-                listener = self._binder(host, self.port)
-            except RemoteControlError as exc:
-                self._error = str(exc)
-                raise
-            # The LAN listener reuses uvicorn internals; fail with a clear
+            if via not in {"lan", "tailscale"}:
+                raise RemoteControlError(f"unknown remote-control route {via!r}")
+            # The remote listener reuses uvicorn internals; fail with a clear
             # message, rather than a 500, if a uvicorn release moved them.
             missing = [
                 name
@@ -304,18 +531,26 @@ class RemoteControl:
                 if not hasattr(owner, name)
             ]
             if missing:
-                listener.close()
                 self._error = (
                     "remote control does not support this uvicorn version "
                     f"(missing {', '.join(missing)})"
                 )
                 raise RemoteControlError(self._error)
+            try:
+                route, listener = (
+                    await self._tailscale_route()
+                    if via == "tailscale"
+                    else self._lan_route()
+                )
+            except RemoteControlError as exc:
+                self._error = str(exc)
+                raise
             self._generation += 1
             generation = self._generation
             transports: weakref.WeakSet[asyncio.BaseTransport] = weakref.WeakSet()
             config = copy.copy(self._server.config)
             config.loaded_app = RemoteGate(
-                self._server.config.loaded_app, self, generation, host
+                self._server.config.loaded_app, self, generation, route
             )
             server_state = self._server.server_state
             app_state = self._server.lifespan.state
@@ -345,13 +580,15 @@ class RemoteControl:
                 )
             except OSError as exc:
                 listener.close()
-                self._error = f"could not serve on {host}:{self.port}: {exc}"
+                if route.behind_proxy:
+                    await asyncio.to_thread(self.tailscale.unserve, self.port)
+                self._error = f"could not serve {route.origin}: {exc}"
                 raise RemoteControlError(self._error) from None
             # Uvicorn's shutdown closes the servers it lists; without this a
             # reconnecting phone would keep the process from stopping.
             self._server.servers.append(server)
             self._active = _Active(
-                generation, host, self._credential_factory(), server, {}, transports
+                generation, route, self._credential_factory(), server, {}, transports
             )
             self._error = None
             self._failures.clear()
@@ -359,7 +596,10 @@ class RemoteControl:
             self.last_failure_from = None
 
     async def stop(self) -> None:
-        """Revoke the credential and its sessions and close the LAN listener."""
+        """Revoke the credential and its sessions and close the remote listener.
+
+        Through Tailscale, also remove the ``tailscale serve`` entry.
+        """
         async with self._lock:
             active, self._active = self._active, None
             self._error = None
@@ -377,6 +617,18 @@ class RemoteControl:
             for transport in list(active.transports):
                 transport.abort()  # type: ignore[attr-defined]
             await active.server.wait_closed()
+            if active.route.behind_proxy:
+                await asyncio.to_thread(self.tailscale.unserve, self.port)
+
+    def release(self) -> None:
+        """After the server has exited: remove a ``tailscale serve`` entry.
+
+        Uvicorn's shutdown already closed the listener; the serve entry lives
+        in tailscaled and would otherwise outlive clauz3.
+        """
+        active, self._active = self._active, None
+        if active is not None and active.route.behind_proxy:
+            self.tailscale.unserve(self.port)
 
     def serves(self, generation: int) -> bool:
         return self._active is not None and self._active.generation == generation
@@ -431,24 +683,26 @@ class RemoteControl:
         return session
 
 
-#: Reachable on the LAN listener without a remote session.
+#: Reachable on the remote listener without a remote session.
 _PUBLIC_PATHS = {"/", "/ui", "/health", SESSION_PATH}
 _PUBLIC_PREFIXES = ("/ui/assets/", "/ui/approval-assets/")
-#: Never reachable on the LAN listener.
+#: Never reachable on the remote listener.
 _LOOPBACK_ONLY = ("/ui/login", "/requests")
+#: Proxy headers the gate consumes, so the app never re-derives the client.
+_PROXY_HEADERS = {b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host",
+                  b"forwarded"}  # fmt: skip
 
 
 class RemoteGate:
-    """The ASGI app the LAN listener serves; see the module docstring."""
+    """The ASGI app the remote listener serves; see the module docstring."""
 
     def __init__(
-        self, app: ASGIApp, remote: RemoteControl, generation: int, host: str
+        self, app: ASGIApp, remote: RemoteControl, generation: int, route: Route
     ) -> None:
         self.app = app
         self.remote = remote
         self.generation = generation
-        self.host = host
-        self.authority = http_origin(host, remote.port).removeprefix("http://")
+        self.route = route
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in {"http", "websocket"}:
@@ -460,13 +714,28 @@ class RemoteGate:
         if not self.remote.serves(self.generation):
             await _refuse(scope, receive, send, 403, "remote control is stopped")
             return
-        if host.lower() != self.authority.lower():
+        if host.lower() != self.route.authority.lower():
             await _refuse(scope, receive, send, 400, "invalid host header")
             return
         client = scope["client"][0] if scope.get("client") else ""
+        if self.route.behind_proxy:
+            # tailscaled connects from loopback and appends the phone's
+            # tailnet address. A program here could send the same headers,
+            # which is why the docs say so and the terminal shows no QR.
+            forwarded = b",".join(v for k, v in headers if k == b"x-forwarded-for")
+            client = forwarded.decode("latin-1").rpartition(",")[2].strip()
+            if not client:
+                await _refuse(scope, receive, send, 403, "use the local workspace")
+                return
+            headers = [(k, v) for k, v in headers if k not in _PROXY_HEADERS]
+            scope = {
+                **scope,
+                "client": (client, 0),
+                "scheme": "https" if scope["type"] == "http" else "wss",
+            }
         # Programs on this computer must not pass as a phone: they could read
         # the terminal QR or the copied link, or replay a phone's cookie.
-        if not client or self.remote.same_host(client, self.host):
+        elif not client or self.remote.same_host(client, self.route.host):
             await _refuse(scope, receive, send, 403, "use the local workspace")
             return
         # Starlette's lenient parser, as the app uses: an odd sibling cookie
@@ -494,7 +763,14 @@ class RemoteGate:
         if signed_in and session is not None:
             kept.append((b"cookie", f"{APPROVER_SESSION_COOKIE}={session}".encode()))
         await self.app(
-            {**scope, "headers": kept, REMOTE_SCOPE: self.host}, receive, send
+            {
+                **scope,
+                "headers": kept,
+                REMOTE_SCOPE: self.route.host,
+                REMOTE_ORIGIN_SCOPE: self.route.origin,
+            },
+            receive,
+            send,
         )
 
 

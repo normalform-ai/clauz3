@@ -2344,6 +2344,59 @@ input[role="switch"]:focus-visible {
   background: var(--green);
   color: var(--accent-fg);
 }
+#remote-action:disabled {
+  background: var(--line);
+  color: var(--text-secondary);
+  cursor: not-allowed;
+}
+#remote-unavailable {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.remote-help {
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 12px 0;
+}
+.remote-help summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.remote-help dl {
+  margin: 8px 0;
+}
+.remote-help dt {
+  font-weight: 550;
+  margin-top: 8px;
+}
+.remote-help dd {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+}
+.remote-help code {
+  overflow-wrap: anywhere;
+}
+.remote-help pre {
+  margin: 8px 0 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+#remote-tailscale-note {
+  margin: 6px 0 0;
+  font-style: italic;
+}
+.remote-switcher[data-available="false"] .nav-count {
+  color: var(--text-secondary);
+}
 .remote-switcher {
   margin-top: 0;
 }

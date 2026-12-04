@@ -30,7 +30,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
-from clauz3.approvals.remote import REMOTE_SCOPE, RemoteControl
+from clauz3.approvals.remote import REMOTE_ORIGIN_SCOPE, REMOTE_SCOPE, RemoteControl
 from clauz3.credentials import (
     CredentialError,
     credential_status,
@@ -1787,8 +1787,10 @@ def install_chat(
             connection.url.scheme in {"https", "wss"} or forwarded_proto == "https"
         )
         expected_origin = f"{'https' if is_https else 'http'}://{host}"
-        # Remote control's gate pins a LAN request's Host to its address.
+        # Remote control's gate pins a remote request's Host and origin.
         lan = connection.scope.get(REMOTE_SCOPE) if remote is not None else None
+        if lan:
+            expected_origin = connection.scope[REMOTE_ORIGIN_SCOPE]
         return bool(
             is_approver(
                 connection.cookies.get(APPROVER_SESSION_COOKIE), connection.scope

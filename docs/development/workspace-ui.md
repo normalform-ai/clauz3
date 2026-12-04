@@ -366,3 +366,13 @@ without a remote session, and marks the scope with `REMOTE_SCOPE` so the
 service's Host, Origin and client checks accept that LAN address only. See
 [Approve from your phone](../how-to/remote-control.md).
 `scripts/check_remote_browser.py` drives it in Chromium at iPhone width.
+
+Through Tailscale (`start("tailscale")`, `clauz3 ui --tailscale`) the same gate
+serves an ephemeral loopback listener that one `tailscale serve --https=<port>`
+entry proxies to (`approvals/tailscale.py`); the gate takes the phone's address
+from tailscaled's `X-Forwarded-For` and also sets `REMOTE_ORIGIN_SCOPE`, the
+`https://…ts.net` origin the Origin checks compare with. `/api/remote` reports
+`availability` (the LAN choice by `choose_lan_address`, and a read-only
+`tailscale status --json`) so the sheet greys out a Start that cannot work.
+`scripts/check_remote_availability_browser.py` checks the sheet on the current
+network at desktop and iPhone widths, and with `--tailscale` the full route.
