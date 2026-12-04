@@ -13,12 +13,13 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
@@ -94,6 +95,183 @@ clauz3 proof or approval status. Native /skills does not list clauz3's selected
 documentation; use list_skills and read_skill for that. Native commands are
 operator controls, not additional tools or permission to bypass clauz3.
 """
+
+
+# The bridge's tools, as Claude names them; nothing else is allowed.
+SESSION_TOOLS = [
+    f"mcp__clauz3__{name}"
+    for name in ("run", "tools", "libraries", "status", "list_skills", "read_skill")
+]
+
+# Claude settings for a restricted session: no user or plugin hooks, connectors,
+# plugins or executable skills.
+CLAUDE_SESSION_SETTINGS: dict[str, object] = {
+    "disableAllHooks": True,
+    "disableClaudeAiConnectors": True,
+    "enabledPlugins": {},
+    # Keep operator commands without loading executable skills.
+    # Empty setting sources exclude user/project skill directories.
+    "disableBundledSkills": True,
+    "disableSkillShellExecution": True,
+    "syncClaudeAiSkills": False,
+    "syncClaudeAiPlugins": False,
+    # /doctor remains available despite disableBundledSkills.
+    "skillOverrides": {"doctor": "off"},
+}
+
+# Claude CLI flags every session gets, and the one only restricted sessions add.
+SESSION_CLI_FLAGS = ["--strict-mcp-config", "--no-chrome"]
+RESTRICTED_ONLY_FLAGS = ["--restricted"]
+RESTRICTED_CLI_FLAGS = [*SESSION_CLI_FLAGS, *RESTRICTED_ONLY_FLAGS]
+# Environment every Claude this launcher starts gets.
+AGENT_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+
+# Variables no agent, bridge or service inherits from the launching shell: stale
+# clauz3 credentials (a signing key an operator once exported included) and
+# another session's private plumbing.
+SCRUBBED_ENV_PREFIXES = ["CLAUZ3_APPROVAL"]
+SCRUBBED_ENV_NAMES = [
+    "CLAUZ3_UI_CONFIG",
+    "CLAUZ3_RUN_STATUS_FILE",
+    "CLAUZ3_SESSION_LIFETIME_SOCKET",
+    "CLAUZ3_SERVICE_ALLOWED_HOSTS",
+    "CLAUZ3_BROWSER_URL",
+    "CLAUZ3_ALLOWED_HOSTS",
+    "CLAUZ3_DOT_DECISION_TOKEN",
+    TERMINAL_ENV,
+    TERMINAL_ATTACHED_ENV,
+]
+
+
+def scrubbed_env_name(name: str) -> bool:
+    """Whether ``name`` must not be inherited by a session's processes.
+
+    >>> [scrubbed_env_name(n) for n in ["CLAUZ3_APPROVAL_SIGNING_KEY", "PATH"]]
+    [True, False]
+    """
+    return name.startswith(tuple(SCRUBBED_ENV_PREFIXES)) or name in SCRUBBED_ENV_NAMES
+
+
+def local_no_proxy(env: Mapping[str, str]) -> str:
+    """``no_proxy`` extended so clients reach the loopback service directly.
+
+    Both urllib and harness transports must, also in shells that proxy all
+    HTTP traffic.
+
+    >>> local_no_proxy({"NO_PROXY": "corp"})
+    'corp,127.0.0.1,localhost'
+    """
+    return f"{env.get('no_proxy', env.get('NO_PROXY', ''))},127.0.0.1,localhost"
+
+
+BROWSER_APPROVAL = "waits for the user to approve in their browser"
+EMBEDDED_INSTRUCTIONS = (
+    SESSION_INSTRUCTIONS.replace(
+        BROWSER_APPROVAL, "waits for the user to approve in the host's panel"
+    )
+    + """
+The host application shows approval requests to the user in its own
+approvals panel; there is no browser page and no terminal for this session.
+All file access and effects must go through installed tools and clauz3 run.
+"""
+)
+
+
+def embedded_session(
+    *,
+    session_id: str,
+    bridge: list[str],
+    runner_env: dict[str, str],
+    no_proxy: str,
+) -> dict[str, object]:
+    """What an embedding host needs to drive a restricted Claude session itself.
+
+    The host (for example Orca's SDK chat) starts Claude with exactly these
+    options: the bridge as the only MCP server, only the bridge's tools, no
+    built-in tools, no setting sources, these settings, these CLI flags and
+    this agent environment: the same restriction set the terminal launch
+    applies. The bridge's environment carries the submission token and
+    verifying key, never the decision token or signing key, and the
+    ``no_proxy`` that lets it reach the loopback service. The host must also
+    remove the ``env_unset`` variables from the agent's environment before
+    adding these, as the terminal launch does, and should refuse a Claude
+    older than ``min_claude_version``, which the restriction set was verified
+    against.
+
+    >>> spec = embedded_session(session_id="s1", bridge=["py", "-m", "b"],
+    ...     runner_env={"CLAUZ3_APPROVAL_TOKEN": "submit"}, no_proxy="lo")
+    >>> spec["mcp_server"]["env"]
+    {'CLAUZ3_APPROVAL_TOKEN': 'submit', 'no_proxy': 'lo', 'NO_PROXY': 'lo'}
+    >>> spec["env_unset"]["prefixes"], spec["min_claude_version"]
+    (['CLAUZ3_APPROVAL'], '2.1.283')
+    >>> spec["tools"], spec["setting_sources"], spec["allowed_tools"][0]
+    ([], [], 'mcp__clauz3__run')
+    >>> spec["cli_flags"]
+    ['--strict-mcp-config', '--no-chrome', '--restricted']
+    >>> spec["agent_env"]["ENABLE_CLAUDEAI_MCP_SERVERS"]
+    'false'
+    >>> "browser" in spec["instructions"].split("there is no browser page")[0]
+    False
+    """
+    local = {"no_proxy": no_proxy, "NO_PROXY": no_proxy}
+    return {
+        "session_id": session_id,
+        "mcp_server_name": "clauz3",
+        "mcp_server": {
+            "command": bridge[0],
+            "args": bridge[1:],
+            "env": {**runner_env, **local},
+        },
+        "allowed_tools": list(SESSION_TOOLS),
+        "tools": [],
+        "setting_sources": [],
+        "settings": dict(CLAUDE_SESSION_SETTINGS),
+        "permission_mode": "dontAsk",
+        "cli_flags": list(RESTRICTED_CLI_FLAGS),
+        "agent_env": {**AGENT_ENV, **local},
+        "env_unset": {
+            "prefixes": list(SCRUBBED_ENV_PREFIXES),
+            "names": list(SCRUBBED_ENV_NAMES),
+        },
+        "min_claude_version": ".".join(map(str, MIN_CLAUDE_VERSION)),
+        "instructions": EMBEDDED_INSTRUCTIONS,
+    }
+
+
+def _check_host_stdin(stdin: object) -> int:
+    """The descriptor of a host-held pipe or socket on standard input.
+
+    An embedded session lives until the host closes it, so a closed standard
+    input, a terminal, ``/dev/null`` or a file would end it at once or never.
+
+    >>> _check_host_stdin(None)  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    clauz3.sessions.launcher.StartError: --embedded needs standard input ...
+    >>> read, write = os.pipe()
+    >>> with os.fdopen(read) as pipe:
+    ...     _check_host_stdin(pipe) == read
+    True
+    >>> os.close(write)
+    """
+    fileno = getattr(stdin, "fileno", None)
+    fd = fileno() if callable(fileno) else -1
+    mode = os.fstat(fd).st_mode if isinstance(fd, int) and fd >= 0 else 0
+    if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+        raise StartError(
+            "--embedded needs standard input to be a pipe or socket the host keeps open"
+        )
+    return int(fd)
+
+
+def _wait_for_host(service: subprocess.Popen[bytes], stdin: int) -> int:
+    """Serve until the host closes our standard input or the service dies."""
+    while True:
+        if service.poll() is not None:
+            raise StartError("approval service exited")
+        ready, _, _ = select.select([stdin], [], [], 0.2)
+        if ready and not os.read(stdin, 4096):
+            return 0
 
 
 class StartError(Exception):
@@ -379,31 +557,15 @@ def _claude_command(
     }
     command = [
         executable,
-        "--strict-mcp-config",
+        *SESSION_CLI_FLAGS,
         "--mcp-config",
         json.dumps(config),
         "--setting-sources",
         "",
         "--settings",
-        json.dumps(
-            {
-                "disableAllHooks": True,
-                "disableClaudeAiConnectors": True,
-                "enabledPlugins": {},
-                # Keep operator commands without loading executable skills.
-                # Empty setting sources exclude user/project skill directories.
-                "disableBundledSkills": True,
-                "disableSkillShellExecution": True,
-                "syncClaudeAiSkills": False,
-                "syncClaudeAiPlugins": False,
-                # /doctor remains available despite disableBundledSkills.
-                "skillOverrides": {"doctor": "off"},
-            }
-        ),
-        "--no-chrome",
+        json.dumps(CLAUDE_SESSION_SETTINGS),
         "--allowedTools",
-        "mcp__clauz3__run,mcp__clauz3__tools,mcp__clauz3__libraries,mcp__clauz3__status,"
-        "mcp__clauz3__list_skills,mcp__clauz3__read_skill",
+        ",".join(SESSION_TOOLS),
         "--append-system-prompt",
         SESSION_INSTRUCTIONS
         + CLI_SESSION_INSTRUCTIONS
@@ -416,7 +578,8 @@ def _claude_command(
         ),
     ]
     if not unrestricted:
-        command += ["--restricted", "--tools", "", "--permission-mode", "dontAsk"]
+        command += RESTRICTED_ONLY_FLAGS
+        command += ["--tools", "", "--permission-mode", "dontAsk"]
     else:
         command += ["--permission-mode", "default"]
     if session_id is not None:
@@ -448,6 +611,7 @@ def start_session(
     max_sessions: int | None = None,
     remote: bool = False,
     show_qr: bool = True,
+    embedded: bool = False,
     _resume: SessionRecord | None = None,
 ) -> int:
     """Start in the current directory, returning the agent's exit status.
@@ -460,6 +624,18 @@ def start_session(
         raise StartError(
             "--remote adds its own LAN listener; it cannot be combined with --host"
         )
+    host_stdin = -1
+    if embedded:
+        _check_embedded(
+            agent=agent,
+            approver_key_fd=approver_key_fd,
+            unrestricted=unrestricted,
+            browser_ui=browser_ui,
+            prompt=prompt,
+            model=model,
+            remote=remote,
+        )
+        host_stdin = _check_host_stdin(sys.stdin)
     try:
         providers.check_mode(agent, unrestricted, browser_ui=browser_ui)
         if approver_key_fd is not None:
@@ -481,6 +657,10 @@ def start_session(
         except ValueError as exc:
             raise StartError(str(exc)) from exc
         executable = agent_command[0]
+    elif embedded:
+        # The host runs its own Claude; nothing is started here.
+        executable = agent
+        agent_command = []
     else:
         executable = shutil.which("claude-agent-acp" if browser_ui else agent)
         agent_command = [executable] if executable else []
@@ -554,7 +734,7 @@ def start_session(
                 + ", ".join(changed)
                 + " changed; use clauz3 start to review a new session selection"
             )
-    if not use_acp:
+    if not use_acp and not embedded:
         _check_claude_version(executable)
     record = _resume or SessionRecord(
         session_id=str(uuid4()),
@@ -592,27 +772,8 @@ def start_session(
     )
     # Never inherit stale clauz3 credentials, including a private signing key
     # previously exported by the operator in this shell.
-    base_env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith("CLAUZ3_APPROVAL")
-        and k
-        not in {
-            "CLAUZ3_UI_CONFIG",
-            "CLAUZ3_RUN_STATUS_FILE",
-            "CLAUZ3_SESSION_LIFETIME_SOCKET",
-            "CLAUZ3_SERVICE_ALLOWED_HOSTS",
-            "CLAUZ3_BROWSER_URL",
-            "CLAUZ3_ALLOWED_HOSTS",
-            "CLAUZ3_DOT_DECISION_TOKEN",
-            TERMINAL_ENV,
-            TERMINAL_ATTACHED_ENV,
-        }
-    }
-    # Both urllib and harness transports must reach the local service directly,
-    # including in shells configured to proxy all HTTP traffic.
-    no_proxy = base_env.get("no_proxy", base_env.get("NO_PROXY", ""))
-    base_env["no_proxy"] = base_env["NO_PROXY"] = f"{no_proxy},127.0.0.1,localhost"
+    base_env = {k: v for k, v in os.environ.items() if not scrubbed_env_name(k)}
+    base_env["no_proxy"] = base_env["NO_PROXY"] = local_no_proxy(base_env)
     service: subprocess.Popen[bytes] | None = None
     harness: subprocess.Popen[bytes] | None = None
     saved_link: str | None = None
@@ -652,6 +813,8 @@ def start_session(
                 + (
                     "Agent slash commands are disabled in this workspace. "
                     if use_acp
+                    else ""
+                    if embedded
                     else "Use /mcp for connection diagnostics. "
                 )
                 + "Use list_skills/read_skill for selected documentation.",
@@ -764,6 +927,30 @@ def start_session(
                     ).start()
                     relay = None  # the relay thread owns the rest
                 login_url = f"{url}/ui/login?key={decision}"
+                if embedded and approver_key_fd is not None:
+                    # No session record is saved: the host owns the agent's
+                    # conversation, so `clauz3 resume` has nothing to resume.
+                    # One line: the key and everything the host needs to run
+                    # the agent. Nothing secret is printed.
+                    hand_off_key(
+                        approver_key_fd,
+                        url,
+                        decision,
+                        embedded_session(
+                            session_id=record.session_id,
+                            bridge=_session_bridge_command(cwd, roots, skills_snapshot),
+                            runner_env=runner_env,
+                            no_proxy=base_env["no_proxy"],
+                        ),
+                    )
+                    print(
+                        f"Approval service: {url}\n"
+                        "Approver UI: sign-in key handed to the host process.\n"
+                        f"Clauz3 session: {record.session_id} (embedded)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    return _wait_for_host(service, host_stdin)
                 if approver_key_fd is not None:
                     # The host owns delivery; keep no copy on disk.
                     hand_off_key(approver_key_fd, url, decision)
@@ -855,7 +1042,7 @@ def start_session(
                     env={
                         **base_env,
                         **runner_env,
-                        "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+                        **AGENT_ENV,
                     },
                 )
                 while True:
@@ -887,6 +1074,45 @@ def start_session(
             # Startup failed before the relay began.
             for fd in relay:
                 os.close(fd)
+
+
+def _check_embedded(
+    *,
+    agent: str,
+    approver_key_fd: int | None,
+    unrestricted: bool,
+    browser_ui: bool,
+    prompt: str | None,
+    model: str | None,
+    remote: bool = False,
+) -> None:
+    """Refuse an embedded start that the host could not run restricted.
+
+    >>> _check_embedded(agent="claude", approver_key_fd=3, unrestricted=False,
+    ...     browser_ui=False, prompt=None, model=None)
+    >>> _check_embedded(agent="codex", approver_key_fd=3, unrestricted=False,
+    ...     browser_ui=False, prompt=None, model=None)
+    Traceback (most recent call last):
+    ...
+    clauz3.sessions.launcher.StartError: --embedded supports claude only
+    """
+    if agent != "claude":
+        raise StartError("--embedded supports claude only")
+    if approver_key_fd is None:
+        raise StartError(
+            "--embedded needs --approver-key-fd: the host receives the session there"
+        )
+    if unrestricted or browser_ui:
+        raise StartError("--embedded sessions are always restricted and have no UI")
+    if prompt is not None:
+        raise StartError("--embedded starts no agent: the host sends the prompt")
+    if model is not None:
+        raise StartError("--embedded starts no agent: the host picks the model")
+    if remote:
+        raise StartError(
+            "--embedded hands approvals to the host; "
+            "it cannot be combined with --remote"
+        )
 
 
 def resume_session(

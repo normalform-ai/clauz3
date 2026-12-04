@@ -118,6 +118,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0,
         help="localhost approval port (default: choose a free port)",
     )
+    start.add_argument(
+        "--embedded",
+        action="store_true",
+        help=(
+            "for embedding hosts that run Claude themselves (e.g. Orca's chat): "
+            "start the approval service, write the key and the session's bridge "
+            "and Claude options to --approver-key-fd, start no agent, and stop "
+            "when standard input (a pipe the host holds) closes; implies "
+            "--no-browser and saves no resumable session"
+        ),
+    )
     start.add_argument("--policy", type=Path, help="operator-authored approval policy")
     start.add_argument("--model", help="agent model name")
     start.add_argument("--prompt", help="initial agent prompt")
@@ -719,6 +730,7 @@ def _start(args: argparse.Namespace) -> int:
             max_sessions=getattr(args, "max_sessions", None),
             remote=getattr(args, "remote", False),
             show_qr=not getattr(args, "no_qr", False),
+            embedded=getattr(args, "embedded", False),
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)

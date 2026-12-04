@@ -91,11 +91,14 @@ def check_handoff_fd(fd: int) -> None:
         raise ValueError("--approver-key-fd must be open for writing")
 
 
-def hand_off_key(fd: int, origin: str, key: str) -> None:
+def hand_off_key(
+    fd: int, origin: str, key: str, extra: dict[str, object] | None = None
+) -> None:
     """Write the approver key to a trusted parent's descriptor, then close it.
 
-    One JSON line: ``{"origin": ..., "key": ..., "login_url": ...}``. The
-    parent reads to end of file.
+    One JSON line: ``{"origin": ..., "key": ..., "login_url": ...}``, plus
+    ``extra`` (an embedded session's spec) when given. The parent reads to
+    end of file.
 
     >>> read, write = os.pipe()
     >>> hand_off_key(write, "http://127.0.0.1:8765", "secret")
@@ -104,7 +107,12 @@ def hand_off_key(fd: int, origin: str, key: str) -> None:
     'http://127.0.0.1:8765/ui/login?key=secret'
     """
     check_handoff_fd(fd)
-    record = {"origin": origin, "key": key, "login_url": f"{origin}/ui/login?key={key}"}
+    record = {
+        **(extra or {}),
+        "origin": origin,
+        "key": key,
+        "login_url": f"{origin}/ui/login?key={key}",
+    }
     with os.fdopen(fd, "w") as stream:
         stream.write(json.dumps(record) + "\n")
 
