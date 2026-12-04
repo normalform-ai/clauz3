@@ -33,3 +33,33 @@ test("failure or cancellation cannot inherit a successful proof as action succes
     assert.match(result.diagnostics, /Exit code: 2/);
   }
 });
+
+test("an expired approval wait is not a refusal or a failure", () => {
+  const result = status({
+    phase: "approval_expired",
+    reason: "Approval wasn't given within 5 minutes; nothing ran.",
+    approval_wait_seconds: 303.4,
+    exit_code: 4,
+  });
+  assert.match(result.summary, /Approval wasn't given in time\. Nothing ran\./);
+  assert.doesNotMatch(result.summary, /Checks passed|did not run\.$/);
+  assert.match(result.reason, /within 5 minutes/);
+  assert.match(result.diagnostics, /Waited for approval: 303s/);
+});
+
+test("a proof deadline says which clock ran out and that it is not a disproof", () => {
+  const cpu = status({
+    phase: "refused",
+    deadline: "cpu",
+    proof_timeout_seconds: 30,
+    cpu_seconds: 30.2,
+  });
+  assert.match(cpu.diagnostics, /30s CPU budget ran out \(not a disproof\)/);
+  assert.match(cpu.diagnostics, /CPU time: 30.2s/);
+  const wall = status({
+    phase: "refused",
+    deadline: "wall",
+    proof_wall_timeout_seconds: 300,
+  });
+  assert.match(wall.diagnostics, /300s wall-clock backstop ran out/);
+});

@@ -411,6 +411,16 @@ changed with:
 uv run clauz3 run --approval-timeout 600 plan.py
 ```
 
+When nobody decides in time, `clauz3 run` exits with status `4` and says so:
+
+```text
+approval expired: approval wasn't given within 5 minutes; nothing ran. Resubmit the program when the approver is ready.
+```
+
+The service bounds its own wait the same way and answers `503` with
+`{"detail": {"error": "approval_expired", ...}}`, which the client reports
+identically.
+
 If no approval-service URL is configured, `clauz3 run` exits with:
 
 ```text

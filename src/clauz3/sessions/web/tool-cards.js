@@ -17,6 +17,7 @@
     executing: "Running",
     completed: "Finished",
     refused: "Did not run",
+    approval_expired: "Approval expired",
     failed: "Failed",
     cancelled: "Stopped",
   };

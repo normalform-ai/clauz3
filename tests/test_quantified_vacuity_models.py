@@ -89,7 +89,7 @@ def test_undecided_quantified_pass_does_not_claim_vacuity(
     monkeypatch.setattr(z3, "Solver", UnknownQuantifiedSolver)
 
     with (
-        proof.monitoring(proof.Monitor(time.monotonic() + 0.5, lambda _: None))
+        proof.monitoring(proof.Monitor(time.process_time() + 0.5, lambda _: None))
         if monitored
         else nullcontext()
     ):

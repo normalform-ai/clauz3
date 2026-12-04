@@ -123,6 +123,13 @@ test("a completed tool call does not imply a successful program", () => {
   );
   assert.equal(timeout.status, "Did not run");
   assert.equal(timeout.run.reason, "Timeout");
+  const expired = model(
+    call(
+      "run",
+      "run id: x\nphase: approval_expired\nexit code: 4\nApproval wasn't given within 5 minutes; nothing ran.\n",
+    ),
+  );
+  assert.equal(expired.status, "Approval expired");
   const pending = model(
     call("run", 'run id: x\nStatus: {"phase":"awaiting_approval"}'),
   );

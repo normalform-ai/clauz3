@@ -9,18 +9,31 @@ from typing import Any, TypeAlias
 
 
 class ProofDeadlineExceeded(TimeoutError):
-    """The operator's proof deadline expired; no approval may be requested."""
+    """The operator's proof deadline expired; no approval may be requested.
+
+    A deadline is never a disproof: nothing was shown false, the proof simply
+    did not finish in the time the operator allows.
+    """
 
 
 @dataclass
 class Monitor:
-    deadline: float
+    #: The :func:`time.process_time` value at which the proof's CPU budget is
+    #: spent. CPU time, not wall time, so a loaded machine slows a proof down
+    #: without turning it into a refusal; the supervisor keeps a separate,
+    #: larger wall-clock backstop.
+    cpu_deadline: float
     emit: Callable[[dict[str, object]], None]
     expected: dict[tuple[Any, int], tuple[Any, dict[str, object]]] = field(
         default_factory=dict
     )
     obligation: int = 0
 
+
+#: Progress phase a worker reports when its proof's CPU budget runs out.
+DEADLINE_EXCEEDED = "deadline_exceeded"
+#: Progress-only worker event carrying the CPU time used so far.
+HEARTBEAT = "heartbeat"
 
 _CURRENT: ContextVar[Monitor | None] = ContextVar("proof_monitor", default=None)
 _CALL: ContextVar[dict[str, object] | None] = ContextVar("proof_call", default=None)
@@ -106,12 +119,14 @@ def phase(name: str, **fields: object) -> None:
 
 
 def solver_timeout_ms(default_ms: int) -> int:
+    """Clamp one solver check to the CPU budget left; refuse once it is spent."""
     monitor = _CURRENT.get()
     if monitor is None:
         return default_ms
-    remaining = monitor.deadline - time.monotonic()
+    remaining = monitor.cpu_deadline - time.process_time()
     if remaining <= 0:
-        raise ProofDeadlineExceeded("total proof deadline exceeded")
+        phase(DEADLINE_EXCEEDED)
+        raise ProofDeadlineExceeded("the proof used its whole CPU budget")
     return max(1, min(default_ms, int(remaining * 1000)))
 
 

@@ -28,6 +28,7 @@ from clauz3.approvals.authority import (
 )
 from clauz3.approvals.client import (
     APPROVAL_DECISION_TOKEN_ENV,
+    APPROVAL_EXPIRED,
     APPROVAL_SERVICE_ENV,
     APPROVAL_TOKEN_ENV,
     ApprovalServiceError,
@@ -834,7 +835,11 @@ def create_approval_app(
                 if remaining is not None and remaining <= 0:
                     raise HTTPException(
                         status_code=503,
-                        detail="approval timed out awaiting a human decision",
+                        detail={
+                            "error": APPROVAL_EXPIRED,
+                            "message": "approval timed out awaiting a human decision",
+                            "waited_seconds": max_wait_seconds,
+                        },
                     )
                 condition.wait(timeout=remaining)
 

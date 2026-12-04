@@ -33,7 +33,14 @@
     state.busy ||
     state.stopping ||
     (state.runs || []).some(
-      (r) => !["completed", "failed", "refused", "cancelled"].includes(r.phase),
+      (r) =>
+        ![
+          "completed",
+          "failed",
+          "refused",
+          "cancelled",
+          "approval_expired",
+        ].includes(r.phase),
     );
   async function post(action, payload) {
     const response = await fetch(`/api/workspace/libraries/${action}`, {

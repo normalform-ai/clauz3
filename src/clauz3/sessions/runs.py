@@ -11,30 +11,120 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from hashlib import sha256
 from pathlib import Path
+from typing import cast
 from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import urlopen
 from uuid import uuid4
 
-from clauz3.approvals.client import ApprovalServiceError, configured_service_url
+from clauz3.approvals.client import (
+    APPROVAL_EXPIRED_EXIT,
+    ApprovalExpiredError,
+    ApprovalServiceError,
+    configured_service_url,
+)
+from clauz3.diagnostics.proof import DEADLINE_EXCEEDED, HEARTBEAT
 from clauz3.libraries.layout import expand_import_roots
 
+#: The proof's CPU-time budget, in seconds of the worker's CPU time.
 PROOF_TIMEOUT_ENV = "CLAUZ3_PROOF_TIMEOUT_SECONDS"
 DEFAULT_PROOF_TIMEOUT = 30.0
+#: The wall-clock backstop, in seconds; defaults to a multiple of the budget.
+PROOF_WALL_TIMEOUT_ENV = "CLAUZ3_PROOF_WALL_TIMEOUT_SECONDS"
+WALL_TIMEOUT_FACTOR = 10.0
 STATUS_FILE_ENV = "CLAUZ3_RUN_STATUS_FILE"
-_TERMINAL = {"completed", "refused", "failed", "cancelled"}
+_TERMINAL = {"completed", "refused", "failed", "cancelled", "approval_expired"}
+_WORKER_PHASES = {
+    "checking",
+    "proving",
+    "submitting_approval",
+    "executing",
+    DEADLINE_EXCEEDED,
+    HEARTBEAT,
+}
+
+
+def _positive_seconds(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, str(default)))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a finite positive number") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite positive number")
+    return value
 
 
 def proof_timeout() -> float:
-    try:
-        value = float(os.environ.get(PROOF_TIMEOUT_ENV, str(DEFAULT_PROOF_TIMEOUT)))
-    except ValueError as exc:
+    """The operator's proof budget in CPU seconds."""
+    return _positive_seconds(PROOF_TIMEOUT_ENV, DEFAULT_PROOF_TIMEOUT)
+
+
+def proof_wall_timeout() -> float:
+    """The wall-clock backstop: how long a proof may take however busy the host.
+
+    It bounds how long a starved or stuck worker can hold the agent's call, and
+    is never shorter than the CPU budget, which it would otherwise shadow.
+    """
+    cpu = proof_timeout()
+    wall = _positive_seconds(PROOF_WALL_TIMEOUT_ENV, WALL_TIMEOUT_FACTOR * cpu)
+    if wall < cpu:
         raise ValueError(
-            f"{PROOF_TIMEOUT_ENV} must be a finite positive number"
-        ) from exc
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{PROOF_TIMEOUT_ENV} must be a finite positive number")
-    return value
+            f"{PROOF_WALL_TIMEOUT_ENV} ({wall:g}) must be at least "
+            f"{PROOF_TIMEOUT_ENV} ({cpu:g})"
+        )
+    return wall
+
+
+def deadline_message(
+    kind: str,
+    *,
+    cpu_budget: float,
+    cpu_used: float,
+    wall_used: float,
+    load: float | None = None,
+    cores: int | None = None,
+) -> str:
+    """Tell the agent a proof hit its deadline, which is not a disproof.
+
+    >>> cpu = deadline_message("cpu", cpu_budget=30, cpu_used=30.1,
+    ...                        wall_used=41.6)
+    >>> print(cpu.split(". ")[0])  # doctest: +NORMALIZE_WHITESPACE
+    Proof deadline: the proof used its whole 30s CPU budget
+    (42s of wall time) without finishing
+    >>> "This is a deadline, not a disproof" in cpu, PROOF_TIMEOUT_ENV in cpu
+    (True, True)
+    >>> wall = deadline_message("wall", cpu_budget=30, cpu_used=4.2,
+    ...                         wall_used=300, load=612, cores=10)
+    >>> print(wall.split(". ")[0])  # doctest: +NORMALIZE_WHITESPACE
+    Proof deadline: the proof got only 4.2s of CPU time in 300s of wall time
+    (its CPU budget is 30s), so the machine is likely overloaded
+    (load average 612 on 10 cores)
+    >>> "nothing ran" in wall, PROOF_WALL_TIMEOUT_ENV in wall
+    (True, True)
+    """
+    outcome = (
+        "This is a deadline, not a disproof: nothing was shown false, "
+        "approval was not requested and nothing ran."
+    )
+    if kind == "cpu":
+        return (
+            f"Proof deadline: the proof used its whole {cpu_budget:g}s CPU budget "
+            f"({wall_used:.0f}s of wall time) without finishing. {outcome} "
+            "To continue, simplify or split the program, or ask the operator to "
+            f"raise {PROOF_TIMEOUT_ENV} for this server."
+        )
+    machine = (
+        f" (load average {load:.0f} on {cores} cores)"
+        if load is not None and cores
+        else ""
+    )
+    return (
+        f"Proof deadline: the proof got only {cpu_used:.1f}s of CPU time in "
+        f"{wall_used:.0f}s of wall time (its CPU budget is {cpu_budget:g}s), so "
+        f"the machine is likely overloaded{machine}. {outcome} Retry when the "
+        "machine is less busy; the operator can reduce the load or raise "
+        f"{PROOF_WALL_TIMEOUT_ENV} for this server."
+    )
 
 
 class Runs:
@@ -44,6 +134,7 @@ class Runs:
         self.cwd = cwd
         self.roots = roots
         self.timeout = proof_timeout()
+        self.wall_timeout = proof_wall_timeout()
         self.records: dict[str, dict[str, object]] = {}
         self.started: dict[str, float] = {}
         self.status_file = status_file
@@ -73,18 +164,22 @@ class Runs:
             del self.records[oldest], self.started[oldest]
         run_id = str(uuid4())
         started = time.monotonic()
-        deadline = started + self.timeout
+        # The worker enforces the CPU budget itself; this is the backstop.
+        deadline = started + self.wall_timeout
         record: dict[str, object] = {
             "run_id": run_id,
             "phase": "checking",
             "proof_timeout_seconds": self.timeout,
+            "proof_wall_timeout_seconds": self.wall_timeout,
             "elapsed_seconds": 0.0,
             "source_sha256": sha256(source.encode()).hexdigest(),
         }
         self.records[run_id] = record
         self.started[run_id] = started
         finished_proving = asyncio.Event()
+        approval_requested_at = 0.0
         timed_out = False
+        cpu_expired = False
         execution_started = False
         process: asyncio.subprocess.Process | None = None
         tasks: list[asyncio.Task[None]] = []
@@ -132,28 +227,31 @@ class Runs:
                         await notify(event)
 
         async def read_progress(reader: asyncio.StreamReader) -> None:
-            nonlocal execution_started
+            nonlocal execution_started, cpu_expired, approval_requested_at
             while line := await reader.readline():
                 if not line.endswith(b"\n"):
-                    if timed_out:
+                    if timed_out or cpu_expired:
                         return  # SIGKILL may interrupt the worker's final write.
                     raise ValueError("truncated worker progress message")
                 event = json.loads(line)
                 phase = event.get("phase")
-                if phase not in {
-                    "checking",
-                    "proving",
-                    "submitting_approval",
-                    "executing",
-                }:
+                if phase not in _WORKER_PHASES:
                     raise ValueError("invalid worker progress phase")
+                if phase in {HEARTBEAT, DEADLINE_EXCEEDED}:
+                    if finished_proving.is_set():
+                        raise ValueError("proof deadline reported after the proof")
+                    cpu_expired = cpu_expired or phase == DEADLINE_EXCEEDED
+                    # Not lifecycle phases: keep the last real one.
+                    update({k: v for k, v in event.items() if k != "phase"})
+                    continue
                 if phase == "submitting_approval":
-                    if timed_out or time.monotonic() >= deadline:
+                    if timed_out or cpu_expired or time.monotonic() >= deadline:
                         continue
                     # This synchronous transition wins or loses against the
                     # watchdog as one event-loop operation. The worker cannot
                     # POST until it receives this acknowledgement.
                     finished_proving.set()
+                    approval_requested_at = time.monotonic()
                     os.write(gate_write, b"1")
                 elif phase == "executing":
                     if not finished_proving.is_set():
@@ -216,7 +314,8 @@ class Runs:
                 "-m",
                 "clauz3.sessions.worker",
                 str(write_fd),
-                str(deadline),
+                # The worker's own CPU budget, in seconds of its CPU time.
+                str(self.timeout),
                 str(gate_read),
                 str(lifetime_read),
                 "run",
@@ -262,17 +361,46 @@ class Runs:
                 output_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await output_task
-            if timed_out:
-                message = (
-                    f"Total proof deadline ({self.timeout:g}s) exceeded; "
-                    "approval was not requested and the program did not execute."
+            if timed_out or cpu_expired:
+                kind = "cpu" if cpu_expired else "wall"
+                message = deadline_message(
+                    kind,
+                    cpu_budget=self.timeout,
+                    cpu_used=float(cast(float, record.get("cpu_seconds", 0.0))),
+                    wall_used=time.monotonic() - started,
+                    load=os.getloadavg()[0],
+                    cores=os.cpu_count(),
                 )
-                update({"phase": "refused", "reason": message, "exit_code": 2})
+                update(
+                    {
+                        "phase": "refused",
+                        "deadline": kind,
+                        "reason": message,
+                        "exit_code": 2,
+                    }
+                )
                 return (
-                    f"run id: {run_id}\nexit code: 2\n{message}\n"
+                    f"run id: {run_id}\nphase: refused\nexit code: 2\n{message}\n"
                     f"Last obligation: {json.dumps(record)}"
                 )
             code = process.returncode
+            if code == APPROVAL_EXPIRED_EXIT and finished_proving.is_set():
+                waited = time.monotonic() - approval_requested_at
+                message = str(ApprovalExpiredError(waited))
+                message = message[0].upper() + message[1:]
+                update(
+                    {
+                        "phase": "approval_expired",
+                        "approval_wait_seconds": round(waited, 3),
+                        "reason": message,
+                        "exit_code": code,
+                    }
+                )
+                return (
+                    f"run id: {run_id}\nphase: approval_expired\nexit code: {code}\n"
+                    f"{message}\n{output.decode(errors='replace')}\n"
+                    f"Status: {json.dumps(record)}"
+                )
             phase = (
                 "completed"
                 if code == 0

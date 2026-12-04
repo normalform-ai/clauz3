@@ -35,8 +35,48 @@ DEFAULT_APPROVAL_TIMEOUT = 300.0
 DEFAULT_RECEIPT_TTL = 300.0
 
 
+#: Machine-readable reason the service gives when nobody decided in time.
+APPROVAL_EXPIRED = "approval_expired"
+#: ``clauz3 run`` exit status when nobody decided before the approval wait ran
+#: out (0 ran, 1 did not prove or failed at run time, 2 refused, 3 denied).
+APPROVAL_EXPIRED_EXIT = 4
+
+
 class ApprovalServiceError(Exception):
     """The approval service could not be reached or returned invalid data."""
+
+
+class ApprovalExpiredError(ApprovalServiceError):
+    """Nobody approved or denied the request before the wait ran out.
+
+    Nothing ran: execution needs a receipt, and none was issued. Distinct from
+    an unreachable service and from a denial, so the agent and the UI can say
+    that the right next step is to resubmit when the approver is ready.
+
+    >>> print(ApprovalExpiredError(303.2))  # doctest: +NORMALIZE_WHITESPACE
+    approval wasn't given within 5 minutes; nothing ran.
+    Resubmit the program when the approver is ready.
+    """
+
+    def __init__(self, waited_seconds: float) -> None:
+        self.waited_seconds = waited_seconds
+        super().__init__(
+            f"approval wasn't given within {_duration(waited_seconds)}; nothing "
+            "ran. Resubmit the program when the approver is ready."
+        )
+
+
+def _duration(seconds: float) -> str:
+    """A wait as people say it.
+
+    >>> _duration(1), _duration(45), _duration(119.4), _duration(303)
+    ('1 second', '45 seconds', '119 seconds', '5 minutes')
+    """
+    if seconds < 119.5:
+        count = max(1, round(seconds))
+        return f"{count} second{'s' if count != 1 else ''}"
+    minutes = round(seconds / 60)
+    return f"{minutes} minutes"
 
 
 @dataclass(frozen=True)
@@ -98,16 +138,24 @@ def submit_approval_request(
         headers=headers,
         method="POST",
     )
+    started = time.monotonic()
     try:
         with urlopen(request, timeout=timeout) as response:
             response_payload = _load_response(response.read())
     except HTTPError as exc:
         detail = exc.read().decode(errors="replace")
+        if exc.code == 503 and APPROVAL_EXPIRED in detail:
+            raise ApprovalExpiredError(time.monotonic() - started) from exc
         raise ApprovalServiceError(
             f"approval service returned HTTP {exc.code}: {detail}",
         ) from exc
     except URLError as exc:
         raise ApprovalServiceError(f"approval service is unavailable: {exc}") from exc
+    except TimeoutError as exc:
+        # The service accepted the request (a refused or unreachable
+        # connection is a URLError above) and then sent no decision within
+        # ``timeout``: the human approval wait ran out on this side.
+        raise ApprovalExpiredError(time.monotonic() - started) from exc
 
     try:
         decision = parse_decision(response_payload.get("decision"))

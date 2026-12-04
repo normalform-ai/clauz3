@@ -322,19 +322,42 @@ binary or unreadable files can still abort it. A fixed-length loop is not a
 complete traversal of an unknown-size directory. Generated library skill
 files point to this guide rather than shipping an ellipsis-only program.
 
-Session proofs have a **30-second total wall-clock budget**, including worker
-startup, source checking, and symbolic construction. The operator can change it
-with `CLAUZ3_PROOF_TIMEOUT_SECONDS=60 clauz3 start claude` (finite and positive).
-The agent cannot override it in a tool call. Individual solver checks also keep
+Session proofs have a **30-second CPU-time budget**, counted in the proof
+worker's own CPU time and covering worker startup, source checking, and symbolic
+construction. CPU time rather than wall time means a heavily loaded machine
+slows a proof down instead of refusing it. A separate **wall-clock backstop**,
+ten times the budget by default (300 seconds), bounds how long a starved or stuck
+proof can hold the agent's call. The operator sets both per server, for example
+`CLAUZ3_PROOF_TIMEOUT_SECONDS=60 CLAUZ3_PROOF_WALL_TIMEOUT_SECONDS=900 clauz3 ui`
+(finite and positive; the backstop may not be shorter than the budget). The
+agent cannot override either in a tool call. Individual solver checks also keep
 their existing limits, clamped to the remaining budget; an unresolved obligation
-stops an interactive proof immediately. Timeout/unknown is a refusal, never
-permission to execute. Standalone `clauz3 prove`/`run` behavior is unchanged.
+stops an interactive proof immediately.
+
+A deadline is never a disproof, and the agent is told so. The run is `refused`
+with `deadline: "cpu"` or `deadline: "wall"` in its status and a message that
+says which clock ran out, how much CPU the proof used, that nothing was shown
+false and nothing ran, and what to change. A wall-clock deadline reports the
+host's load average, since the usual cause is an overloaded machine. Deadlines
+are refusals, never permission to execute. Standalone `clauz3 prove`/`run`
+have no proof deadline.
+
+A proof loads only the trusted libraries the program can reach: those it
+imports (transitively, including helpers and package initializers), those
+whose effects a loaded contract names by string, and any library that can
+affect every program, which means one with a `policy.py` or one that registers a
+solver model. A program that imports nothing loads no library at all. The
+approval request still names the session's complete library selection.
 
 Use `status()` when a harness backgrounds a call. It reports `checking`,
 `proving`, `submitting_approval`, `awaiting_approval`, `executing`, and terminal
-`completed`/`refused`/`failed`/`cancelled` states. `awaiting_approval` is reported
-only after the service confirms the request is pending. Approval waits use the
-separate approval timeout; they do not consume the proof budget. Proof details
+`completed`/`refused`/`failed`/`cancelled`/`approval_expired` states.
+`awaiting_approval` is reported only after the service confirms the request is
+pending. Approval waits use the separate approval timeout; they do not consume
+the proof budget. When nobody decides before that wait runs out, the run ends
+in `approval_expired`: nothing ran, no receipt was issued, and the agent is told
+to resubmit when the approver is ready. Run status also carries `cpu_seconds`,
+the proof worker's CPU time so far. Proof details
 include the current obligation and, where available, its source line, call, and
 predicate. `source_kind: submitted` positions refer to the original program,
 including when required policies rewrite the proved copy. Injected obligations
@@ -687,7 +710,7 @@ clauz3 run [--trusted-root PATH ...] [--trusted-roots PATH ...]
 | `--import-root` / `--import-roots` | Same as `prove`. |
 | `--allow-import` | Same as `prove`; checked during preflight and execution. |
 | `--target` | Function to prove and run (default `main`). |
-| `--approval-timeout` | How long to wait for the approval decision. |
+| `--approval-timeout` | How long to wait for the approval decision. When it runs out, `run` prints `approval expired: ...` and exits with status `4`; nothing ran. |
 | `--step-budget` | Maximum interpreter nodes evaluated (default `1000000`). Exhausting the budget aborts execution; effects already performed are not rolled back. |
 
 The approved receipt is exposed to the executing process as

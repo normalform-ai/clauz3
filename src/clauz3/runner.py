@@ -33,6 +33,7 @@ from clauz3.imports_policy import (
     build_policy,
     validate_imports,
 )
+from clauz3.layer_scope import reachable_roots
 from clauz3.layer_state import LayerStateError
 from clauz3.libraries.layout import TOOLS_PACKAGES, LayoutError, trusted_dirs
 from clauz3.policy import compute_coverage, load_domain_policies
@@ -147,8 +148,13 @@ def run_source(
         raise RunConfigError(f"step budget must be at least 1, got {step_budget}")
     proof_monitor.phase("checking")
     import_root_list = [Path(path) for path in import_roots]
-    trusted_root_list = [Path(path) for path in trusted_roots]
+    authorized_roots = [Path(path) for path in trusted_roots]
     extra_allowed_list = list(extra_allowed_imports)
+    # Prove, cover and execute against the roots this program can reach; the
+    # approval request still names the operator's full layer. See layer_scope.
+    trusted_root_list = reachable_roots(
+        source, trusted_roots=authorized_roots, import_roots=import_root_list
+    )
     policy = build_policy(
         trusted_roots=trusted_root_list,
         import_roots=import_root_list,
@@ -192,6 +198,7 @@ def run_source(
                 proofs=proofs,
                 trusted_roots=trusted_root_list,
                 import_roots=import_root_list,
+                authorized_trusted_roots=authorized_roots,
             )
     except ProverConfigError as exc:
         raise RunConfigError(_with_source(source_name, exc)) from exc
@@ -312,9 +319,23 @@ def build_approval_request(
     proofs: list[ProofResult],
     trusted_roots: Iterable[Path],
     import_roots: Iterable[Path],
+    authorized_trusted_roots: Iterable[Path] | None = None,
 ) -> dict[str, object]:
+    """The approval request for a proved program.
+
+    ``trusted_roots`` are the roots the proof loaded. The request names
+    ``authorized_trusted_roots`` instead when given: the operator's complete
+    layer, which the approval service matches against the layers it
+    authorized, of which the loaded roots are the reachable subset
+    (:func:`clauz3.layer_scope.reachable_roots`).
+    """
     trusted_roots = list(trusted_roots)
     import_roots = list(import_roots)
+    named_roots = (
+        trusted_roots
+        if authorized_trusted_roots is None
+        else list(authorized_trusted_roots)
+    )
     with _trusted_layer_context(trusted_roots, import_roots):
         program_hash = hashlib.sha256(source.encode()).hexdigest()
         request_id = f"clr_{program_hash[:12]}"
@@ -334,7 +355,7 @@ def build_approval_request(
             "program_sha256": program_hash,
             "source_name": source_name,
             "target": target,
-            "trusted_roots": [str(path) for path in trusted_roots],
+            "trusted_roots": [str(path) for path in named_roots],
             "import_roots": [str(path) for path in import_roots],
             "guarantees": guarantees,
             "coverage": compute_coverage(

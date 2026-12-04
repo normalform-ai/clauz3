@@ -16,8 +16,10 @@ from clauz3._vendor import deal_solver
 from clauz3.approvals.authority import ApprovalAuthorizationError, ApprovedLayer
 from clauz3.approvals.client import (
     APPROVAL_DECISION_TOKEN_ENV,
+    APPROVAL_EXPIRED_EXIT,
     APPROVAL_TOKEN_ENV,
     DEFAULT_APPROVAL_TIMEOUT,
+    ApprovalExpiredError,
     ApprovalServiceError,
     load_mock_config,
     serve_mock_approval_service,
@@ -807,8 +809,8 @@ def _run(args: argparse.Namespace) -> int:
         )
     except ProofDeadlineExceeded as exc:
         print(
-            f"proof timeout: {exc}; approval was not requested "
-            "and the program did not execute.",
+            f"proof deadline: {exc}. This is a deadline, not a disproof; approval "
+            "was not requested and the program did not execute.",
             file=sys.stderr,
         )
         return 2
@@ -828,6 +830,11 @@ def _run(args: argparse.Namespace) -> int:
         if exc.response.feedback:
             print(f"feedback: {exc.response.feedback}", file=sys.stderr)
         return 3
+    except ApprovalExpiredError as exc:
+        # Its own exit code: the session supervisor reports it as the
+        # approval_expired phase rather than as a refusal or a crash.
+        print(f"approval expired: {exc}", file=sys.stderr)
+        return APPROVAL_EXPIRED_EXIT
     except (
         ApprovalServiceError,
         LayoutError,
