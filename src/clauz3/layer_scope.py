@@ -25,16 +25,23 @@ So a root is kept when any of these hold:
   looked up by the callee's qualified name, so a model registered for, say,
   ``builtins.len`` changes every program's proof, imported or not;
 * it cannot be named as a dotted package under an import root, so its modules
-  cannot be matched against imports at all.
+  cannot be matched against imports at all, or it does not exist (loading it
+  reports the error).
+
+A module outside every root that a root imports (a plugin or shared-rules
+module under the import roots) counts as part of that root: its imports,
+string effect names and registrations are the root's.
 
 A skipped root's modules are never imported, so none of its contracts,
 relations or registrations exist for the proof or the run. The remaining
 difference is configuration checking: a defect confined to a skipped root (a
 broken import, an effect name duplicated between two unused roots) no longer
-refuses a program that cannot reach it. That is deliberate. The limit of the
-static scan is trusted code that imports another layer dynamically
-(``importlib.import_module`` with a computed name); trusted roots are operator
-code, and such a layer must import what it uses.
+refuses a program that cannot reach it. That is deliberate. The limits of the
+static scan fail closed: an effect named by a computed string
+(``effect(prefix + "_call")``) in an otherwise unused root is not a known
+effect, so the guarantee is refused as unsupported; trusted code that imports
+another layer under a computed name (``importlib.import_module``) must import
+what it uses statically. Narrowing only ever removes facts, never adds them.
 """
 
 import ast
@@ -64,50 +71,49 @@ def reachable_roots(
     *,
     trusted_roots: Iterable[Path],
     import_roots: Iterable[Path],
-    extra_allowed: Iterable[str] = (),
 ) -> list[Path]:
     """The subsequence of ``trusted_roots`` that ``source`` can reach.
 
     Returns the roots in their original order. When narrowing would change
     which of the program's imports the import policy allows (the legacy
     ``tools`` alias depends on the whole root list), every root is returned.
+    Operator extras (``--allow-import``) are allowed identically with or
+    without narrowing, so they never decide that comparison.
     """
 
     roots = [Path(root) for root in trusted_roots]
     paths = [Path(path).resolve() for path in import_roots]
-    extras = list(extra_allowed)
     resolved = [root.resolve() for root in roots]
     prefixes = [_prefixes(root, paths) for root in resolved]
-    scans = [_scan_root(root, paths) for root in resolved]
+    scans = [_scan_root(root, paths, resolved) for root in resolved]
     program = _scan_source(ast.parse(source), package=None)
+    # Modules outside every root that the program itself can import.
+    direct = _helpers(program.imports, paths, resolved)
 
     selected = {i for i, scan in enumerate(scans) if scan.always or not prefixes[i]}
-    pending = set(program.imports)
+    pending = set(direct.imports)
     seen_names: set[str] = set()
-    seen_files: set[Path] = set()
     scanned_roots: set[int] = set()
     while True:
-        while pending:
-            name = pending.pop()
-            if name in seen_names:
-                continue
-            seen_names.add(name)
-            selected |= {
-                i
-                for i, names in enumerate(prefixes)
-                if any(_touches(name, prefix) for prefix in names)
-            }
-            for path, package in _module_files(name, paths):
-                if path in seen_files or any(path.is_relative_to(r) for r in resolved):
-                    continue
-                seen_files.add(path)
-                tree = ast.parse(path.read_text(), filename=str(path))
-                pending |= _scan_source(tree, package=package).imports
+        while pending or selected - scanned_roots:
             for i in selected - scanned_roots:
                 scanned_roots.add(i)
                 pending |= scans[i].imports
+            while pending:
+                name = pending.pop()
+                if name in seen_names:
+                    continue
+                seen_names.add(name)
+                selected |= {
+                    i
+                    for i, names in enumerate(prefixes)
+                    if any(_touches(name, prefix) for prefix in names)
+                }
         defined = set().union(*(scans[i].defined_effects for i in selected))
-        wanted = set().union(*(scans[i].effect_names for i in selected)) - defined
+        wanted = (
+            set().union(direct.effect_names, *(scans[i].effect_names for i in selected))
+            - defined
+        )
         providers = {
             i
             for i, scan in enumerate(scans)
@@ -116,16 +122,11 @@ def reachable_roots(
         if not providers:
             break
         selected |= providers
-        for i in providers:
-            scanned_roots.add(i)
-            pending |= scans[i].imports
     narrowed = [root for i, root in enumerate(roots) if i in selected]
     if len(narrowed) == len(roots):
         return roots
-    full = build_policy(trusted_roots=roots, import_roots=paths, extra_allowed=extras)
-    narrow = build_policy(
-        trusted_roots=narrowed, import_roots=paths, extra_allowed=extras
-    )
+    full = build_policy(trusted_roots=roots, import_roots=paths)
+    narrow = build_policy(trusted_roots=narrowed, import_roots=paths)
     if any(full.is_allowed(n) != narrow.is_allowed(n) for n in program.imports):
         return roots
     return narrowed
@@ -193,11 +194,19 @@ def _module_files(name: str, paths: list[Path]) -> Iterator[tuple[Path, str]]:
                 yield module.resolve(), ".".join(dotted[:-1])
 
 
-def _scan_root(root: Path, paths: list[Path]) -> _Scan:
+def _scan_root(root: Path, paths: list[Path], roots: list[Path]) -> _Scan:
+    """Everything one root's files, and the helpers they import, can pull in.
+
+    Helpers are modules outside every trusted root (a project's plugin or
+    shared-rules module). Importing the root imports them, so a registration
+    or a string effect name there counts as the root's own.
+    """
     from clauz3.policy import _effect_definitions
 
     scan = _Scan()
     if not root.is_dir():
+        # Keep it: loading a missing root reports the configuration error.
+        scan.always = True
         return scan
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
@@ -212,7 +221,38 @@ def _scan_root(root: Path, paths: list[Path]) -> _Scan:
                 for node in ast.walk(tree)
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)
             }
+    helpers = _helpers(scan.imports, paths, roots)
+    scan.imports |= helpers.imports
+    scan.effect_names |= helpers.effect_names
+    scan.always |= helpers.always
     scan.defined_effects = {node.name for node, _, _ in _effect_definitions([root])}
+    return scan
+
+
+def _helpers(names: Iterable[str], paths: list[Path], roots: list[Path]) -> _Scan:
+    """The transitive closure of ``names`` through modules outside ``roots``.
+
+    The result's imports are every module name reached, ``names`` included.
+    Files inside a trusted root are left to that root's own scan.
+    """
+    scan = _Scan()
+    pending = set(names)
+    seen: set[Path] = set()
+    while pending:
+        name = pending.pop()
+        if name in scan.imports:
+            continue
+        scan.imports.add(name)
+        for path, package in _module_files(name, paths):
+            if path in seen or any(path.is_relative_to(root) for root in roots):
+                continue
+            seen.add(path)
+            found = _scan_source(
+                ast.parse(path.read_text(), filename=str(path)), package=package
+            )
+            pending |= found.imports
+            scan.effect_names |= found.effect_names
+            scan.always |= found.always
     return scan
 
 

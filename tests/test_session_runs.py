@@ -563,3 +563,22 @@ def test_exit_code_four_before_the_gate_is_not_an_approval_expiry(
         assert runs.status()[0]["phase"] == "refused"
 
     asyncio.run(inspect())
+
+
+def test_exit_code_four_after_execution_started_is_a_failure(
+    tmp_path: Path, worker: Callable[[str], None]
+) -> None:
+    # Effects may have fired; "nothing ran" would be false.
+    worker(
+        "emit(phase='submitting_approval')\n"
+        "os.read(gate, 1)\n"
+        "emit(phase='executing')\n"
+        "raise SystemExit(4)\n"
+    )
+
+    async def inspect() -> None:
+        runs = Runs(tmp_path, [])
+        await asyncio.wait_for(runs.run("", ignore), 10)
+        assert runs.status()[0]["phase"] == "failed"
+
+    asyncio.run(inspect())

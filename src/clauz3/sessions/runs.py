@@ -384,7 +384,11 @@ class Runs:
                     f"Last obligation: {json.dumps(record)}"
                 )
             code = process.returncode
-            if code == APPROVAL_EXPIRED_EXIT and finished_proving.is_set():
+            if (
+                code == APPROVAL_EXPIRED_EXIT
+                and finished_proving.is_set()
+                and not execution_started
+            ):
                 waited = time.monotonic() - approval_requested_at
                 message = str(ApprovalExpiredError(waited))
                 message = message[0].upper() + message[1:]

@@ -331,8 +331,10 @@ proof can hold the agent's call. The operator sets both per server, for example
 `CLAUZ3_PROOF_TIMEOUT_SECONDS=60 CLAUZ3_PROOF_WALL_TIMEOUT_SECONDS=900 clauz3 ui`
 (finite and positive; the backstop may not be shorter than the budget). The
 agent cannot override either in a tool call. Individual solver checks also keep
-their existing limits, clamped to the remaining budget; an unresolved obligation
-stops an interactive proof immediately.
+their existing limits, clamped to the remaining CPU budget; Z3 measures those
+per-check limits in wall time, so on a very busy host a single hard obligation
+can still come back unresolved early. An unresolved obligation stops an
+interactive proof immediately and is reported as unresolved, not disproved.
 
 A deadline is never a disproof, and the agent is told so. The run is `refused`
 with `deadline: "cpu"` or `deadline: "wall"` in its status and a message that
@@ -346,8 +348,14 @@ A proof loads only the trusted libraries the program can reach: those it
 imports (transitively, including helpers and package initializers), those
 whose effects a loaded contract names by string, and any library that can
 affect every program, which means one with a `policy.py` or one that registers a
-solver model. A program that imports nothing loads no library at all. The
+solver model. A module outside every library that a library imports counts as
+part of it. A program that imports nothing loads no library at all. The
 approval request still names the session's complete library selection.
+Effects are found by literal names only: a contract that names another
+library's effect through a computed string refuses, as unsupported, when that
+library is otherwise unused, so name it literally or import it. A broken
+library the program cannot reach no longer refuses it. `clauz3 prove` always
+loads every root it is given.
 
 Use `status()` when a harness backgrounds a call. It reports `checking`,
 `proving`, `submitting_approval`, `awaiting_approval`, `executing`, and terminal

@@ -172,6 +172,59 @@ def test_solver_model_registrations_always_load(
     assert reach(project, BARE) == ["gamma"]
 
 
+def test_out_of_root_plugin_registrations_keep_their_importing_root(
+    project: Path,
+) -> None:
+    # gamma owns a plugin module outside every root; the plugin registers a
+    # model, which applies to every program, so gamma must load.
+    write(project / "cz3tools/gamma/trusted/__init__.py", "import plugins.models\n")
+    write(project / "plugins/__init__.py", "")
+    write(
+        project / "plugins/models.py",
+        "import clauz3\n@clauz3.solver('builtins.len')\ndef model(): pass\n",
+    )
+    assert reach(project, BARE) == ["gamma"]
+
+
+def test_out_of_root_helpers_naming_effects_pull_in_providers(
+    project: Path,
+) -> None:
+    write(
+        project / "cz3tools/alpha/trusted/contracts.py",
+        "from shared_rules import QUIET\n",
+    )
+    write(
+        project / "shared_rules.py",
+        "from clauz3.spec import effect\nQUIET = effect('beta_call').count() == 0\n",
+    )
+    source = "from cz3tools.alpha.trusted import contracts\ndef main(): pass\n"
+    assert reach(project, source) == ["alpha", "beta"]
+
+
+def test_missing_roots_are_kept_so_loading_reports_them(project: Path) -> None:
+    missing = project / "cz3tools/absent/trusted"
+    roots = [*discover_trusted_roots(import_roots=[project]), missing]
+    assert reachable_roots(BARE, trusted_roots=roots, import_roots=[project]) == [
+        missing
+    ]
+
+
+def test_legacy_alias_that_depends_on_skipped_roots_keeps_every_root(
+    tmp_path: Path,
+) -> None:
+    # tools.alpha.trusted is admitted as an alias of cz3tools/alpha only
+    # because the tools/ directory holds trusted roots of its own; without
+    # them the alias would stop being importable, so nothing is skipped.
+    layer(tmp_path, "alpha")
+    beta = tmp_path / "tools/beta/trusted"
+    write(beta / "__init__.py", "")
+    write(beta / "effects.py", "")
+    roots = [tmp_path / "cz3tools/alpha/trusted", beta]
+    source = "from tools.alpha.trusted import effects\ndef main(): pass\n"
+    kept = reachable_roots(source, trusted_roots=roots, import_roots=[tmp_path])
+    assert kept == roots
+
+
 def test_unnameable_roots_are_always_kept(tmp_path: Path, project: Path) -> None:
     outside = tmp_path.parent / f"{tmp_path.name}-loose" / "trusted"
     write(outside / "effects.py", "")
@@ -235,6 +288,55 @@ def test_using_the_broken_library_still_refuses(
             approval_service_url=server.url,
         )
     assert server.requests == []
+
+
+def test_a_non_literal_name_for_a_skipped_effect_refuses(
+    project: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """The scan sees only literal names; anything else must fail closed.
+
+    alpha names beta's effect through a variable, so beta is skipped and the
+    relation's name is checked against a layer without it: a refusal before
+    approval that names the cause, never a proof with the relation silently
+    dropped. (With every root loaded this program proves.)
+    """
+    from clauz3._vendor.deal_solver import Conclusion
+    from clauz3.runner import RunProofError
+
+    write(
+        project / "cz3tools/alpha/trusted/contracts.py",
+        """\
+        from clauz3.spec import contract, effect
+
+        NAME = "beta" + "_call"
+
+        @contract
+        def quiet():
+            return effect(NAME).count() <= 0
+        """,
+    )
+    _provision(monkeypatch, project)
+    source = (
+        "import clauz3\n"
+        "from cz3tools.alpha.trusted import contracts\n"
+        "@clauz3.guarantee(contracts.quiet())\n"
+        "def main() -> None:\n    pass\n"
+    )
+    with (
+        MockApprovalServer(config={"decision": "approved_once"}) as server,
+        pytest.raises(RunProofError) as refused,
+    ):
+        run_source(
+            source,
+            source_name="quiet.py",
+            trusted_roots=discover_trusted_roots(import_roots=[project]),
+            import_roots=[project],
+            approval_service_url=server.url,
+        )
+    assert server.requests == []
+    [result] = refused.value.proofs
+    assert result.proof.conclusion == Conclusion.SKIP
+    assert "names 'beta_call', which is not a trusted effect" in str(result.proof.error)
 
 
 #: Measures one proof in a fresh process, as the session worker does, in CPU
