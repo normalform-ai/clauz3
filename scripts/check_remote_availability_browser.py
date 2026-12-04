@@ -71,9 +71,7 @@ def main(through_tailscale: bool) -> None:
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.goto(local + "/ui/login?key=fixture-decide")
                     expect(page.locator("#remote-toggle")).to_be_visible(timeout=20000)
-                    snapshot = page.evaluate(
-                        "fetch('/api/remote').then(r => r.json())"
-                    )
+                    snapshot = page.evaluate("fetch('/api/remote').then(r => r.json())")
                     lan = snapshot["availability"]["lan"]
                     tailscale = snapshot["availability"]["tailscale"]
                     print(f"{name}: lan={lan} tailscale={tailscale}")
