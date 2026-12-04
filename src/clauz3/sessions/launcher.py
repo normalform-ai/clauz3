@@ -646,6 +646,9 @@ def _start_http_bridge(
         cwd=cwd,
         env={**env, BRIDGE_TOKEN_ENV: token},
         stdin=subprocess.DEVNULL,
+        # The agent owns the terminal; the bridge's request log must not reach it.
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
     deadline = time.monotonic() + STARTUP_TIMEOUT
