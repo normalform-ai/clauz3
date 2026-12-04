@@ -76,7 +76,12 @@ The key is kept out of every place another program could read it:
   loopback with the key in a request header, for a one-time sign-in ticket
   and opens `http://127.0.0.1:<port>/ui/login?ticket=…`. A ticket signs in one
   browser, once, within a minute; it is not the key. The browser opens it like
-  any web link, so confined browsers (snap, flatpak) work.
+  any web link, so confined browsers (snap, flatpak) work. A ticket is still a
+  sign-in while it lasts: a program watching the process list could redeem it
+  in the moment before your browser does, and would get a session. Your tab
+  would then show the sign-in page instead of the workspace, so you would
+  notice; stop the server if that happens. The key itself, valid for the
+  server's whole life, never appears there.
 - **Environment and disk:** no ticket or extra copy of the key is written
   anywhere; the saved link for `clauz3 login-url` is unchanged.
 

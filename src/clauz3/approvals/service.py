@@ -525,10 +525,16 @@ def create_approval_app(
         a minute, not the approver key for the server's life. Only a loopback
         caller holding the approver key as a bearer can ask for one.
         """
-        if REMOTE_SCOPE in request.scope or not (
-            request.client and request.client.host in {"127.0.0.1", "::1"}
+        # This computer only: loopback, or the address the server is bound to
+        # (a server started with --host <address> sees its own callers there).
+        client = request.client.host if request.client else None
+        server = request.scope.get("server")
+        if (
+            REMOTE_SCOPE in request.scope
+            or client is None
+            or not (client in {"127.0.0.1", "::1"} or (server and client == server[0]))
         ):
-            raise HTTPException(403, "sign-in tickets are issued on loopback only")
+            raise HTTPException(403, "sign-in tickets are issued on this computer only")
         _check_approver(authorization, None, request.scope)
         ticket = secrets.token_urlsafe(32)
         now = time.monotonic()

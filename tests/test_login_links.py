@@ -173,6 +173,7 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return True
 
     monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", open_url)
+    monkeypatch.setattr("clauz3.approvals.login_links.can_open_browser", lambda: True)
     return opened
 
 
@@ -196,12 +197,25 @@ def test_cli_reports_a_missing_browser(
     server: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     save_login_url(link(server))
+    monkeypatch.setattr("clauz3.approvals.login_links.can_open_browser", lambda: False)
+    assert main(["login-url"]) == 2
+    captured = capsys.readouterr()
+    assert "login-url --print" in captured.err
+    assert "key=" not in captured.out + captured.err
+
+
+def test_cli_names_a_server_that_issued_no_ticket(
+    server: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    save_login_url(link(server))
+    monkeypatch.setattr("clauz3.approvals.login_links.can_open_browser", lambda: True)
     monkeypatch.setattr(
         "clauz3.approvals.login_links.open_in_browser", lambda url: False
     )
     assert main(["login-url"]) == 2
     captured = capsys.readouterr()
-    assert "login-url --print" in captured.err
+    assert f"server on port {server} did not issue" in captured.err
+    assert "--print" not in captured.err
     assert "key=" not in captured.out + captured.err
 
 
@@ -242,18 +256,20 @@ def test_cli_print_refuses_a_pipe(server: int) -> None:
     assert "key=" not in result.stdout + result.stderr
 
 
-@pytest.fixture
-def service() -> Iterator[int]:
-    """A real approval service whose approver key is ``secret``."""
+@contextmanager
+def real_service(host: str = "127.0.0.1") -> Iterator[int]:
+    """A real approval service on ``host`` whose approver key is ``secret``."""
     import uvicorn
 
     from clauz3.approvals.service import create_approval_app
 
     app = create_approval_app(
-        auth_token="submit", decision_token="secret", allowed_hosts=["127.0.0.1"]
+        auth_token="submit",
+        decision_token="secret",
+        allowed_hosts=sorted({host, "127.0.0.1", "localhost", "::1"}),
     )
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
+    listener = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+    listener.bind((host, 0))
     listener.listen()
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     thread = threading.Thread(
@@ -268,6 +284,12 @@ def service() -> Iterator[int]:
         server.should_exit = True
         thread.join(10)
         listener.close()
+
+
+@pytest.fixture
+def service() -> Iterator[int]:
+    with real_service() as port:
+        yield port
 
 
 def test_browser_opener_cannot_write_to_the_terminal(
@@ -656,3 +678,37 @@ def _saved(port: int) -> str:
     path = login_links_dir() / f"{port}.url"
     assert mode(path) == 0o600
     return path.read_text().strip()
+
+
+def test_an_ipv6_loopback_server_issues_tickets() -> None:
+    from clauz3.approvals.login_links import http_origin, ticket_link
+
+    with real_service("::1") as port:
+        ticket = ticket_link(http_origin("::1", port) + "/ui/login?key=secret")
+    assert ticket is not None
+    assert ticket.startswith(f"http://[::1]:{port}/ui/login?ticket=")
+
+
+@pytest.mark.parametrize(
+    ("server", "client", "status"),
+    [
+        ("10.0.0.5", "10.0.0.5", 200),  # this computer, on its bound address
+        ("10.0.0.5", "10.0.0.9", 403),  # another machine
+    ],
+)
+def test_tickets_are_issued_to_this_computer_only(
+    server: str, client: str, status: int
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from clauz3.approvals.service import create_approval_app
+
+    app = create_approval_app(
+        auth_token="submit",
+        decision_token="secret",
+        allowed_hosts=["127.0.0.1", server],
+    )
+    response = TestClient(
+        app, base_url=f"http://{server}:8765", client=(client, 50000)
+    ).post("/api/login-ticket", headers={"Authorization": "Bearer secret"})
+    assert response.status_code == status

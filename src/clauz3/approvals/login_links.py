@@ -155,7 +155,12 @@ def ticket_link(url: str) -> str | None:
     request = Request(
         f"{origin}/api/login-ticket",
         method="POST",
-        headers={"Authorization": f"Bearer {_key(url)}"},
+        headers={
+            "Authorization": f"Bearer {_key(url)}",
+            # As in _serving: the allow-list always has 127.0.0.1, and its
+            # host check cannot parse a bracketed IPv6 Host header.
+            "Host": f"127.0.0.1:{_port(url)}",
+        },
     )
     try:
         with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
@@ -173,6 +178,12 @@ def _key(url: str) -> str:
     ('secret', '')
     """
     return parse_qs(urlsplit(url).query).get("key", [""])[0]
+
+
+def can_open_browser() -> bool:
+    """Whether this session has a desktop browser opener to hand links to."""
+    command = browser_command("http://127.0.0.1/", sys.platform, os.environ)
+    return command is not None and shutil.which(command[0]) is not None
 
 
 def browser_command(
