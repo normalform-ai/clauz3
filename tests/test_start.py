@@ -258,6 +258,78 @@ sys.exit(7)
     ]
 
 
+def test_bridge_outside_agent_serves_the_tools_over_loopback_http(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bridge, and the workers that run approved programs, are clauz3's
+    children; the agent gets an HTTP entry with a bearer token, and none of
+    the runner's credentials, so a host may strip or sandbox the agent."""
+    monkeypatch.setenv("TEST_CASE", str(EMAIL / "cases/only_bob_pass.py"))
+    monkeypatch.setenv("CLAUZ3_PROOF_TIMEOUT_SECONDS", "20")
+    fake_agent(
+        tmp_path,
+        monkeypatch,
+        """
+import asyncio, json, os, sys
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+assert not any(k.startswith("CLAUZ3_APPROVAL") for k in os.environ), sorted(os.environ)
+assert "CLAUZ3_BRIDGE_TOKEN" not in os.environ
+config = json.loads(sys.argv[sys.argv.index("--mcp-config") + 1])
+bridge = config["mcpServers"]["clauz3"]
+assert set(bridge) == {"type", "url", "headers"}, bridge
+assert bridge["type"] == "http" and bridge["url"].startswith("http://127.0.0.1:")
+try:
+    urlopen(Request(bridge["url"], data=b"{}",
+                    headers={"Content-Type": "application/json"}))
+except HTTPError as exc:
+    assert exc.code == 401
+else:
+    raise AssertionError("the bridge answered without its bearer token")
+
+async def session():
+    url, headers = bridge["url"], bridge["headers"]
+    async with streamablehttp_client(url, headers=headers) as (r, w, _):
+        async with ClientSession(r, w) as client:
+            await client.initialize()
+            names = {t.name for t in (await client.list_tools()).tools}
+            source = Path(os.environ["TEST_CASE"]).read_text()
+            result = await client.call_tool("run", {"source": source})
+            return names, result.content[0].text
+
+names, approved = asyncio.run(session())
+assert names == {"run", "tools", "libraries", "status", "list_skills", "read_skill"}
+assert "exit code: 0" in approved, approved
+assert "approval: auto_approved receipt=clz2." in approved, approved
+sys.exit(7)
+""",
+    )
+    assert (
+        main(
+            [
+                "start",
+                "claude",
+                "--no-browser",
+                "--bridge-outside-agent",
+                "--policy",
+                str(EMAIL / "approval-policy.json"),
+            ]
+        )
+        == 7
+    )
+
+
+def test_bridge_outside_agent_is_for_terminal_claude_only() -> None:
+    with pytest.raises(launcher.StartError, match="terminal claude session only"):
+        launcher.start_session(agent="codex", bridge_outside_agent=True)
+
+
 def test_missing_agent_and_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

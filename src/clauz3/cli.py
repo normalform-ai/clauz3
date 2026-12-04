@@ -135,6 +135,16 @@ def _build_parser() -> argparse.ArgumentParser:
             "--no-browser and saves no resumable session"
         ),
     )
+    start.add_argument(
+        "--bridge-outside-agent",
+        action="store_true",
+        help=(
+            "claude in a terminal: serve the MCP bridge (and the workers that run "
+            "approved programs) from clauz3 over loopback HTTP instead of as the "
+            "agent's own child, so a host can strip the agent's environment or "
+            "sandbox it without starving the trusted layers"
+        ),
+    )
     start.add_argument("--policy", type=Path, help="operator-authored approval policy")
     start.add_argument("--model", help="agent model name")
     start.add_argument("--prompt", help="initial agent prompt")
@@ -774,6 +784,7 @@ def _start(args: argparse.Namespace) -> int:
             show_qr=not getattr(args, "no_qr", False),
             embedded=getattr(args, "embedded", False),
             workspace_edit=getattr(args, "workspace_edit", False),
+            bridge_outside_agent=getattr(args, "bridge_outside_agent", False),
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)

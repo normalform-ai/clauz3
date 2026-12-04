@@ -289,6 +289,7 @@ provider and conversation with fresh bridge credentials.
 | `--no-browser` | Do not open the approver UI; sign in later with `clauz3 login-url`. The key is never printed. |
 | `--approver-key-fd FD` | Hand the approver key to a trusted parent process; see [Approver key handoff](#approver-key-handoff). |
 | `--embedded` | For a host that runs Claude itself: start the service, hand the key and the session's bridge to `--approver-key-fd`, start no agent, and stop when standard input closes. See [Embedded sessions](#embedded-sessions). |
+| `--bridge-outside-agent` | `claude` in a terminal: clauz3 runs the MCP bridge itself and serves it on loopback HTTP behind a per-session bearer token, instead of letting Claude start it. See [Bridge outside the agent](#bridge-outside-the-agent). |
 | `--host HOST` | Bind address for the approval service; defaults to `127.0.0.1`. |
 | `--port PORT` | Bind on this port; default `0` chooses a free port. |
 | `--allowed-host HOST` | Additional allowed `Host` header for container or reverse-proxy deployment (repeatable, or comma-separated in `$CLAUZ3_ALLOWED_HOSTS`). |
@@ -1252,3 +1253,26 @@ clauz3 config [--into PATH] [--force]
 the missing default permissions are merged in. It is the configuration
 counterpart to `install`; together they move toward a single command that
 ensures a repo is set up and its tools installed.
+
+## Bridge outside the agent
+
+By default Claude starts clauz3's MCP bridge as a stdio server, so the bridge,
+and the worker that runs each approved program, are the agent's children. They
+inherit the agent's environment, and any OS sandbox a host wraps around it.
+
+`clauz3 start claude --bridge-outside-agent` runs the bridge as clauz3's own
+child, with clauz3's environment, and serves its six tools on
+`http://127.0.0.1:<port>/mcp`. Claude's `--mcp-config` gets an `http` entry
+with an `Authorization: Bearer <token>` header; the token is new for every
+session, and any request without it is refused (401). The agent's environment
+no longer carries the runner's `CLAUZ3_APPROVAL_*` credentials.
+
+A host can then strip credentials from the agent's environment, or run it in a
+sandbox, without starving the trusted layers: Orca's restricted terminal
+workers start Claude through a shim that does both, and approved programs still
+reach Orca, GitHub and Slack with the credentials clauz3 was started with.
+
+The bearer token is in Claude's arguments, like the stdio bridge's submission
+token was: it grants exactly the agent's own tool access (submit programs,
+which still need approval), nothing more.
+
