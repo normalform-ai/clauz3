@@ -470,7 +470,8 @@ def start_session(
     """
     if remote and host != "127.0.0.1":
         raise StartError(
-            "--remote adds its own LAN listener; it cannot be combined with --host"
+            "--remote and --tailscale add their own listener; they cannot be "
+            "combined with --host"
         )
     if remote == "tailscale":
         tailscale = Tailscale().status()

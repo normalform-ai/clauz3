@@ -497,7 +497,7 @@ def test_remote_cannot_be_combined_with_a_direct_bind(
     from clauz3.cli import main
 
     assert main(["ui", "--remote", "--host", "0.0.0.0", "--no-browser"]) == 2
-    assert "--remote adds its own LAN listener" in capsys.readouterr().err
+    assert "cannot be combined with --host" in capsys.readouterr().err
 
 
 # ── a phone's chat socket and decisions ───────────────────────────────────────
@@ -846,6 +846,13 @@ def _remote(
         ),
         pytest.param(
             PUBLIC,
+            [Interface("en0", PUBLIC), Interface("gpd0", "10.8.0.5")],
+            None,
+            "network address is public",
+            id="vpn-adapter-with-an-unlisted-name",
+        ),
+        pytest.param(
+            PUBLIC,
             [Interface("en0", PUBLIC), Interface("ts0", "fd7a:115c:a1e0::1")],
             None,
             "network address is public",
@@ -924,7 +931,12 @@ def test_the_sheet_gets_availability_only_while_stopped(service: Service) -> Non
     bearer = {"Authorization": f"Bearer {DECIDE}"}
     stopped = httpx.get(f"{service.local}/api/remote", headers=bearer, trust_env=False)
     availability = stopped.json()["availability"]
-    assert availability["lan"] == {"ok": True, "address": LAN, "reason": None}
+    assert availability["lan"] == {
+        "ok": True,
+        "address": LAN,
+        "interface": "en0",
+        "reason": None,
+    }
     assert availability["tailscale"]["ok"] is False
     key = _key(service.manage("start").json()["share_url"])
     running = httpx.get(f"{service.local}/api/remote", headers=bearer, trust_env=False)
@@ -1400,3 +1412,26 @@ def test_a_failure_while_going_live_removes_the_serve_entry() -> None:
         assert response.status_code == 500
         assert cli.served == set()
         assert running.remote.snapshot(manage=True)["state"] != "running"
+
+
+def test_tailscale_status_is_reused_briefly() -> None:
+    cli = FakeCli()
+    now = [0.0]
+    remote = RemoteControl(
+        8765,
+        host_resolver=lambda: None,
+        interfaces=lambda: [],
+        tailscale=Tailscale(cli),
+        clock=lambda: now[0],
+    )
+    for _ in range(3):
+        remote.availability()
+    assert cli.calls.count(["status", "--json"]) == 1
+    now[0] = 6.0
+    remote.availability()
+    assert cli.calls.count(["status", "--json"]) == 2
+
+
+def test_the_running_status_names_the_interface(service: Service) -> None:
+    started = service.manage("start").json()
+    assert started["interface"] == "en0"

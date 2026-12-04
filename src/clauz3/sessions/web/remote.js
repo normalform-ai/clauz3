@@ -23,7 +23,7 @@ globalThis.clauz3Remote = (() => {
         ? snapshot.manage
           ? viaTailscale
             ? `On at ${snapshot.origin} through Tailscale. Scan the code with a phone on your tailnet.`
-            : `On at ${snapshot.origin}. Scan the code with your phone's camera.`
+            : `On at ${snapshot.origin}${snapshot.interface ? ` (${snapshot.interface})` : ""}. Scan the code with your phone's camera.`
           : "On. This device is signed in through remote control."
         : snapshot.state === "failed" && snapshot.error !== lan?.reason
           ? `Remote control did not start: ${snapshot.error}`

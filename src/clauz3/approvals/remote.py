@@ -35,6 +35,7 @@ import copy
 import io
 import ipaddress
 import logging
+import re
 import secrets
 import socket
 import sys
@@ -55,6 +56,7 @@ from clauz3.approvals.tailscale import (
     SERVE_TIMEOUT,
     STATUS_TIMEOUT,
     Tailscale,
+    TailscaleStatus,
     commands,
 )
 
@@ -67,6 +69,9 @@ REMOTE_SCOPE = "clauz3.remote_host"
 #: Scope key alongside :data:`REMOTE_SCOPE`: the origin the phone uses,
 #: ``http://<lan>:<port>`` or ``https://<name>.ts.net[:<port>]``.
 REMOTE_ORIGIN_SCOPE = "clauz3.remote_origin"
+
+#: Seconds a ``tailscale status`` result answers availability for.
+STATUS_TTL = 5.0
 
 #: Path that exchanges the remote credential for a session cookie.
 SESSION_PATH = "/ui/remote/session"
@@ -181,6 +186,21 @@ def is_tailnet_address(value: str) -> bool:
     return any(address in network for network in TAILNET_NETWORKS)
 
 
+#: Interface names of Wi-Fi and Ethernet: macOS en0, Linux eth0, enp3s0,
+#: eno1, ens33, wlan0, wlp2s0.
+PHYSICAL_PATTERN = re.compile(r"(en|eth|wlan)\d+|en[osp]\w+|wl[a-z0-9]+")
+
+
+def is_physical_interface(name: str) -> bool:
+    """Whether ``name`` looks like Wi-Fi or Ethernet, for the fallback.
+
+    >>> [is_physical_interface(n) for n in ["en0", "en1", "eth0", "enp3s0",
+    ...                                      "wlp2s0", "gpd0", "cscotun0", "ppp0"]]
+    [True, True, True, True, True, False, False, False]
+    """
+    return PHYSICAL_PATTERN.fullmatch(name) is not None
+
+
 @dataclass(frozen=True)
 class Interface:
     """One address of one network interface."""
@@ -248,9 +268,11 @@ def choose_lan_address(
 
     if default is not None and usable(default):
         return LanChoice(default, interface=names.get(default))
+    # Beyond the default route, only interfaces named like Wi-Fi or Ethernet:
+    # a VPN adapter with an unfamiliar name must not get the listener.
     # IPv4 first: a phone types or scans it more reliably than a bracketed ULA.
     for item in sorted(interfaces, key=lambda i: ":" in i.address):
-        if usable(item.address):
+        if usable(item.address) and is_physical_interface(item.name):
             return LanChoice(item.address, interface=item.name)
     bridged = next(
         (
@@ -396,6 +418,8 @@ class Route:
     host: str
     #: The origin the phone opens, without a trailing slash.
     origin: str
+    #: The LAN interface listened on, when known.
+    interface: str | None = None
 
     @property
     def authority(self) -> str:
@@ -460,6 +484,7 @@ class RemoteControl:
         self._failures: dict[str, list[float]] = {}
         #: Whether a ``tailscale serve`` entry of ours exists to remove.
         self._served = False
+        self._status_cache: tuple[float, TailscaleStatus] | None = None
         self.failed_attempts = 0
         self.last_failure_from: str | None = None
 
@@ -471,6 +496,18 @@ class RemoteControl:
         """The LAN address Start would use now, or why there is none."""
         return choose_lan_address(self._host_resolver(), self._interfaces())
 
+    def _tailscale_status(self) -> TailscaleStatus:
+        """``tailscale status``, reused for :data:`STATUS_TTL` seconds.
+
+        Every workspace tab's badge and the open sheet's poll ask; one
+        subprocess every few seconds is enough.
+        """
+        now = self._clock()
+        cached = self._status_cache
+        if cached is None or now - cached[0] >= STATUS_TTL:
+            cached = self._status_cache = (now, self.tailscale.status())
+        return cached[1]
+
     def availability(self) -> dict[str, object]:
         """Whether each route can start now, for the sheet and its badge.
 
@@ -478,10 +515,10 @@ class RemoteControl:
         nothing.
         """
         lan = self.lan_choice()
-        tailscale = self.tailscale.status()
+        tailscale = self._tailscale_status()
         return {
             "lan": {"ok": lan.address is not None, "address": lan.address,
-                    "reason": lan.reason},
+                    "interface": lan.interface, "reason": lan.reason},
             "tailscale": {
                 "ok": tailscale.ok,
                 "installed": tailscale.installed,
@@ -509,6 +546,7 @@ class RemoteControl:
             "manage": manage,
             "via": active.route.via if active else None,
             "origin": active.route.origin if active else None,
+            "interface": active.route.interface if active else None,
             "port": self.port,
             "share_url": url if manage and reveal else None,
             "qr": qr_data_uri(url) if manage and reveal and url else None,
@@ -523,7 +561,8 @@ class RemoteControl:
             raise RemoteControlError(choice.reason or "no private LAN address")
         host = usable_lan_address(choice.address)
         listener = self._binder(host, self.port)
-        return Route("lan", host, http_origin(host, self.port)), listener
+        route = Route("lan", host, http_origin(host, self.port), choice.interface)
+        return route, listener
 
     async def _tailscale_route(self) -> tuple[Route, socket.socket]:
         status = await asyncio.to_thread(self.tailscale.status)

@@ -85,7 +85,9 @@ the manual entry with `tailscale serve --https=443 off`.
 - **Start** binds a second listener on this computer's current private LAN
   address (for example `192.168.1.23`) at the same port as the workspace. It
   prefers the address of the default route, and otherwise uses another
-  private address on a real interface. It refuses anything but a private
+  private address on an interface named like Wi-Fi or Ethernet (`en0`,
+  `eth0`, `enp3s0`, `wlan0`, …), never a VPN adapter it doesn't recognise.
+  The sheet names the interface it chose. It refuses anything but a private
   (RFC 1918 or IPv6 unique-local) address: public, shared (CGNAT), loopback,
   link-local, multicast and wildcard addresses are all refused, and so are
   addresses on virtual interfaces (VM and container bridges such as macOS's
