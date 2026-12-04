@@ -155,7 +155,7 @@ jobs:
         python-version: >-
           ${{ github.event_name == 'push'
           && fromJSON('["3.11", "3.12", "3.13", "3.14"]')
-          || fromJSON('["3.14"]') }}
+          || fromJSON('["3.11", "3.12", "3.13", "3.14"]') }}
       fail-fast: false
 
     steps:
