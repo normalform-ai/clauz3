@@ -865,6 +865,20 @@ def _remote(
             None,
             id="public-ethernet-plus-hotspot",
         ),
+        pytest.param(
+            PUBLIC,
+            [Interface("eth0", PUBLIC), Interface("usb0", "192.168.42.129")],
+            "192.168.42.129",
+            None,
+            id="public-ethernet-plus-usb-tethering",
+        ),
+        pytest.param(
+            "fd7a:115c:a1e0::1",
+            [],
+            None,
+            "virtual network (unknown interface)",
+            id="private-default-not-listed",
+        ),
     ],
 )
 def test_lan_availability(

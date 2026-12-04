@@ -186,17 +186,20 @@ def is_tailnet_address(value: str) -> bool:
     return any(address in network for network in TAILNET_NETWORKS)
 
 
-#: Interface names of Wi-Fi and Ethernet: macOS en0, Linux eth0, enp3s0,
-#: eno1, ens33, wlan0, wlp2s0.
-PHYSICAL_PATTERN = re.compile(r"(en|eth|wlan)\d+|en[osp]\w+|wl[a-z0-9]+")
+#: Interface names of Wi-Fi, Ethernet and USB tethering: macOS en0, Linux
+#: eth0, enp3s0, eno1, ens33, wlan0, wlp2s0, usb0, rndis0, enx<MAC>.
+PHYSICAL_PATTERN = re.compile(
+    r"(en|eth|wlan|usb|rndis)\d+|en[osp]\w+|enx[0-9a-f]+|wl[a-z0-9]+"
+)
 
 
 def is_physical_interface(name: str) -> bool:
     """Whether ``name`` looks like Wi-Fi or Ethernet, for the fallback.
 
     >>> [is_physical_interface(n) for n in ["en0", "en1", "eth0", "enp3s0",
-    ...                                      "wlp2s0", "gpd0", "cscotun0", "ppp0"]]
-    [True, True, True, True, True, False, False, False]
+    ...                                      "wlp2s0", "usb0", "enx00e04c680001",
+    ...                                      "gpd0", "cscotun0", "ppp0"]]
+    [True, True, True, True, True, True, True, False, False, False]
     """
     return PHYSICAL_PATTERN.fullmatch(name) is not None
 
@@ -298,7 +301,7 @@ def choose_lan_address(
             "control can't listen safely here.",
         )
     if default is not None and refusal is None:
-        bridged = Interface(names[default], default)
+        bridged = Interface(names.get(default, "unknown interface"), default)
     if bridged is not None:
         return LanChoice(
             None,
