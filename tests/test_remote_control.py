@@ -32,6 +32,7 @@ from clauz3.approvals.login_links import APPROVER_SESSION_COOKIE
 from clauz3.approvals.remote import (
     MAX_FAILURES,
     Interface,
+    RemoteAwareServer,
     RemoteControl,
     RemoteControlError,
     Route,
@@ -117,8 +118,7 @@ def _serve(
         remote=remote,
         **app_options,
     )
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
-    remote.attach(server)
+    server = RemoteAwareServer(uvicorn.Config(app, log_level="warning"), remote)
     thread = threading.Thread(
         target=server.run, kwargs={"sockets": [listener]}, daemon=True
     )
@@ -1015,7 +1015,7 @@ def test_tailscale_serve_lifecycle() -> None:
         pytest.param(
             FakeCli(status={"BackendState": "Stopped"}), "not connected", id="down"
         ),
-        pytest.param(FakeCli(served={0}), "already serves port", id="port-taken"),
+        pytest.param(FakeCli(served={0}), "already serves", id="port-taken"),
         pytest.param(
             FakeCli(serve_error="Serve is not enabled on your tailnet."),
             "Serve is not enabled",
@@ -1040,7 +1040,7 @@ def test_tailscale_start_refusals(cli: FakeCli, detail: str) -> None:
         assert cli.served == ({running.port} if detail.startswith("already") else set())
 
 
-def test_release_removes_a_running_serve_entry() -> None:
+def test_shutdown_removes_a_running_serve_entry_first() -> None:
     cli = FakeCli()
     with _serve(cli=cli) as running:
         httpx.post(
@@ -1049,8 +1049,53 @@ def test_release_removes_a_running_serve_entry() -> None:
             trust_env=False,
         )
         assert cli.served == {running.port}
-    running.remote.release()
+    # The server's own shutdown removed it; release() has nothing left to do.
     assert cli.served == set()
+    calls = len(cli.calls)
+    running.remote.release()
+    assert len(cli.calls) == calls
+
+
+def test_release_removes_a_serve_entry_left_running() -> None:
+    cli = FakeCli()
+    remote = RemoteControl(8765, tailscale=Tailscale(cli))
+    remote._active = type(
+        "A", (), {"route": Route("tailscale", TAILNET, f"https://{TAILNET}:8765")}
+    )()
+    cli.served = {8765}
+    remote.release()
+    assert cli.served == set() and remote._active is None
+
+
+def test_a_funneled_port_counts_as_taken() -> None:
+    cli = FakeCli(
+        serve_status=CliResult(0, '{"AllowFunnel": {"mac.tail1234.ts.net:8765": true}}')
+    )
+    problem = Tailscale(cli).serve(8765, "http://127.0.0.1:1")
+    assert problem is not None and "funnels" in problem
+    assert not any("--bg" in call for call in cli.calls)
+
+
+def test_an_unrunnable_cli_is_a_reason_and_the_sheet_still_works(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from clauz3.approvals import tailscale
+
+    broken = tmp_path / "tailscale"
+    broken.write_bytes(b"\x7fELF not really")
+    broken.chmod(0o755)
+    monkeypatch.setattr(tailscale, "find_cli", lambda: str(broken))
+    status = Tailscale().status()
+    assert not status.ok and "could not run" in (status.reason or "")
+    with _serve(cli=None) as running:
+        running.remote.tailscale = Tailscale()
+        sheet = httpx.get(
+            f"{running.local}/api/remote?details=1",
+            headers={"Authorization": f"Bearer {DECIDE}"},
+            trust_env=False,
+        )
+        assert sheet.status_code == 200
+        assert sheet.json()["availability"]["tailscale"]["ok"] is False
 
 
 def test_unknown_route_is_refused(service: Service) -> None:
@@ -1168,7 +1213,16 @@ def test_a_null_serve_config_means_nothing_is_served() -> None:
 
 @pytest.mark.parametrize(
     "forwarded",
-    ["<b>x;", "phone", "100.101.1.2, nonsense", "127.0.0.1", "::", "169.254.1.1"],
+    [
+        "<b>x;",
+        "phone",
+        "100.101.1.2, nonsense",
+        "127.0.0.1",
+        "::",
+        "169.254.1.1",
+        "8.8.8.8",
+        "192.168.1.40",
+    ],
 )
 def test_a_forwarded_address_must_be_an_address(forwarded: str) -> None:
     with _serve(cli=FakeCli()) as running:
@@ -1225,6 +1279,7 @@ def test_the_proxy_headers_never_reach_the_app() -> None:
             (b"x-forwarded-for", TAILNET_PHONE.encode()),
             (b"x-forwarded-proto", b"https"),
             (b"x-forwarded-host", TAILNET.encode()),
+            (b"tailscale-user-login", b"someone@example.com"),
         ],
     }
     asyncio.run(gate(scope, None, None))  # type: ignore[arg-type]

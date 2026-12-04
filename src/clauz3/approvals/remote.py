@@ -47,6 +47,7 @@ from typing import Any
 
 import ifaddr
 import segno
+import uvicorn
 from starlette.requests import cookie_parser
 
 from clauz3.approvals.login_links import APPROVER_SESSION_COOKIE, http_origin
@@ -195,7 +196,8 @@ def choose_lan_address(
     >>> print(choose_lan_address(None, lbl[1:], "This Mac").reason)
     ... # doctest: +NORMALIZE_WHITESPACE
     This Mac's only private address (192.168.64.1) belongs to a virtual
-    network (bridge100), which a phone can't reach.
+    network (bridge100), which a phone on your Wi-Fi usually can't
+    reach.
     >>> hotspot = [*lbl, Interface("en1", "172.20.10.2")]
     >>> choose_lan_address("198.128.28.29", hotspot)
     LanChoice(address='172.20.10.2', reason=None, interface='en1')
@@ -250,7 +252,8 @@ def choose_lan_address(
         return LanChoice(
             None,
             f"{machine}'s only private address ({bridged.address}) belongs to a "
-            f"virtual network ({bridged.name}), which a phone can't reach.",
+            f"virtual network ({bridged.name}), which a phone on your Wi-Fi "
+            "usually can't reach.",
         )
     if default is not None:
         return LanChoice(
@@ -698,6 +701,28 @@ _LOOPBACK_ONLY = ("/ui/login", "/requests")
 #: Proxy headers the gate consumes, so the app never re-derives the client.
 _PROXY_HEADERS = {b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host",
                   b"forwarded"}  # fmt: skip
+#: tailscale serve's identity headers: nothing reads them, and a program here
+#: could forge them, so they never reach the app either.
+_TAILSCALE_HEADER = b"tailscale-"
+#: The only addresses Tailscale assigns to tailnet devices.
+TAILNET_NETWORKS = (
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+
+
+def is_tailnet_address(value: str) -> bool:
+    """Whether ``value`` is an address Tailscale gives a device.
+
+    >>> [is_tailnet_address(v) for v in ["100.101.1.2", "fd7a:115c:a1e0::5",
+    ...                                   "8.8.8.8", "127.0.0.1", "phone"]]
+    [True, True, False, False, False]
+    """
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(address in network for network in TAILNET_NETWORKS)
 
 
 class RemoteGate:
@@ -731,12 +756,14 @@ class RemoteGate:
             # which is why the docs say so and the terminal shows no QR.
             forwarded = b",".join(v for k, v in headers if k == b"x-forwarded-for")
             client = forwarded.decode("latin-1").rpartition(",")[2].strip()
-            # Any tailnet address (CGNAT 100.x or a ULA), never a loopback,
-            # wildcard, link-local or multicast value or free text.
-            if _refusal(client) not in {None, "not a private address"}:
+            if not is_tailnet_address(client):
                 await _refuse(scope, receive, send, 403, "use the local workspace")
                 return
-            headers = [(k, v) for k, v in headers if k not in _PROXY_HEADERS]
+            headers = [
+                (k, v)
+                for k, v in headers
+                if k not in _PROXY_HEADERS and not k.startswith(_TAILSCALE_HEADER)
+            ]
             scope = {
                 **scope,
                 "client": (client, 0),
@@ -781,6 +808,24 @@ class RemoteGate:
             receive,
             send,
         )
+
+
+class RemoteAwareServer(uvicorn.Server):
+    """A ``uvicorn.Server`` that stops remote control first on shutdown.
+
+    Stopping as soon as shutdown begins closes the remote listener and
+    removes a ``tailscale serve`` entry before uvicorn waits on open
+    connections, which a launcher may cut short with SIGKILL.
+    """
+
+    def __init__(self, config: uvicorn.Config, remote: RemoteControl) -> None:
+        super().__init__(config)
+        self.remote = remote
+        remote.attach(self)
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        await self.remote.stop()
+        await super().shutdown(sockets)
 
 
 async def _refuse(

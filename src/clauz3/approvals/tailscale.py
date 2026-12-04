@@ -77,6 +77,8 @@ def run_cli(args: Sequence[str], timeout: float) -> CliResult | None:
     except subprocess.TimeoutExpired as exc:
         partial = exc.stdout.decode() if isinstance(exc.stdout, bytes) else exc.stdout
         return CliResult(-1, partial or "", f"timed out after {timeout:g} seconds")
+    except OSError as exc:  # found but not runnable: wrong arch, bad shebang
+        return CliResult(-1, "", f"could not run {cli}: {exc}")
     return CliResult(done.returncode, done.stdout, done.stderr)
 
 
@@ -163,9 +165,14 @@ class Tailscale:
             return None
         config = json_object(result.stdout or "null")
         tcp = config.get("TCP") if config is not None else None
+        funnel = config.get("AllowFunnel") if config is not None else None
         if config is None or not isinstance(tcp, dict | None):
             return None
-        return {int(port) for port in tcp or {} if str(port).isdigit()}
+        if not isinstance(funnel, dict | None):
+            return None
+        # A Funnel grant for a port makes it public: count it as taken too.
+        funneled = {str(key).rpartition(":")[2] for key in funnel or {}}
+        return {int(port) for port in {*(tcp or {}), *funneled} if str(port).isdigit()}
 
     def serve(self, port: int, target: str) -> str | None:
         """Serve HTTPS on ``port`` to ``target``; an error message on failure.
@@ -181,7 +188,8 @@ class Tailscale:
             )
         if port in served:
             return (
-                f"Tailscale already serves port {port}. Remove that entry with "
+                f"Tailscale already serves (or funnels) port {port}. Remove that "
+                "entry with "
                 f"`tailscale serve --https={port} off`, or use another --port."
             )
         result = self._run(["serve", "--bg", f"--https={port}", target], SERVE_TIMEOUT)
