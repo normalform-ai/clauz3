@@ -158,18 +158,23 @@ class Tailscale:
             )
         return TailscaleStatus(True, name)
 
-    def served_ports(self) -> set[int] | None:
-        """The ports ``tailscale serve`` already listens on; ``None`` if unknown."""
+    def served_ports(self) -> set[int] | str:
+        """The ports ``tailscale serve`` already listens on, or why unknown."""
         result = self._run(["serve", "status", "--json"], STATUS_TIMEOUT)
-        if result is None or result.returncode != 0:
-            return None
+        if result is None:
+            return NOT_INSTALLED
+        if result.returncode != 0:
+            said = " ".join(result.stderr.split()) or f"exit {result.returncode}"
+            return said
         config = json_object(result.stdout or "null")
         tcp = config.get("TCP") if config is not None else None
         funnel = config.get("AllowFunnel") if config is not None else None
-        if config is None or not isinstance(tcp, dict | None):
-            return None
-        if not isinstance(funnel, dict | None):
-            return None
+        if (
+            config is None
+            or not isinstance(tcp, dict | None)
+            or not isinstance(funnel, dict | None)
+        ):
+            return "unexpected output"
         # A Funnel grant for a port makes it public: count it as taken too.
         funneled = {str(key).rpartition(":")[2] for key in funnel or {}}
         return {int(port) for port in {*(tcp or {}), *funneled} if str(port).isdigit()}
@@ -181,10 +186,11 @@ class Tailscale:
         entry would replace one on that port that clauz3 did not make.
         """
         served = self.served_ports()
-        if served is None:
+        if isinstance(served, str):
             return (
                 "Could not read Tailscale's serve configuration "
-                "(tailscale serve status --json), so clauz3 won't add an entry."
+                f"(tailscale serve status --json: {served}), so clauz3 won't add "
+                "an entry."
             )
         if port in served:
             return (
@@ -202,9 +208,10 @@ class Tailscale:
             return f"tailscale serve failed: {said or f'exit {result.returncode}'}"
         return None
 
-    def unserve(self, port: int) -> None:
+    def unserve(self, port: int, timeout: float = SERVE_TIMEOUT) -> bool:
         """Remove the entry :meth:`serve` added, and only that one."""
-        self._run(["serve", f"--https={port}", "off"], SERVE_TIMEOUT)
+        result = self._run(["serve", f"--https={port}", "off"], timeout)
+        return result is not None and result.returncode == 0
 
 
 @dataclass
@@ -216,6 +223,7 @@ class FakeCli:
     >>> cli.served, cli.calls[-1]
     ({8765}, ['serve', '--bg', '--https=8765', 'http://127.0.0.1:50000'])
     >>> Tailscale(cli).unserve(8765)
+    True
     >>> cli.served
     set()
     """

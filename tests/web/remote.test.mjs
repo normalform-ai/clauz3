@@ -168,6 +168,7 @@ test("Tailscale offers its own Start and the filled-in commands", () => {
   assert.match(on.status, /through Tailscale/);
   assert.equal(on.showHelp, false);
   assert.equal(on.httpRisk, false);
+  assert.equal(on.copyLink, false);
   assert.equal(on.canStart, true);
 });
 
@@ -243,4 +244,35 @@ test("the sheet offers Tailscale with the real commands when it is logged in", a
   assert.equal($("remote-tailscale").hidden, false);
   assert.equal($("remote-tailscale-commands").hidden, false);
   assert.match($("remote-commands").textContent, /--allowed-host mac\.tail1234\.ts\.net/);
+});
+
+test("through Tailscale the sheet hides Copy link and says why", async () => {
+  const $ = fakeDocument({
+    state: "running",
+    via: "tailscale",
+    manage: true,
+    origin: "https://mac.tail1234.ts.net:8765",
+    qr: "data:x",
+    share_url: "https://mac.tail1234.ts.net:8765/#key=k",
+    failed_attempts: 0,
+  });
+  await $("remote-toggle").listeners.click();
+  assert.equal($("remote-copy").hidden, true);
+  assert.equal($("remote-risk-tailscale").hidden, false);
+  assert.equal($("remote-risk-http").hidden, true);
+  assert.equal($("remote-help").hidden, true);
+});
+
+test("on the LAN the sheet keeps Copy link", async () => {
+  const $ = fakeDocument({
+    state: "running",
+    via: "lan",
+    manage: true,
+    origin: "http://192.168.1.5:8765",
+    qr: "data:x",
+    failed_attempts: 0,
+  });
+  await $("remote-toggle").listeners.click();
+  assert.equal($("remote-copy").hidden, false);
+  assert.equal($("remote-risk-tailscale").hidden, true);
 });

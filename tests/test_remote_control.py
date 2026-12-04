@@ -846,6 +846,13 @@ def _remote(
         ),
         pytest.param(
             PUBLIC,
+            [Interface("en0", PUBLIC), Interface("ts0", "fd7a:115c:a1e0::1")],
+            None,
+            "network address is public",
+            id="tailnet-ula-on-an-unlisted-name",
+        ),
+        pytest.param(
+            PUBLIC,
             [Interface("en0", PUBLIC), BRIDGE, Interface("en1", "172.20.10.2")],
             "172.20.10.2",
             None,
@@ -1059,9 +1066,7 @@ def test_shutdown_removes_a_running_serve_entry_first() -> None:
 def test_release_removes_a_serve_entry_left_running() -> None:
     cli = FakeCli()
     remote = RemoteControl(8765, tailscale=Tailscale(cli))
-    remote._active = type(
-        "A", (), {"route": Route("tailscale", TAILNET, f"https://{TAILNET}:8765")}
-    )()
+    remote._served = True  # stop() could not remove it in time
     cli.served = {8765}
     remote.release()
     assert cli.served == set() and remote._active is None
@@ -1371,3 +1376,27 @@ def test_a_phone_chat_socket_works_through_tailscale(
         ):
             refused.recv(timeout=10)
         assert refused.close_code == 1008
+
+
+def test_a_serve_status_error_reaches_the_refusal() -> None:
+    cli = FakeCli(serve_status=CliResult(1, "", "Access denied: serve config denied"))
+    problem = Tailscale(cli).serve(8765, "http://127.0.0.1:1")
+    assert problem is not None and "Access denied: serve config denied" in problem
+
+
+def test_a_failure_while_going_live_removes_the_serve_entry() -> None:
+    cli = FakeCli()
+    with _serve(cli=cli) as running:
+
+        def broken() -> str:
+            raise RuntimeError("no entropy")
+
+        running.remote._credential_factory = broken
+        response = httpx.post(
+            f"{running.local}/api/remote/start?via=tailscale",
+            headers={"Authorization": f"Bearer {DECIDE}"},
+            trust_env=False,
+        )
+        assert response.status_code == 500
+        assert cli.served == set()
+        assert running.remote.snapshot(manage=True)["state"] != "running"

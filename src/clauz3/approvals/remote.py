@@ -51,7 +51,12 @@ import uvicorn
 from starlette.requests import cookie_parser
 
 from clauz3.approvals.login_links import APPROVER_SESSION_COOKIE, http_origin
-from clauz3.approvals.tailscale import Tailscale, commands
+from clauz3.approvals.tailscale import (
+    SERVE_TIMEOUT,
+    STATUS_TIMEOUT,
+    Tailscale,
+    commands,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +160,27 @@ def is_virtual_interface(name: str) -> bool:
     return name.lower().startswith(VIRTUAL_PREFIXES)
 
 
+#: The only addresses Tailscale assigns to tailnet devices.
+TAILNET_NETWORKS = (
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+
+
+def is_tailnet_address(value: str) -> bool:
+    """Whether ``value`` is an address Tailscale gives a device.
+
+    >>> [is_tailnet_address(v) for v in ["100.101.1.2", "fd7a:115c:a1e0::5",
+    ...                                   "8.8.8.8", "127.0.0.1", "phone"]]
+    [True, True, False, False, False]
+    """
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(address in network for network in TAILNET_NETWORKS)
+
+
 @dataclass(frozen=True)
 class Interface:
     """One address of one network interface."""
@@ -213,8 +239,11 @@ def choose_lan_address(
     names = {item.address: item.name for item in interfaces}
 
     def usable(address: str) -> bool:
-        return _refusal(address) is None and not is_virtual_interface(
-            names.get(address, "")
+        # A tailnet ULA is "private" too, whatever its interface is called.
+        return (
+            _refusal(address) is None
+            and not is_tailnet_address(address)
+            and not is_virtual_interface(names.get(address, ""))
         )
 
     if default is not None and usable(default):
@@ -429,6 +458,8 @@ class RemoteControl:
         # Sync endpoints check sessions from the thread pool.
         self._sessions_lock = threading.Lock()
         self._failures: dict[str, list[float]] = {}
+        #: Whether a ``tailscale serve`` entry of ours exists to remove.
+        self._served = False
         self.failed_attempts = 0
         self.last_failure_from: str | None = None
 
@@ -505,6 +536,7 @@ class RemoteControl:
         if problem is not None:
             listener.close()
             raise RemoteControlError(problem)
+        self._served = True
         authority = status.name if self.port == 443 else f"{status.name}:{self.port}"
         return Route("tailscale", status.name, f"https://{authority}"), listener
 
@@ -549,60 +581,76 @@ class RemoteControl:
             except RemoteControlError as exc:
                 self._error = str(exc)
                 raise
-            self._generation += 1
-            generation = self._generation
-            transports: weakref.WeakSet[asyncio.BaseTransport] = weakref.WeakSet()
-            config = copy.copy(self._server.config)
-            config.loaded_app = RemoteGate(
-                self._server.config.loaded_app, self, generation, route
-            )
-            server_state = self._server.server_state
-            app_state = self._server.lifespan.state
-
-            def protocol() -> asyncio.Protocol:
-                # The same protocol uvicorn builds for the loopback listener,
-                # but serving the gated app. An upgraded WebSocket keeps this
-                # config, so it is gated too.
-                made = config.http_protocol_class(
-                    config=config, server_state=server_state, app_state=app_state
-                )
-                # Record the transport, not the protocol: a WebSocket upgrade
-                # swaps in a new protocol and drops this one, but keeps the
-                # transport, which Stop must close.
-                connection_made = made.connection_made
-
-                def record(transport: asyncio.BaseTransport) -> None:
-                    transports.add(transport)
-                    connection_made(transport)
-
-                made.connection_made = record
-                return made  # type: ignore[no-any-return]
-
             try:
-                server = await asyncio.get_running_loop().create_server(
-                    protocol, sock=listener, backlog=128
-                )
-            except OSError as exc:
+                await self._go_live(route, listener)
+            except BaseException:
+                # Anything between serving and going live: leave nothing behind.
                 listener.close()
-                if route.behind_proxy:
-                    await asyncio.to_thread(self.tailscale.unserve, self.port)
-                self._error = f"could not serve {route.origin}: {exc}"
-                raise RemoteControlError(self._error) from None
-            # Uvicorn's shutdown closes the servers it lists; without this a
-            # reconnecting phone would keep the process from stopping.
-            self._server.servers.append(server)
-            self._active = _Active(
-                generation, route, self._credential_factory(), server, {}, transports
-            )
+                await asyncio.to_thread(self._unserve)
+                raise
             self._error = None
             self._failures.clear()
             self.failed_attempts = 0
             self.last_failure_from = None
 
-    async def stop(self) -> None:
+    async def _go_live(self, route: Route, listener: socket.socket) -> None:
+        """Serve the gated app on ``listener`` and make it the active route.
+
+        Everything that can fail runs before ``create_server``, so a failure
+        leaves only ``listener`` (closed by :meth:`start`) behind.
+        """
+        key = self._credential_factory()
+        self._generation += 1
+        generation = self._generation
+        transports: weakref.WeakSet[asyncio.BaseTransport] = weakref.WeakSet()
+        config = copy.copy(self._server.config)
+        config.loaded_app = RemoteGate(
+            self._server.config.loaded_app, self, generation, route
+        )
+        server_state = self._server.server_state
+        app_state = self._server.lifespan.state
+
+        def protocol() -> asyncio.Protocol:
+            # The same protocol uvicorn builds for the loopback listener,
+            # but serving the gated app. An upgraded WebSocket keeps this
+            # config, so it is gated too.
+            made = config.http_protocol_class(
+                config=config, server_state=server_state, app_state=app_state
+            )
+            # Record the transport, not the protocol: a WebSocket upgrade
+            # swaps in a new protocol and drops this one, but keeps the
+            # transport, which Stop must close.
+            connection_made = made.connection_made
+
+            def record(transport: asyncio.BaseTransport) -> None:
+                transports.add(transport)
+                connection_made(transport)
+
+            made.connection_made = record
+            return made  # type: ignore[no-any-return]
+
+        try:
+            server = await asyncio.get_running_loop().create_server(
+                protocol, sock=listener, backlog=128
+            )
+        except OSError as exc:
+            self._error = f"could not serve {route.origin}: {exc}"
+            raise RemoteControlError(self._error) from None
+        # Uvicorn's shutdown closes the servers it lists; without this a
+        # reconnecting phone would keep the process from stopping.
+        self._server.servers.append(server)
+        self._active = _Active(generation, route, key, server, {}, transports)
+
+    def _unserve(self, timeout: float = SERVE_TIMEOUT) -> None:
+        """Remove our ``tailscale serve`` entry, if there is one."""
+        if self._served and self.tailscale.unserve(self.port, timeout):
+            self._served = False
+
+    async def stop(self, *, unserve_timeout: float = SERVE_TIMEOUT) -> None:
         """Revoke the credential and its sessions and close the remote listener.
 
-        Through Tailscale, also remove the ``tailscale serve`` entry.
+        Through Tailscale, also remove the ``tailscale serve`` entry; if that
+        fails, :meth:`release` tries again.
         """
         async with self._lock:
             active, self._active = self._active, None
@@ -621,8 +669,7 @@ class RemoteControl:
             for transport in list(active.transports):
                 transport.abort()  # type: ignore[attr-defined]
             await active.server.wait_closed()
-            if active.route.behind_proxy:
-                await asyncio.to_thread(self.tailscale.unserve, self.port)
+            await asyncio.to_thread(self._unserve, unserve_timeout)
 
     def release(self) -> None:
         """After the server has exited: remove a ``tailscale serve`` entry.
@@ -630,9 +677,8 @@ class RemoteControl:
         Uvicorn's shutdown already closed the listener; the serve entry lives
         in tailscaled and would otherwise outlive clauz3.
         """
-        active, self._active = self._active, None
-        if active is not None and active.route.behind_proxy:
-            self.tailscale.unserve(self.port)
+        self._active = None
+        self._unserve()
 
     def serves(self, generation: int) -> bool:
         return self._active is not None and self._active.generation == generation
@@ -704,25 +750,6 @@ _PROXY_HEADERS = {b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host",
 #: tailscale serve's identity headers: nothing reads them, and a program here
 #: could forge them, so they never reach the app either.
 _TAILSCALE_HEADER = b"tailscale-"
-#: The only addresses Tailscale assigns to tailnet devices.
-TAILNET_NETWORKS = (
-    ipaddress.ip_network("100.64.0.0/10"),
-    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
-)
-
-
-def is_tailnet_address(value: str) -> bool:
-    """Whether ``value`` is an address Tailscale gives a device.
-
-    >>> [is_tailnet_address(v) for v in ["100.101.1.2", "fd7a:115c:a1e0::5",
-    ...                                   "8.8.8.8", "127.0.0.1", "phone"]]
-    [True, True, False, False, False]
-    """
-    try:
-        address = ipaddress.ip_address(value)
-    except ValueError:
-        return False
-    return any(address in network for network in TAILNET_NETWORKS)
 
 
 class RemoteGate:
@@ -824,8 +851,12 @@ class RemoteAwareServer(uvicorn.Server):
         remote.attach(self)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        await self.remote.stop()
-        await super().shutdown(sockets)
+        try:
+            # Briefly: a wedged tailscaled must not eat the launcher's grace
+            # period; release() retries once the server has exited.
+            await self.remote.stop(unserve_timeout=STATUS_TIMEOUT)
+        finally:
+            await super().shutdown(sockets)
 
 
 async def _refuse(

@@ -39,6 +39,9 @@ globalThis.clauz3Remote = (() => {
           ? tailscale.reason
           : "Tailscale isn't installed on this computer.",
       httpRisk: !viaTailscale,
+      // Through Tailscale a program here can't be told from a phone, so the
+      // link is not put on the clipboard, where other programs read it.
+      copyLink: !viaTailscale,
       showHelp: !running && Boolean(snapshot.manage),
       action: running ? "Stop remote control" : "Start remote control",
       next: running ? "stop" : "start",
@@ -49,6 +52,7 @@ globalThis.clauz3Remote = (() => {
         : "",
     };
   };
+  const running = (snapshot) => snapshot.state === "running";
   const failure = (action, detail) =>
     `Remote control did not ${action === "start" ? "start" : "stop"}: ${detail}`;
   function install(doc = globalThis.document) {
@@ -79,6 +83,8 @@ globalThis.clauz3Remote = (() => {
       $("remote-tailscale-note").hidden = !v.tailscaleNote;
       $("remote-tailscale-note").textContent = v.tailscaleNote;
       $("remote-risk-http").hidden = !v.httpRisk;
+      $("remote-risk-tailscale").hidden = v.httpRisk || !running(snapshot);
+      $("remote-copy").hidden = !v.copyLink;
       $("remote-help").hidden = !v.showHelp;
       $("remote-running").hidden = !v.showQr;
       if (v.showQr) {
