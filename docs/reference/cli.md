@@ -100,6 +100,10 @@ loads MCP servers from the user's `config.toml`, and an override can't remove
 them. Sandbox and approval controls alone do not establish this boundary.
 Clauz3 does not build or maintain a patched Codex runtime; see the
 [integration investigation](../todos/codex-launcher.md).
+For OpenAI models with restricted tools today, Pi also supports a Codex/ChatGPT
+provider: sign in through Pi's `/login`, then use, for example,
+`clauz3 ui pi --model openai-codex/gpt-5.4`. This uses Pi as the agent harness
+and Pi's own saved OAuth credentials, rather than the Codex CLI session.
 
 **Workspace-edit tier (planned):** a middle tier that allows only the
 runtime's own file editor inside the project, plus the six Clauz3 tools. It
@@ -109,10 +113,6 @@ policies, runtime customization folders, build and CI files, and every module
 trusted code imports from the project), and the status for each agent. Claude
 and Pi have the interfaces it needs. Codex does not. Antigravity's documented
 interfaces look sufficient but have not been verified.
-For OpenAI models with restricted tools today, Pi also supports a Codex/ChatGPT
-provider: sign in through Pi's `/login`, then use, for example,
-`clauz3 ui pi --model openai-codex/gpt-5.4`. This uses Pi as the agent harness
-and Pi's own saved OAuth credentials, rather than the Codex CLI session.
 
 The agent selector beside **Send** chooses the provider before the first
 message; changing it replaces the empty conversation with one for that provider,
