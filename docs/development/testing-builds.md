@@ -71,21 +71,18 @@ own programs.
 The key is kept out of every place another program could read it:
 
 - **Terminal and logs:** clauz3 never prints it.
-- **Command line:** the browser is not opened with the sign-in link, which
-  would put the key in the opener's arguments (visible to `ps`). clauz3 writes
-  a small sign-in page beside the saved link (a 0600 file in a 0700 folder
-  under the clauz3 data folder) and opens that file. The page sends the
-  browser to `/ui/login#approver=…`; browsers never send a fragment to the
-  server, and the sign-in page there removes it from the address bar and
-  trades it for an HttpOnly session cookie with one POST.
-- **Environment:** the key is never set in an environment variable.
+- **Command line:** the browser opener's arguments are visible to `ps`, so it
+  is never given the key link. Once the server is up, clauz3 asks it, on
+  loopback with the key in a request header, for a one-time sign-in ticket
+  and opens `http://127.0.0.1:<port>/ui/login?ticket=…`. A ticket signs in one
+  browser, once, within a minute; it is not the key. The browser opens it like
+  any web link, so confined browsers (snap, flatpak) work.
+- **Environment and disk:** no ticket or extra copy of the key is written
+  anywhere; the saved link for `clauz3 login-url` is unchanged.
 
-The page is removed when the server stops. Processes running as you can read
-your files, so like the saved link it is no defence against them; it keeps
-the key out of shared places such as terminals, process lists and logs.
-
-If a tab is signed out (after a restart, say), run `clauz3 login-url` to open
-a signed-in tab again, the same way.
+If no ticket can be had, clauz3 opens nothing and tells you to run
+`clauz3 login-url`. If a tab is signed out (after a restart, say), run
+`clauz3 login-url` to open a signed-in tab again, the same way.
 
 Each server keeps its own approver sign-in link; `clauz3 login-url --port <port>`
 finds the right one.

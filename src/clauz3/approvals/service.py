@@ -83,6 +83,9 @@ from clauz3.libraries.mock_metadata import mock_declarations
 if TYPE_CHECKING:
     from clauz3.sessions.chat import ChatConfig
 
+#: How long a one-time sign-in ticket stays valid.
+LOGIN_TICKET_SECONDS = 60.0
+
 #: Default cap on how long ``POST /requests`` blocks a worker waiting for a
 #: human decision before returning 503, so unanswered requests cannot pin the
 #: server's small thread pool indefinitely.
@@ -507,16 +510,56 @@ def create_approval_app(
         _check_approver(authorization, session, request.scope)
         return {"ok": True}
 
+    # One-time sign-in tickets: ticket -> monotonic expiry.
+    login_tickets: dict[str, float] = {}
+
+    @app.post("/api/login-ticket")
+    def login_ticket(
+        request: Request, authorization: str | None = Header(default=None)
+    ) -> Response:
+        """A single-use ticket that signs a browser in, for the next minute.
+
+        The launcher and ``clauz3 login-url`` open ``/ui/login?ticket=…``
+        rather than the key link: the opener's command line is visible to
+        other processes (``ps``), and a ticket there is worth one sign-in for
+        a minute, not the approver key for the server's life. Only a loopback
+        caller holding the approver key as a bearer can ask for one.
+        """
+        if REMOTE_SCOPE in request.scope or not (
+            request.client and request.client.host in {"127.0.0.1", "::1"}
+        ):
+            raise HTTPException(403, "sign-in tickets are issued on loopback only")
+        _check_approver(authorization, None, request.scope)
+        ticket = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with condition:
+            for stale in [t for t, end in login_tickets.items() if end <= now]:
+                del login_tickets[stale]
+            login_tickets[ticket] = now + LOGIN_TICKET_SECONDS
+        return JSONResponse({"ticket": ticket}, headers={"Cache-Control": "no-store"})
+
+    def _redeem_ticket(ticket: str) -> bool:
+        with condition:
+            for known in list(login_tickets):
+                if _same_secret(ticket, known):
+                    return login_tickets.pop(known) > time.monotonic()
+        return False
+
     @app.get("/ui/login", response_model=None)
     def login(
         request: Request,
         key: str = "",
+        ticket: str = "",
     ) -> RedirectResponse | HTMLResponse:
-        # Exchange the approver token (from the operator's terminal) for an
-        # HttpOnly session cookie, then drop the key from the address bar.
+        # Exchange the approver token (from the operator's terminal) or a
+        # one-time ticket for an HttpOnly session cookie, then drop it from
+        # the address bar.
         if approver_token is None:
             return RedirectResponse("/ui", status_code=303)
-        if not key or not _same_secret(key, approver_token):
+        if ticket:
+            if not _redeem_ticket(ticket):
+                return _approver_login_required()
+        elif not key or not _same_secret(key, approver_token):
             return _approver_login_required()
         session = secrets.token_urlsafe(32)
         with condition:
@@ -534,45 +577,6 @@ def create_approval_app(
             session,
             httponly=True,
             secure=is_https,
-            samesite="strict",
-            path="/",
-        )
-        return response
-
-    @app.post("/ui/login", response_model=None)
-    async def login_from_fragment(request: Request) -> JSONResponse:
-        """Sign in with a key posted by the sign-in page's script.
-
-        The page clauz3 opens at start carries the key in its fragment
-        (``/ui/login#approver=…``), which the browser never sends, so the key
-        stays out of the opener's argv, the request line and history. The
-        page posts it here, same-origin, then opens ``/ui`` itself, so the
-        browser sends the ``SameSite=Strict`` cookie this sets.
-        """
-        if approver_token is None or REMOTE_SCOPE in request.scope:
-            raise HTTPException(404)
-        if request.headers.get("origin") != f"http://{request.headers.get('host')}":
-            raise HTTPException(403, "origin not allowed")
-        body = b""
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > 4096:
-                raise HTTPException(413, "request too large")
-        try:
-            payload = json.loads(body)
-        except ValueError:
-            raise HTTPException(400, "expected a JSON body") from None
-        key = payload.get("key") if isinstance(payload, dict) else None
-        if not isinstance(key, str) or not _same_secret(key, approver_token):
-            raise HTTPException(401, "missing or invalid approver key")
-        session = secrets.token_urlsafe(32)
-        with condition:
-            approver_sessions.add(session)
-        response = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
-        response.set_cookie(
-            APPROVER_SESSION_COOKIE,
-            session,
-            httponly=True,
             samesite="strict",
             path="/",
         )

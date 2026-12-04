@@ -4,7 +4,6 @@ defeat DNS-rebinding via host allow-listing, and bound the blocking wait.
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 
@@ -260,52 +259,3 @@ def test_non_ascii_credentials_are_rejected_not_crashed() -> None:
     assert client.get("/ui/login", params={"key": "d\u00e9cide"}).status_code == 401
     client.cookies.set("clauz3_approver_session", "s%C3%A9ance")
     assert client.get("/ui").status_code == 401
-
-
-# ── sign-in from the page clauz3 opens (key in the fragment, posted) ──────────
-
-
-def _fragment_client() -> TestClient:
-    app = create_approval_app(
-        auth_token="submit-tok",
-        decision_token="decide-tok",
-        allowed_hosts=["127.0.0.1"],
-    )
-    return TestClient(app, base_url="http://127.0.0.1:8765")
-
-
-@pytest.mark.parametrize(
-    ("headers", "body", "status"),
-    [
-        ({}, {"key": "decide-tok"}, 403),  # no Origin
-        ({"Origin": "http://127.0.0.1:3000"}, {"key": "decide-tok"}, 403),
-        ({"Origin": "http://127.0.0.1:8765"}, {"key": "submit-tok"}, 401),
-        ({"Origin": "http://127.0.0.1:8765"}, {"key": "\ud800"}, 401),
-        ({"Origin": "http://127.0.0.1:8765"}, {}, 401),
-    ],
-)
-def test_posted_sign_in_refuses(
-    headers: dict[str, str], body: dict[str, str], status: int
-) -> None:
-    client = _fragment_client()
-    response = client.post(
-        "/ui/login",
-        content=json.dumps(body).encode(),
-        headers={**headers, "Content-Type": "application/json"},
-    )
-    assert response.status_code == status
-    assert "clauz3_approver_session" not in client.cookies
-
-
-def test_posted_sign_in_sets_a_strict_session() -> None:
-    client = _fragment_client()
-    response = client.post(
-        "/ui/login",
-        json={"key": "decide-tok"},
-        headers={"Origin": "http://127.0.0.1:8765"},
-    )
-    assert response.status_code == 200
-    set_cookie = response.headers["set-cookie"].lower()
-    assert "httponly" in set_cookie and "samesite=strict" in set_cookie
-    assert "decide-tok" not in set_cookie
-    assert client.get("/ui").status_code == 200

@@ -192,11 +192,11 @@ more than the approver: other agents in a multi-agent IDE, tmux scrollback, CI
 logs and screen sharing. `clauz3 login-url` opens the sign-in URL
 `http://127.0.0.1:8765/ui/login?key=<approver-token>` in your browser;
 `clauz3 login-url --print` shows it, but only when its output is a terminal.
-Neither the launcher nor `clauz3 login-url` passes the key to the browser
-opener's command line, which other processes can list: they open a private
-0600 page, `login/<port>.html`, that sends the browser to
-`/ui/login#approver=…`. The sign-in page posts that fragment (which the
-browser never sends to the server) to `POST /ui/login` and opens the UI.
+Neither the launcher nor `clauz3 login-url` puts the key on the browser
+opener's command line, which other processes can list: they first ask the
+server for a one-time ticket (`POST /api/login-ticket`, loopback only, with the
+key as a bearer) and open `/ui/login?ticket=…`, which signs in once within a
+minute.
 
 Opening the sign-in URL sets an `HttpOnly`, `SameSite=Strict` session cookie
 and redirects to the request list; the UI then authenticates with that cookie.

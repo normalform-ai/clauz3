@@ -119,14 +119,3 @@ test("failures name the action that failed", () => {
   assert.equal(remote.failure("stop", "busy"), "Remote control did not stop: busy");
   assert.equal(remote.failure("start", "x"), "Remote control did not start: x");
 });
-
-test("an #approver= fragment signs in locally, a #key= one remotely", () => {
-  const { clauz3RemoteLogin: login } = load("remote-login.js");
-  const local = login.credentialFrom("#approver=abc");
-  assert.equal(local.endpoint, "/ui/login");
-  assert.equal(local.key, "abc");
-  assert.equal(local.remote, false);
-  assert.equal(login.credentialFrom("#key=xyz").endpoint, "/ui/remote/session");
-  assert.equal(login.credentialFrom("#other=1"), null);
-  assert.match(login.refusal(401, false), /clauz3 login-url/);
-});

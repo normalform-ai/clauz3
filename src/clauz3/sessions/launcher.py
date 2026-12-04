@@ -872,7 +872,6 @@ def start_session(
                 if saved_link is not None:
                     forget_link(saved_link)
                 if service is not None:
-                    login_links.remove_sign_in_page(url)
                     print("Approval service stopped.", file=sys.stderr)
                 if harness is not None:
                     print(
