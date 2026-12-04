@@ -348,6 +348,38 @@ that is not approved, and cannot be remembered as a rule.
 The optional reason field is stored as `feedback` in the JSON response. It is
 user-authored decision text, not startup config.
 
+## Who asked (host-attested asker)
+
+A host that runs agents for several people (Orca's bots answer their owner,
+members in Slack or Linear, automations and other bots) can tell the service who
+asked for the work that follows. Only the approver credential sets it, so
+neither the agent (which holds the submission token) nor its programs can claim
+an asker:
+
+```bash
+curl -X POST "$SERVICE/api/asker" -H "Authorization: Bearer $DECISION_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"asker": {"kind": "member", "name": "Dana", "via": "Slack #ops"}}'
+```
+
+`kind` is one of `owner`, `member`, `automation` or `bot`; `name` and `via` are
+optional labels of at most 200 characters. `{"asker": null}` clears it. Every
+request submitted afterwards carries it as `asker` (an `asker` in the submitted
+payload is discarded), the card shows "Asked by Dana (member) via Slack #ops",
+and the signed receipt names it (`clauz3.approvals.receipts.receipt_asker`).
+
+Policy rules can select on it with `asker`, one kind or a list. A rule with
+`asker` never applies to a request whose asker was not attested:
+
+```json
+{
+  "name": "members: one internal email",
+  "decision": "auto_approved",
+  "asker": ["member"],
+  "when_proven": ["pol.only(['bob@example.com'])", "pol.at_most(1)"]
+}
+```
+
 ## REST and UI routes
 
 | Route | Method | Purpose |
@@ -358,6 +390,7 @@ user-authored decision text, not startup config.
 | `/requests` or `/api/requests` | `GET` | List recorded requests. |
 | `/requests/{request_id}` or `/api/requests/{request_id}` | `GET` | Fetch one recorded request. |
 | `/requests/{request_id}/decision` or `/api/requests/{request_id}/decision` | `POST` | Record the user decision. Needs the approver token or session. |
+| `/api/asker` | `POST` | The host attests who asked for the work that follows (see [Who asked](#who-asked-host-attested-asker)). Needs the approver token or session. |
 | `/ui/requests/{request_id}` | `GET` | Browser detail view for one request. Needs an approver session. |
 | `/ui/login?key=<approver-token>` | `GET` | Exchange the approver token for a browser session cookie. |
 

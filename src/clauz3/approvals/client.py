@@ -322,6 +322,11 @@ def _mock_receipt(
     )
 
 
+def _attested_asker(record: Mapping[str, object]) -> Mapping[str, object] | None:
+    asker = record.get("asker")
+    return asker if isinstance(asker, Mapping) else None
+
+
 def sign_approval_receipt(
     *,
     signing_key_b64: str,
@@ -353,6 +358,7 @@ def sign_approval_receipt(
         expires_at=time.time() + DEFAULT_RECEIPT_TTL,
         nonce=secrets.token_hex(16),
         consent_sha256=consent,
+        asker=_attested_asker(request_payload),
     )
 
 
