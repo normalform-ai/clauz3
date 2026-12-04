@@ -23,11 +23,11 @@ reinstall:
 
 # Update and reinstall the global clauz3 from ~/repos/clauz3 main, then serve it on 8765.
 stable bridges="":
-    scripts/dev-server.sh stable "{{bridges}}"
+    scripts/dev-server.sh stable {{quote(bridges)}}
 
 # Serve a branch, PR number or worktree path on a free port, leaving the global install alone.
 try target dir="":
-    CLAUZ3_INVOCATION_DIR="{{invocation_directory()}}" scripts/dev-server.sh try "{{target}}" "{{dir}}"
+    CLAUZ3_INVOCATION_DIR={{quote(invocation_directory())}} scripts/dev-server.sh try {{quote(target)}} {{quote(dir)}}
 
 # One worker per core; tests stay isolated because each worker is its own process.
 pytest:

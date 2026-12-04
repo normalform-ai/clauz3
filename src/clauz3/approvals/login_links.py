@@ -32,7 +32,7 @@ import sys
 from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from clauz3.libraries.discovery import global_library_root
@@ -110,7 +110,14 @@ def hand_off_key(fd: int, origin: str, key: str) -> None:
 
 
 def open_in_browser(url: str) -> bool:
-    """Hand ``url`` to the desktop's browser opener; whether one was started.
+    """Open a sign-in link in the desktop's browser; whether one was started.
+
+    The opener's command line is visible to other processes (``ps``), so the
+    key never goes there. For a ``/ui/login?key=…`` link this writes a private
+    sign-in page (:func:`write_sign_in_page`) and opens that file instead; the
+    page moves the browser to ``/ui/login#approver=…``, whose fragment the
+    browser never sends, and the sign-in page there trades it for a session.
+    Any other URL is opened as given.
 
     Python's ``webbrowser`` would let the opener write to this terminal (as
     ``xdg-open`` does when no browser is configured, quoting the URL) and
@@ -118,7 +125,10 @@ def open_in_browser(url: str) -> bool:
     desktop opener (``open`` on macOS, ``xdg-open`` under a graphical session
     elsewhere) with its standard streams discarded.
     """
-    command = browser_command(url, sys.platform, os.environ)
+    if browser_command(url, sys.platform, os.environ) is None:
+        return False
+    target = write_sign_in_page(url).as_uri() if _key(url) else url
+    command = browser_command(target, sys.platform, os.environ)
     if command is None or shutil.which(command[0]) is None:
         return False
     subprocess.Popen(
@@ -129,6 +139,46 @@ def open_in_browser(url: str) -> bool:
         start_new_session=True,
     )
     return True
+
+
+def sign_in_target(url: str) -> str:
+    """Where the private sign-in page sends the browser: the key in a fragment.
+
+    >>> sign_in_target("http://127.0.0.1:8765/ui/login?key=a-b_c")
+    'http://127.0.0.1:8765/ui/login#approver=a-b_c'
+    """
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}/ui/login#approver={quote(_key(url))}"
+
+
+def write_sign_in_page(url: str) -> Path:
+    """Write ``<port>.html`` beside the saved link: a page that signs in.
+
+    Same storage as the link (0700 directory, fresh 0600 file, renamed into
+    place), so it is exactly as private. It is removed when the server stops.
+    """
+    target = json.dumps(sign_in_target(url)).replace("</", "<\\/")
+    page = (
+        '<!doctype html><meta charset="utf-8"><meta name="referrer" '
+        'content="no-referrer"><title>Clauz3 · Signing in</title>'
+        f"<script>location.replace({target})</script>\n"
+    )
+    return _write_private(f"{_port(url)}.html", page)
+
+
+def remove_sign_in_page(url: str) -> None:
+    """Remove the sign-in page for ``url``'s port, if one was written."""
+    with suppress(FileNotFoundError):
+        (login_links_dir() / f"{_port(url)}.html").unlink()
+
+
+def _key(url: str) -> str:
+    """The ``key`` query parameter of a sign-in link, or ``""``.
+
+    >>> _key("http://127.0.0.1:8765/ui/login?key=secret"), _key("http://h/ui")
+    ('secret', '')
+    """
+    return parse_qs(urlsplit(url).query).get("key", [""])[0]
 
 
 def browser_command(
@@ -179,16 +229,20 @@ def login_links_dir() -> Path:
 
 def save_login_url(url: str) -> Path:
     """Write ``url`` for its port, replacing any link from an earlier start."""
+    return _write_private(f"{_port(url)}.url", url + "\n")
+
+
+def _write_private(name: str, text: str) -> Path:
     directory = _directory()
-    path = directory / f"{_port(url)}.url"
+    path = directory / name
     # Write a fresh 0600 file then rename it, so a reader never sees a partial
-    # link and an existing file's permissions cannot leak into the new one.
+    # file and an existing file's permissions cannot leak into the new one.
     temporary = directory / f".{path.name}.{secrets.token_hex(8)}"
     descriptor = os.open(
         temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600
     )
     with os.fdopen(descriptor, "w") as stream:
-        stream.write(url + "\n")
+        stream.write(text)
     os.replace(temporary, path)
     return path
 

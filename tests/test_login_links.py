@@ -269,7 +269,10 @@ def test_browser_opener_cannot_write_to_the_terminal(
     while not (seen.exists() and seen.read_text()):
         assert time.monotonic() < deadline, "opener did not run"
         time.sleep(0.05)
-    assert seen.read_text() == link(8765, "secret")
+    # The opener's argv (visible to ps) holds the private page, not the key.
+    opened = seen.read_text()
+    assert opened.startswith("file://") and opened.endswith("/login/8765.html")
+    assert "secret" not in opened
     captured = capfd.readouterr()
     assert "secret" not in captured.out + captured.err
 
@@ -571,3 +574,23 @@ def _saved(port: int) -> str:
     path = login_links_dir() / f"{port}.url"
     assert mode(path) == 0o600
     return path.read_text().strip()
+
+
+def test_sign_in_page_is_private_and_keeps_the_key_in_a_fragment() -> None:
+    from clauz3.approvals.login_links import (
+        login_links_dir,
+        remove_sign_in_page,
+        write_sign_in_page,
+    )
+
+    page = write_sign_in_page(link(8765, "secret"))
+    assert page == login_links_dir() / "8765.html"
+    assert stat.S_IMODE(page.stat().st_mode) == 0o600
+    assert stat.S_IMODE(page.parent.stat().st_mode) == 0o700
+    text = page.read_text()
+    assert '"http://127.0.0.1:8765/ui/login#approver=secret"' in text
+    assert "?key=" not in text
+    assert 'content="no-referrer"' in text
+    remove_sign_in_page(link(8765, "secret"))
+    assert not page.exists()
+    remove_sign_in_page(link(8765, "secret"))  # already gone: no error

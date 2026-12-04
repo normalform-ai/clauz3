@@ -43,7 +43,8 @@ just try 64 ~/scratch/pr64        # in a project folder you choose
 ```
 
 - A path that exists runs that checkout's own environment with
-  `uv run --project <path> clauz3 ui`.
+  `uv run --project <path> clauz3 ui`. Relative paths (the target and `dir`)
+  are resolved from where you run `just`.
 - A pull-request number is resolved to its head commit with `gh pr view`.
 - Any other value is a git ref, run with
   `uvx --from git+https://github.com/normalform-ai/clauz3@<ref> clauz3 ui`.
@@ -53,11 +54,38 @@ just try 64 ~/scratch/pr64        # in a project folder you choose
 everything your account can reach. Read the diff first, especially for a PR
 from a fork.
 
-Relative paths are resolved from where you run `just`. It serves on the first free port from 8766 (`CLAUZ3_TRY_PORT` changes the
+It serves on the first free port from 8766 (`CLAUZ3_TRY_PORT` changes the
 start), so it runs alongside `just stable`. The project folder is a new
 temporary directory unless you pass one. It prints the port, the folder, and
 how to stop it: Ctrl-C, or `kill` with the printed process ID. The global
 `clauz3` tool is never reinstalled.
+
+## Signing in
+
+Both recipes open the workspace in your browser already signed in, on every
+start and restart, and you never see or paste the approver key. The key still
+guards `127.0.0.1`: other programs running as you, such as agents with a
+shell, can reach that port, and the key is what stops them approving their
+own programs.
+
+The key is kept out of every place another program could read it:
+
+- **Terminal and logs:** clauz3 never prints it.
+- **Command line:** the browser is not opened with the sign-in link, which
+  would put the key in the opener's arguments (visible to `ps`). clauz3 writes
+  a small sign-in page beside the saved link (a 0600 file in a 0700 folder
+  under the clauz3 data folder) and opens that file. The page sends the
+  browser to `/ui/login#approver=…`; browsers never send a fragment to the
+  server, and the sign-in page there removes it from the address bar and
+  trades it for an HttpOnly session cookie with one POST.
+- **Environment:** the key is never set in an environment variable.
+
+The page is removed when the server stops. Processes running as you can read
+your files, so like the saved link it is no defence against them; it keeps
+the key out of shared places such as terminals, process lists and logs.
+
+If a tab is signed out (after a restart, say), run `clauz3 login-url` to open
+a signed-in tab again, the same way.
 
 Each server keeps its own approver sign-in link; `clauz3 login-url --port <port>`
 finds the right one.

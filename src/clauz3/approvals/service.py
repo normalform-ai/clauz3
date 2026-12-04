@@ -539,6 +539,45 @@ def create_approval_app(
         )
         return response
 
+    @app.post("/ui/login", response_model=None)
+    async def login_from_fragment(request: Request) -> JSONResponse:
+        """Sign in with a key posted by the sign-in page's script.
+
+        The page clauz3 opens at start carries the key in its fragment
+        (``/ui/login#approver=…``), which the browser never sends, so the key
+        stays out of the opener's argv, the request line and history. The
+        page posts it here, same-origin, then opens ``/ui`` itself, so the
+        browser sends the ``SameSite=Strict`` cookie this sets.
+        """
+        if approver_token is None or REMOTE_SCOPE in request.scope:
+            raise HTTPException(404)
+        if request.headers.get("origin") != f"http://{request.headers.get('host')}":
+            raise HTTPException(403, "origin not allowed")
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > 4096:
+                raise HTTPException(413, "request too large")
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            raise HTTPException(400, "expected a JSON body") from None
+        key = payload.get("key") if isinstance(payload, dict) else None
+        if not isinstance(key, str) or not _same_secret(key, approver_token):
+            raise HTTPException(401, "missing or invalid approver key")
+        session = secrets.token_urlsafe(32)
+        with condition:
+            approver_sessions.add(session)
+        response = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+        response.set_cookie(
+            APPROVER_SESSION_COOKIE,
+            session,
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+        return response
+
     @app.get("/", response_class=HTMLResponse)
     @app.get("/ui", response_class=HTMLResponse)
     def index(
@@ -1030,7 +1069,9 @@ def _install_remote_control(
 def _same_secret(given: str, expected: str) -> bool:
     # Compare as bytes: ``hmac.compare_digest`` raises on non-ASCII ``str``,
     # which would turn a crafted header, cookie, or key into a 500.
-    return hmac.compare_digest(given.encode(), expected.encode())
+    return hmac.compare_digest(
+        given.encode("utf-8", "surrogatepass"), expected.encode()
+    )
 
 
 def _approver_login_required() -> HTMLResponse:

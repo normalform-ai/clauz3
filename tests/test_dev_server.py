@@ -101,9 +101,11 @@ def stubs(tmp_path: Path) -> Path:
 
 def _try(stubs: Path, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if k != "CLAUZ3_TRY_PORT"},
         "PATH": f"{stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
         "CLAUZ3_INVOCATION_DIR": str(cwd),
+        # Temporary project folders land here, not in the real TMPDIR.
+        "TMPDIR": str(cwd),
     }
     return subprocess.run(
         [str(SCRIPT), "try", *args], env=env, capture_output=True, text=True
@@ -163,3 +165,54 @@ def test_only_the_two_commands_are_dispatched() -> None:
     )
     assert result.returncode == 2
     assert "usage:" in result.stderr
+
+
+def test_stable_pulls_reinstalls_and_serves(
+    repo: Path, tmp_path: Path, stubs: Path
+) -> None:
+    """The happy path, with uv and clauz3 stubbed to print their arguments."""
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", str(origin))
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-q", "-u", "origin", "main")
+    (stubs / "clauz3").write_text(
+        '#!/bin/sh\necho "clauz3 $*"\necho "cwd $PWD"\necho "bridges=$CLAUZ3_BRIDGES"\n'
+    )
+    (stubs / "clauz3").chmod(0o755)
+    slack = tmp_path / "slack"
+    slack.mkdir()
+    project = tmp_path / "stuff"
+    project.mkdir()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {
+        **os.environ,
+        "CLAUZ3_STABLE_REPO": str(repo),
+        "CLAUZ3_STABLE_DIR": str(project),
+        "CLAUZ3_STABLE_PORT": str(port),
+        "CLAUZ3_STABLE_SLACK_REPO": str(slack),
+        "PATH": f"{stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
+    }
+    result = subprocess.run(
+        [str(SCRIPT), "stable", "slack,terminal"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        f"uv tool install --no-sources --editable {repo} "
+        f"--with-editable {slack} --reinstall"
+    ) in result.stdout
+    assert f"clauz3 ui --port {port}" in result.stdout
+    assert f"cwd {project.resolve()}" in result.stdout
+    assert "bridges=slack,terminal" in result.stdout
+    # Without the Slack repository, it is left out.
+    env["CLAUZ3_STABLE_SLACK_REPO"] = str(tmp_path / "missing")
+    result = subprocess.run(
+        [str(SCRIPT), "stable", ""], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--with-editable" not in result.stdout
+    assert "bridges=\n" in result.stdout
