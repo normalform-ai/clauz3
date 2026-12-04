@@ -92,10 +92,23 @@ endpoint overrides are not inherited. Sessions resume with the same restriction;
 changing between restricted and unrestricted Pi requires a new conversation.
 This confines agent tools, rather than sandboxing the trusted Pi SDK process.
 
-**Codex:** the official TypeScript SDK wraps the CLI and does not expose the
-exact tool allowlist required here. Sandbox and approval controls alone do not
-establish this boundary. Clauz3 does not build or maintain a patched Codex
-runtime; see the [integration investigation](../todos/codex-launcher.md).
+**Codex:** as of `codex-cli 0.172.0`, neither the CLI, `codex-acp`, the SDK
+nor the app-server offers an exact tool allowlist or a list of the tools the
+model can see. Feature flags can turn off the shell and most native tools, but
+code-mode, request and MCP-resource tools remain. `codex app-server` also
+loads MCP servers from the user's `config.toml`, and an override can't remove
+them. Sandbox and approval controls alone do not establish this boundary.
+Clauz3 does not build or maintain a patched Codex runtime; see the
+[integration investigation](../todos/codex-launcher.md).
+
+**Workspace-edit tier (planned):** a middle tier that allows only the
+runtime's own file editor inside the project, plus the six Clauz3 tools. It
+does not ship yet for any agent. The [design](../todos/workspace-edit.md)
+states the promise, the protected paths (`.clauz3/`, `cz3tools/`, `.git/`,
+policies, runtime customization folders, build and CI files, and every module
+trusted code imports from the project), and the status for each agent. Claude
+and Pi have the interfaces it needs. Codex does not. Antigravity's documented
+interfaces look sufficient but have not been verified.
 For OpenAI models with restricted tools today, Pi also supports a Codex/ChatGPT
 provider: sign in through Pi's `/login`, then use, for example,
 `clauz3 ui pi --model openai-codex/gpt-5.4`. This uses Pi as the agent harness
@@ -138,7 +151,9 @@ in `~/.gemini/antigravity-cli/settings.json` (merge with existing settings):
 ```
 
 Clauz3 does not edit this user-wide file. Denials are reported with setup
-instructions. Antigravity has no invocation-local MCP flag, so its subprocess
+instructions. (Antigravity 1.5.21 also accepts session-only
+`--settings`, which could carry these rules instead; the adapter does not use
+it yet.) Antigravity has no invocation-local MCP flag, so its subprocess
 runs in a private temporary workspace containing the bridge configuration;
 the bridge executes against the original project and selected libraries.
 Use Clauz3 tools for project access. Existing OAuth credentials remain in their
