@@ -6,6 +6,7 @@ pins use a private address from the injected resolver, so no test depends on
 this machine's network.
 """
 
+import asyncio
 import ipaddress
 import json
 import logging
@@ -33,10 +34,11 @@ from clauz3.approvals.remote import (
     Interface,
     RemoteControl,
     RemoteControlError,
+    Route,
     usable_lan_address,
 )
 from clauz3.approvals.service import create_approval_app
-from clauz3.approvals.tailscale import FakeCli, Tailscale
+from clauz3.approvals.tailscale import CliResult, FakeCli, Tailscale
 from clauz3.sessions.chat import ChatConfig
 
 ROOT = Path(__file__).parents[1]
@@ -414,7 +416,14 @@ def test_rate_limit_window_passes() -> None:
     now = [0.0]
     remote = RemoteControl(1, clock=lambda: now[0])
     remote._active = type(  # a running generation without a listener
-        "A", (), {"key": "right", "sessions": {}, "generation": 1}
+        "A",
+        (),
+        {
+            "key": "right",
+            "sessions": {},
+            "generation": 1,
+            "route": Route("lan", "192.168.1.2", "http://192.168.1.2:1"),
+        },
     )()
     for _ in range(MAX_FAILURES):
         assert remote.redeem("wrong", "10.0.0.9") is None
@@ -678,7 +687,14 @@ def test_same_host_clients_are_refused_on_the_lan_listener() -> None:
 def test_a_session_works_only_from_the_address_that_redeemed_it() -> None:
     remote = RemoteControl(1)
     remote._active = type(  # a running generation without a listener
-        "A", (), {"key": "right", "sessions": {}, "generation": 1}
+        "A",
+        (),
+        {
+            "key": "right",
+            "sessions": {},
+            "generation": 1,
+            "route": Route("lan", "192.168.1.2", "http://192.168.1.2:1"),
+        },
     )()
     session = remote.redeem("right", "192.168.1.40")
     assert session is not None
@@ -1088,3 +1104,117 @@ def test_remote_route_arguments(
     monkeypatch.setattr(launcher, "start_session", fake_start)
     assert cli.main(argv) == 0
     assert seen["remote"] == expected
+
+
+# ── output from the tailscale CLI is not trusted to be well-formed ────────────
+
+
+@pytest.mark.parametrize("stdout", ["null\n", "not json", "[1, 2]", '{"partial": '])
+def test_unreadable_tailscale_status_is_a_reason(stdout: str) -> None:
+    status = Tailscale(FakeCli(status_stdout=stdout)).status()
+    assert not status.ok
+    assert "can't read" in (status.reason or "")
+
+
+@pytest.mark.parametrize(
+    "serve_status",
+    [
+        pytest.param(CliResult(1, "", "permission denied"), id="fails"),
+        pytest.param(CliResult(-1, '{"TCP": ', "timed out"), id="times-out"),
+        pytest.param(CliResult(0, "garbage"), id="garbage"),
+        pytest.param(CliResult(0, '{"TCP": [443]}'), id="odd-shape"),
+    ],
+)
+def test_an_unreadable_serve_config_refuses_rather_than_overwrite(
+    serve_status: CliResult,
+) -> None:
+    cli = FakeCli(serve_status=serve_status)
+    with _serve(cli=cli) as running:
+        response = httpx.post(
+            f"{running.local}/api/remote/start?via=tailscale",
+            headers={"Authorization": f"Bearer {DECIDE}"},
+            trust_env=False,
+        )
+        assert response.status_code == 409
+        assert (
+            "Could not read Tailscale's serve configuration"
+            in (response.json()["detail"])
+        )
+    assert not any("--bg" in call for call in cli.calls)
+
+
+def test_a_null_serve_config_means_nothing_is_served() -> None:
+    cli = FakeCli(serve_status=CliResult(0, "null\n"))
+    with _serve(cli=cli) as running:
+        started = httpx.post(
+            f"{running.local}/api/remote/start?via=tailscale",
+            headers={"Authorization": f"Bearer {DECIDE}"},
+            trust_env=False,
+        )
+        assert started.status_code == 200
+        assert cli.served == {running.port}
+        running.manage("stop")
+
+
+@pytest.mark.parametrize("forwarded", ["<b>x;", "phone", "100.101.1.2, nonsense"])
+def test_a_forwarded_address_must_be_an_address(forwarded: str) -> None:
+    with _serve(cli=FakeCli()) as running:
+        httpx.post(
+            f"{running.local}/api/remote/start?via=tailscale",
+            headers={"Authorization": f"Bearer {DECIDE}"},
+            trust_env=False,
+        )
+        with _through_tailscale(running, forwarded=forwarded) as forged:
+            assert forged.get("/").status_code == 403
+
+
+def test_rotating_the_forwarded_address_does_not_escape_the_throttle() -> None:
+    with _serve(cli=FakeCli()) as running:
+        started = httpx.post(
+            f"{running.local}/api/remote/start?via=tailscale",
+            headers={"Authorization": f"Bearer {DECIDE}"},
+            trust_env=False,
+        ).json()
+        origin = started["origin"]
+        statuses = []
+        for n in range(MAX_FAILURES + 1):
+            with _through_tailscale(running, forwarded=f"100.101.1.{n + 10}") as c:
+                statuses.append(
+                    c.post(
+                        "/ui/remote/session",
+                        json={"key": "wrong"},
+                        headers={"Origin": origin},
+                    ).status_code
+                )
+        assert statuses == [401] * MAX_FAILURES + [429]
+        running.manage("stop")
+
+
+def test_the_proxy_headers_never_reach_the_app() -> None:
+    from clauz3.approvals.remote import RemoteGate
+
+    seen: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        seen.append(scope)
+
+    remote = RemoteControl(8765)
+    remote._active = type("A", (), {"generation": 1})()  # serves generation 1
+    route = Route("tailscale", TAILNET, f"https://{TAILNET}:8765")
+    gate = RemoteGate(app, remote, 1, route)
+    scope = {
+        "type": "http",
+        "path": "/health",
+        "client": ("127.0.0.1", 5000),
+        "scheme": "http",
+        "headers": [
+            (b"host", f"{TAILNET}:8765".encode()),
+            (b"x-forwarded-for", TAILNET_PHONE.encode()),
+            (b"x-forwarded-proto", b"https"),
+            (b"x-forwarded-host", TAILNET.encode()),
+        ],
+    }
+    asyncio.run(gate(scope, None, None))  # type: ignore[arg-type]
+    (passed,) = seen
+    assert passed["client"] == (TAILNET_PHONE, 0) and passed["scheme"] == "https"
+    assert {k for k, _ in passed["headers"]} == {b"host"}

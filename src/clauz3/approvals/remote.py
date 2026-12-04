@@ -648,18 +648,24 @@ class RemoteControl:
     def redeem(self, key: str, client: str) -> str | None:
         """A new remote session for the right credential, else ``None``.
 
-        Failures are counted per client address and logged with that address,
-        never with what was sent. Past :data:`MAX_FAILURES` within
+        Failures are counted per client address (for the whole route behind
+        ``tailscale serve``, whose addresses come from a header) and logged
+        with that address, never with what was sent. Past :data:`MAX_FAILURES` within
         :data:`FAILURE_WINDOW` a client gets :class:`TooManyAttempts`, even
         with the right credential, until the window passes.
         """
         active = self._active
         if active is None:
             return None
+        # Behind tailscale serve the client address comes from a header a
+        # local program could rotate, so failures count for the whole route.
+        throttle = "proxy" if active.route.behind_proxy else client
         now = self._clock()
-        recent = [t for t in self._failures.pop(client, []) if now - t < FAILURE_WINDOW]
+        recent = [
+            t for t in self._failures.pop(throttle, []) if now - t < FAILURE_WINDOW
+        ]
         if recent:
-            self._failures[client] = recent
+            self._failures[throttle] = recent
         if len(recent) >= MAX_FAILURES:
             raise TooManyAttempts
         # surrogatepass: a lone surrogate in the posted JSON is a wrong key,
@@ -667,7 +673,7 @@ class RemoteControl:
         sent = key.encode("utf-8", "surrogatepass")
         if not secrets.compare_digest(sent, active.key.encode()):
             recent.append(now)
-            self._failures[client] = recent
+            self._failures[throttle] = recent
             self.failed_attempts += 1
             self.last_failure_from = client
             logger.warning(
@@ -724,7 +730,7 @@ class RemoteGate:
             # which is why the docs say so and the terminal shows no QR.
             forwarded = b",".join(v for k, v in headers if k == b"x-forwarded-for")
             client = forwarded.decode("latin-1").rpartition(",")[2].strip()
-            if not client:
+            if _refusal(client) == "not a numeric address" or not client:
                 await _refuse(scope, receive, send, 403, "use the local workspace")
                 return
             headers = [(k, v) for k, v in headers if k not in _PROXY_HEADERS]

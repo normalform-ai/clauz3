@@ -163,7 +163,10 @@ loopback, so clauz3 cannot refuse programs on this computer by address, as
 the LAN listener does. The remote credential is the only barrier there. So
 with `--tailscale` clauz3 never draws the QR code in the terminal,
 where another agent could read it; scan it in the sheet instead. Each phone
-session works only from the tailnet address that redeemed it.
+session works only from the tailnet address that redeemed it, and failed
+sign-ins are limited for the route as a whole (a forwarded address is only a
+header). clauz3 refuses to add its serve entry when it can't read Tailscale's
+current serve configuration, rather than risk replacing an entry.
 
 clauz3 uses Tailscale rather than shipping its own TLS. A self-signed
 certificate would show a warning that people learn to click through, the

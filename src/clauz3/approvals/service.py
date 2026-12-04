@@ -1,5 +1,6 @@
 """FastAPI approval service for clauz3 run."""
 
+import asyncio
 import hmac
 import json
 import secrets
@@ -986,9 +987,9 @@ def _install_remote_control(
             await (remote.start(via) if action == "start" else remote.stop())
         except RemoteControlError as exc:
             raise HTTPException(409, str(exc)) from exc
-        return JSONResponse(
-            remote.snapshot(manage=True), headers={"Cache-Control": "no-store"}
-        )
+        # The snapshot reads `tailscale status` when stopped: off the loop.
+        snapshot = await asyncio.to_thread(remote.snapshot, manage=True)
+        return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
 
     @app.post(SESSION_PATH)
     async def remote_session(request: Request) -> Response:

@@ -26,6 +26,7 @@ import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 #: Where the macOS app keeps its CLI when it is not on ``PATH``.
 MACOS_APP_CLI = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
@@ -92,6 +93,26 @@ class TailscaleStatus:
         return self.name is not None
 
 
+def json_object(text: str) -> dict[str, Any] | None:
+    """``text`` as a JSON object; ``{}`` for ``null``, else ``None``.
+
+    The CLI's output is outside clauz3's control: a partial line after a
+    timeout, a warning, or ``null`` for a node that never had a serve config.
+
+    >>> json_object('{"TCP": {}}'), json_object("null"), json_object("oops")
+    ({'TCP': {}}, {}, None)
+    >>> json_object("[1]") is None
+    True
+    """
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if value is None:
+        return {}
+    return value if isinstance(value, dict) else None
+
+
 def commands(port: int, name: str) -> list[str]:
     """The manual route: serve the loopback port and allow its name."""
     return [
@@ -114,7 +135,11 @@ class Tailscale:
         if result.returncode != 0 and not result.stdout.strip():
             detail = (result.stderr.strip() or f"exit {result.returncode}").splitlines()
             return TailscaleStatus(True, reason=f"tailscale status failed: {detail[0]}")
-        status = json.loads(result.stdout)
+        status = json_object(result.stdout)
+        if not status:
+            return TailscaleStatus(
+                True, reason="tailscale status --json gave output clauz3 can't read."
+            )
         state = status.get("BackendState")
         if state != "Running":
             return TailscaleStatus(
@@ -122,23 +147,39 @@ class Tailscale:
                 reason=f"Tailscale is installed but not connected ({state}); "
                 "run `tailscale up` or log in from its menu.",
             )
-        name = (status.get("Self") or {}).get("DNSName", "").rstrip(".")
+        me = status.get("Self")
+        name = me.get("DNSName") if isinstance(me, dict) else None
+        name = name.rstrip(".") if isinstance(name, str) else ""
         if not name:
             return TailscaleStatus(
                 True, reason="Turn on MagicDNS for your tailnet to use Tailscale."
             )
         return TailscaleStatus(True, name)
 
-    def served_ports(self) -> set[int]:
-        """The ports ``tailscale serve`` already listens on."""
+    def served_ports(self) -> set[int] | None:
+        """The ports ``tailscale serve`` already listens on; ``None`` if unknown."""
         result = self._run(["serve", "status", "--json"], STATUS_TIMEOUT)
-        if result is None or result.returncode != 0 or not result.stdout.strip():
-            return set()
-        return {int(port) for port in (json.loads(result.stdout).get("TCP") or {})}
+        if result is None or result.returncode != 0:
+            return None
+        config = json_object(result.stdout or "null")
+        tcp = config.get("TCP") if config is not None else None
+        if config is None or not isinstance(tcp, dict | None):
+            return None
+        return {int(port) for port in tcp or {} if str(port).isdigit()}
 
     def serve(self, port: int, target: str) -> str | None:
-        """Serve HTTPS on ``port`` to ``target``; an error message on failure."""
-        if port in self.served_ports():
+        """Serve HTTPS on ``port`` to ``target``; an error message on failure.
+
+        Refuses when the current serve configuration can't be read: the
+        entry would replace one on that port that clauz3 did not make.
+        """
+        served = self.served_ports()
+        if served is None:
+            return (
+                "Could not read Tailscale's serve configuration "
+                "(tailscale serve status --json), so clauz3 won't add an entry."
+            )
+        if port in served:
             return (
                 f"Tailscale already serves port {port}. Remove that entry with "
                 f"`tailscale serve --https={port} off`, or use another --port."
@@ -180,6 +221,9 @@ class FakeCli:
     )
     served: set[int] = field(default_factory=set)
     serve_error: str | None = None
+    #: Raw stdout for ``status --json`` / ``serve status --json``, if set.
+    status_stdout: str | None = None
+    serve_status: CliResult | None = None
     calls: list[list[str]] = field(default_factory=list)
 
     def __call__(self, args: Sequence[str], timeout: float) -> CliResult | None:
@@ -187,8 +231,10 @@ class FakeCli:
         if not self.installed:
             return None
         if list(args) == ["status", "--json"]:
-            return CliResult(0, json.dumps(self.status))
+            return CliResult(0, self.status_stdout or json.dumps(self.status))
         if list(args) == ["serve", "status", "--json"]:
+            if self.serve_status is not None:
+                return self.serve_status
             return CliResult(0, json.dumps({"TCP": {str(p): {} for p in self.served}}))
         port = int(args[-2].split("=")[1])  # --https=<port>
         if args[-1] == "off":
