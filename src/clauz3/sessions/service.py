@@ -66,9 +66,11 @@ def main() -> None:
         )
         # Remote control adds its LAN listener to this server and event loop.
         remote.attach(server)
-        server.run(sockets=[listener])
-    # A running Tailscale route leaves a serve entry in tailscaled.
-    remote.release()
+        try:
+            server.run(sockets=[listener])
+        finally:
+            # A running Tailscale route leaves a serve entry in tailscaled.
+            remote.release()
 
 
 if __name__ == "__main__":

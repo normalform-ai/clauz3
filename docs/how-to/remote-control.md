@@ -90,7 +90,10 @@ the manual entry with `tailscale serve --https=443 off`.
   link-local, multicast and wildcard addresses are all refused, and so are
   addresses on virtual interfaces (VM and container bridges such as macOS's
   `bridge100`, VMware's `vmnet`, `docker0`, and VPN tunnels), which a phone
-  on your Wi-Fi can't reach. The workspace's own `127.0.0.1` listener never
+  on your Wi-Fi can't reach. The rule goes by interface name (`bridge*`,
+  `vmnet*`, `docker*`, `utun*`, `tun*`, `wg*`, …), so a Linux host whose real
+  LAN address sits on a bridge it named `bridge0` is refused too; use the
+  Tailscale route there. The workspace's own `127.0.0.1` listener never
   stops.
 - Each start mints a fresh **remote credential** (256 random bits), separate
   from the local approver key. **Stop** revokes it, signs out every phone and

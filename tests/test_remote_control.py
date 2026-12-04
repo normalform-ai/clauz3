@@ -143,7 +143,19 @@ def service() -> Iterator[Service]:
 @pytest.fixture
 def workspace(tmp_path: Path) -> Iterator[Service]:
     """The service with the browser workspace, as `clauz3 ui` runs it."""
-    config = ChatConfig(
+    with _serve(chat_config=_workspace_config(tmp_path)) as running:
+        yield running
+
+
+@pytest.fixture
+def tailscale_workspace(tmp_path: Path) -> Iterator[Service]:
+    """The workspace, with a logged-in fake Tailscale."""
+    with _serve(chat_config=_workspace_config(tmp_path), cli=FakeCli()) as running:
+        yield running
+
+
+def _workspace_config(tmp_path: Path) -> ChatConfig:
+    return ChatConfig(
         command=[sys.executable, str(ROOT / "tests/fixtures/workspace_agent.py")],
         cwd=str(EMAIL),
         bridge=[
@@ -159,8 +171,6 @@ def workspace(tmp_path: Path) -> Iterator[Service]:
         history_file=str(tmp_path / "conversations.sqlite"),
         libraries=["email"],
     )
-    with _serve(chat_config=config) as running:
-        yield running
 
 
 def _expect_closed(socket_: websockets.sync.connection.Connection) -> None:
@@ -1156,7 +1166,10 @@ def test_a_null_serve_config_means_nothing_is_served() -> None:
         running.manage("stop")
 
 
-@pytest.mark.parametrize("forwarded", ["<b>x;", "phone", "100.101.1.2, nonsense"])
+@pytest.mark.parametrize(
+    "forwarded",
+    ["<b>x;", "phone", "100.101.1.2, nonsense", "127.0.0.1", "::", "169.254.1.1"],
+)
 def test_a_forwarded_address_must_be_an_address(forwarded: str) -> None:
     with _serve(cli=FakeCli()) as running:
         httpx.post(
@@ -1218,3 +1231,88 @@ def test_the_proxy_headers_never_reach_the_app() -> None:
     (passed,) = seen
     assert passed["client"] == (TAILNET_PHONE, 0) and passed["scheme"] == "https"
     assert {k for k, _ in passed["headers"]} == {b"host"}
+
+
+# ── deciding and chatting through tailscale serve ─────────────────────────────
+
+
+def _start_tailscale(running: Service) -> tuple[str, str]:
+    """Start through Tailscale and sign a phone in: (origin, cookie)."""
+    started = httpx.post(
+        f"{running.local}/api/remote/start?via=tailscale",
+        headers={"Authorization": f"Bearer {DECIDE}"},
+        trust_env=False,
+    ).json()
+    origin = started["origin"]
+    with _through_tailscale(running) as phone:
+        signed = phone.post(
+            "/ui/remote/session",
+            json={"key": _key(started["share_url"])},
+            headers={"Origin": origin},
+        )
+    return origin, signed.cookies[APPROVER_SESSION_COOKIE]
+
+
+def test_a_phone_decides_through_tailscale() -> None:
+    with _serve(cli=FakeCli()) as running:
+        origin, cookie = _start_tailscale(running)
+        threading.Thread(
+            target=httpx.post,
+            args=(f"{running.local}/requests",),
+            kwargs={
+                "json": {"program_sha256": "abc123"},
+                "headers": {"Authorization": "Bearer submit-key"},
+                "trust_env": False,
+                "timeout": 30,
+            },
+            daemon=True,
+        ).start()
+        jar = {APPROVER_SESSION_COOKIE: cookie}
+        with _through_tailscale(running, cookies=jar) as phone:
+            for _ in range(200):
+                if phone.get("/api/requests").json():
+                    break
+                time.sleep(0.02)
+            decision = {"decision": "approved_once"}
+            url = "/api/requests/clr_abc123/decision"
+            plain = origin.replace("https://", "http://")
+            for wrong in [
+                plain,
+                "https://evil.example",
+                f"http://{LAN}:{running.port}",
+            ]:
+                refused = phone.post(url, json=decision, headers={"Origin": wrong})
+                assert refused.status_code == 403, wrong
+            accepted = phone.post(url, json=decision, headers={"Origin": origin})
+            assert accepted.status_code == 200
+            assert phone.get("/api/requests/clr_abc123").json()["status"] == "approved"
+
+
+def _tailscale_socket(
+    running: Service, origin: str, cookie: str | None
+) -> websockets.sync.client.ClientConnection:
+    headers = {"Origin": origin, "X-Forwarded-For": TAILNET_PHONE}
+    if cookie is not None:
+        headers["Cookie"] = f"{APPROVER_SESSION_COOKIE}={cookie}"
+    return websockets.sync.client.connect(
+        f"ws://{TAILNET}:{running.port}/api/chat/acp",
+        sock=socket.create_connection(("127.0.0.1", running.lan_ports[-1])),
+        additional_headers=headers,
+        open_timeout=10,
+    )
+
+
+def test_a_phone_chat_socket_works_through_tailscale(
+    tailscale_workspace: Service,
+) -> None:
+    origin, cookie = _start_tailscale(tailscale_workspace)
+    with _tailscale_socket(tailscale_workspace, origin, cookie) as socket_:
+        assert socket_.recv(timeout=10)
+    plain = origin.replace("https://", "http://")
+    for headers in [(plain, cookie), (origin, None)]:
+        with (
+            _tailscale_socket(tailscale_workspace, *headers) as refused,
+            pytest.raises(ConnectionClosed),
+        ):
+            refused.recv(timeout=10)
+        assert refused.close_code == 1008

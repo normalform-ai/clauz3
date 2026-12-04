@@ -354,8 +354,9 @@ class Route:
     connection then comes from tailscaled on loopback, which names the phone
     in ``X-Forwarded-For``.
 
-    >>> Route("tailscale", "mac.tail1234.ts.net", "https://mac.tail1234.ts.net:8765").authority
-    'mac.tail1234.ts.net:8765'
+    >>> route = Route("tailscale", "mac.ts.net", "https://mac.ts.net:8765")
+    >>> route.authority, route.behind_proxy
+    ('mac.ts.net:8765', True)
     """
 
     via: str
@@ -730,7 +731,9 @@ class RemoteGate:
             # which is why the docs say so and the terminal shows no QR.
             forwarded = b",".join(v for k, v in headers if k == b"x-forwarded-for")
             client = forwarded.decode("latin-1").rpartition(",")[2].strip()
-            if _refusal(client) == "not a numeric address" or not client:
+            # Any tailnet address (CGNAT 100.x or a ULA), never a loopback,
+            # wildcard, link-local or multicast value or free text.
+            if _refusal(client) not in {None, "not a private address"}:
                 await _refuse(scope, receive, send, 403, "use the local workspace")
                 return
             headers = [(k, v) for k, v in headers if k not in _PROXY_HEADERS]

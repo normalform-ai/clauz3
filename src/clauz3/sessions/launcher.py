@@ -22,6 +22,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
+from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
@@ -268,7 +269,9 @@ def _start_remote(url: str, decision: str, *, show_qr: bool, via: str = "lan") -
         headers={"Authorization": f"Bearer {decision}"},
     )
     try:
-        with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
+        # Through Tailscale the service may wait on several CLI calls.
+        timeout = 40 if via == "tailscale" else 10
+        with build_opener(ProxyHandler({})).open(request, timeout=timeout) as response:
             snapshot = json.load(response)
     except HTTPError as exc:
         detail = exc.reason
@@ -455,7 +458,7 @@ def start_session(
     tutorial: bool = False,
     approver_key_fd: int | None = None,
     max_sessions: int | None = None,
-    remote: str | None = None,
+    remote: Literal["lan", "tailscale"] | None = None,
     show_qr: bool = True,
     _resume: SessionRecord | None = None,
 ) -> int:
