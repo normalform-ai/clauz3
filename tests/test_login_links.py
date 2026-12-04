@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import uvicorn
 
@@ -172,6 +173,7 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return True
 
     monkeypatch.setattr("clauz3.approvals.login_links.open_in_browser", open_url)
+    monkeypatch.setattr("clauz3.approvals.login_links.can_open_browser", lambda: True)
     return opened
 
 
@@ -195,12 +197,25 @@ def test_cli_reports_a_missing_browser(
     server: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     save_login_url(link(server))
+    monkeypatch.setattr("clauz3.approvals.login_links.can_open_browser", lambda: False)
+    assert main(["login-url"]) == 2
+    captured = capsys.readouterr()
+    assert "login-url --print" in captured.err
+    assert "key=" not in captured.out + captured.err
+
+
+def test_cli_names_a_server_that_issued_no_ticket(
+    server: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    save_login_url(link(server))
+    monkeypatch.setattr("clauz3.approvals.login_links.can_open_browser", lambda: True)
     monkeypatch.setattr(
         "clauz3.approvals.login_links.open_in_browser", lambda url: False
     )
     assert main(["login-url"]) == 2
     captured = capsys.readouterr()
-    assert "login-url --print" in captured.err
+    assert f"server on port {server} did not issue" in captured.err
+    assert "--print" not in captured.err
     assert "key=" not in captured.out + captured.err
 
 
@@ -241,8 +256,47 @@ def test_cli_print_refuses_a_pipe(server: int) -> None:
     assert "key=" not in result.stdout + result.stderr
 
 
+@contextmanager
+def real_service(host: str = "127.0.0.1") -> Iterator[int]:
+    """A real approval service on ``host`` whose approver key is ``secret``."""
+    import uvicorn
+
+    from clauz3.approvals.service import create_approval_app
+
+    app = create_approval_app(
+        auth_token="submit",
+        decision_token="secret",
+        allowed_hosts=sorted({host, "127.0.0.1", "localhost", "::1"}),
+    )
+    listener = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+    listener.bind((host, 0))
+    listener.listen()
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(
+        target=server.run, kwargs={"sockets": [listener]}, daemon=True
+    )
+    thread.start()
+    try:
+        while not server.started:
+            time.sleep(0.01)
+        yield int(listener.getsockname()[1])
+    finally:
+        server.should_exit = True
+        thread.join(10)
+        listener.close()
+
+
+@pytest.fixture
+def service() -> Iterator[int]:
+    with real_service() as port:
+        yield port
+
+
 def test_browser_opener_cannot_write_to_the_terminal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    service: int,
 ) -> None:
     """Openers such as xdg-open quote the URL in their errors; discard them."""
     import sys
@@ -264,14 +318,67 @@ def test_browser_opener_cannot_write_to_the_terminal(
         opener.chmod(0o700)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("DISPLAY", ":0")
-    assert open_in_browser(link(8765, "secret")) is True
+    assert open_in_browser(link(service, "secret")) is True
     deadline = time.monotonic() + 30
     while not (seen.exists() and seen.read_text()):
         assert time.monotonic() < deadline, "opener did not run"
         time.sleep(0.05)
-    assert seen.read_text() == link(8765, "secret")
+    # The opener's argv (visible to ps) holds a one-time ticket, not the key.
+    opened = seen.read_text()
+    assert opened.startswith(f"http://127.0.0.1:{service}/ui/login?ticket=")
+    assert "secret" not in opened
     captured = capfd.readouterr()
     assert "secret" not in captured.out + captured.err
+    # The ticket signs in once.
+    first = httpx.get(opened, follow_redirects=False, trust_env=False)
+    assert first.status_code == 303
+    assert "clauz3_approver_session" in first.headers["set-cookie"]
+    again = httpx.get(opened, follow_redirects=False, trust_env=False)
+    assert again.status_code == 401
+
+
+def test_no_ticket_means_no_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the server cannot issue a ticket, nothing is opened: never the key."""
+    import sys
+
+    from clauz3.approvals.login_links import open_in_browser
+
+    seen = tmp_path / "seen"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("open", "xdg-open"):
+        opener = bin_dir / name
+        opener.write_text(
+            f"#!{sys.executable}\nimport sys\nopen({str(seen)!r}, 'w').write('ran')\n"
+        )
+        opener.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("DISPLAY", ":0")
+    assert open_in_browser(link(free_port(), "secret")) is False
+    time.sleep(0.2)
+    assert not seen.exists()
+
+
+def test_tickets_need_the_key_and_loopback_and_expire(
+    service: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clauz3.approvals import service as service_module
+
+    url = f"http://127.0.0.1:{service}/api/login-ticket"
+    assert httpx.post(url, trust_env=False).status_code == 401
+    wrong = {"Authorization": "Bearer submit"}
+    assert httpx.post(url, headers=wrong, trust_env=False).status_code == 401
+    right = {"Authorization": "Bearer secret"}
+    monkeypatch.setattr(service_module, "LOGIN_TICKET_SECONDS", -1.0)
+    ticket = httpx.post(url, headers=right, trust_env=False).json()["ticket"]
+    expired = httpx.get(
+        f"http://127.0.0.1:{service}/ui/login?ticket={ticket}",
+        follow_redirects=False,
+        trust_env=False,
+    )
+    assert expired.status_code == 401
 
 
 def test_no_desktop_means_no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -571,3 +678,37 @@ def _saved(port: int) -> str:
     path = login_links_dir() / f"{port}.url"
     assert mode(path) == 0o600
     return path.read_text().strip()
+
+
+def test_an_ipv6_loopback_server_issues_tickets() -> None:
+    from clauz3.approvals.login_links import http_origin, ticket_link
+
+    with real_service("::1") as port:
+        ticket = ticket_link(http_origin("::1", port) + "/ui/login?key=secret")
+    assert ticket is not None
+    assert ticket.startswith(f"http://[::1]:{port}/ui/login?ticket=")
+
+
+@pytest.mark.parametrize(
+    ("server", "client", "status"),
+    [
+        ("10.0.0.5", "10.0.0.5", 200),  # this computer, on its bound address
+        ("10.0.0.5", "10.0.0.9", 403),  # another machine
+    ],
+)
+def test_tickets_are_issued_to_this_computer_only(
+    server: str, client: str, status: int
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from clauz3.approvals.service import create_approval_app
+
+    app = create_approval_app(
+        auth_token="submit",
+        decision_token="secret",
+        allowed_hosts=["127.0.0.1", server],
+    )
+    response = TestClient(
+        app, base_url=f"http://{server}:8765", client=(client, 50000)
+    ).post("/api/login-ticket", headers={"Authorization": "Bearer secret"})
+    assert response.status_code == status

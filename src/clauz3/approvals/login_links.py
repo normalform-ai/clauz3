@@ -32,7 +32,7 @@ import sys
 from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from clauz3.libraries.discovery import global_library_root
@@ -118,7 +118,13 @@ def hand_off_key(
 
 
 def open_in_browser(url: str) -> bool:
-    """Hand ``url`` to the desktop's browser opener; whether one was started.
+    """Open a sign-in link in the desktop's browser; whether one was started.
+
+    The opener's command line is visible to other processes (``ps``), so a
+    ``/ui/login?key=…`` link is never put there. The running server is asked
+    for a one-time ticket (:func:`ticket_link`) and the browser opens
+    ``/ui/login?ticket=…``: one sign-in, valid for a minute. If no ticket can
+    be had, nothing is opened and this returns ``False``.
 
     Python's ``webbrowser`` would let the opener write to this terminal (as
     ``xdg-open`` does when no browser is configured, quoting the URL) and
@@ -129,6 +135,11 @@ def open_in_browser(url: str) -> bool:
     command = browser_command(url, sys.platform, os.environ)
     if command is None or shutil.which(command[0]) is None:
         return False
+    if _key(url):
+        ticket = ticket_link(url)
+        if ticket is None:
+            return False
+        command = [*command[:-1], ticket]
     subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
@@ -137,6 +148,50 @@ def open_in_browser(url: str) -> bool:
         start_new_session=True,
     )
     return True
+
+
+def ticket_link(url: str) -> str | None:
+    """A one-time ``/ui/login?ticket=…`` link for the server ``url`` names.
+
+    Asks the server, on loopback with the approver key as a bearer; the key
+    travels only in that request's header. ``None`` if the server is
+    unreachable or refuses (an old server, say). Never raises for that, and
+    never returns the key.
+    """
+    parts = urlsplit(url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    request = Request(
+        f"{origin}/api/login-ticket",
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {_key(url)}",
+            # As in _serving: the allow-list always has 127.0.0.1, and its
+            # host check cannot parse a bracketed IPv6 Host header.
+            "Host": f"127.0.0.1:{_port(url)}",
+        },
+    )
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
+            payload = json.loads(response.read(4096))
+    except (OSError, ValueError):  # unreachable, refused, or not JSON
+        return None
+    ticket = payload.get("ticket") if isinstance(payload, dict) else None
+    return f"{origin}/ui/login?ticket={ticket}" if isinstance(ticket, str) else None
+
+
+def _key(url: str) -> str:
+    """The ``key`` query parameter of a sign-in link, or ``""``.
+
+    >>> _key("http://127.0.0.1:8765/ui/login?key=secret"), _key("http://h/ui")
+    ('secret', '')
+    """
+    return parse_qs(urlsplit(url).query).get("key", [""])[0]
+
+
+def can_open_browser() -> bool:
+    """Whether this session has a desktop browser opener to hand links to."""
+    command = browser_command("http://127.0.0.1/", sys.platform, os.environ)
+    return command is not None and shutil.which(command[0]) is not None
 
 
 def browser_command(

@@ -63,6 +63,8 @@ class Service:
             headers={"Host": f"{LAN}:{self.port}"},
             cookies=cookies,
             trust_env=False,
+            # CI and loaded hosts can be slow; a timeout here is not the test.
+            timeout=30,
         )
 
     def manage(self, action: str) -> httpx.Response:
@@ -758,3 +760,17 @@ def test_the_badge_status_omits_the_share_url(service: Service) -> None:
         f"{service.local}/api/remote?details=1", headers=bearer, trust_env=False
     )
     assert sheet.json()["share_url"].startswith(f"http://{LAN}")
+
+
+def test_a_phone_cannot_get_a_sign_in_ticket(service: Service) -> None:
+    key = _key(service.manage("start").json()["share_url"])
+    cookie = _sign_in(service, key).cookies[APPROVER_SESSION_COOKIE]
+    with service.lan(cookies={APPROVER_SESSION_COOKIE: cookie}) as phone:
+        response = phone.post(
+            "/api/login-ticket",
+            headers={
+                "Origin": f"http://{LAN}:{service.port}",
+                "Authorization": f"Bearer {DECIDE}",
+            },
+        )
+    assert response.status_code == 403

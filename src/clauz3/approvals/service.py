@@ -83,6 +83,9 @@ from clauz3.libraries.mock_metadata import mock_declarations
 if TYPE_CHECKING:
     from clauz3.sessions.chat import ChatConfig
 
+#: How long a one-time sign-in ticket stays valid.
+LOGIN_TICKET_SECONDS = 60.0
+
 #: Default cap on how long ``POST /requests`` blocks a worker waiting for a
 #: human decision before returning 503, so unanswered requests cannot pin the
 #: server's small thread pool indefinitely.
@@ -507,16 +510,62 @@ def create_approval_app(
         _check_approver(authorization, session, request.scope)
         return {"ok": True}
 
+    # One-time sign-in tickets: ticket -> monotonic expiry.
+    login_tickets: dict[str, float] = {}
+
+    @app.post("/api/login-ticket")
+    def login_ticket(
+        request: Request, authorization: str | None = Header(default=None)
+    ) -> Response:
+        """A single-use ticket that signs a browser in, for the next minute.
+
+        The launcher and ``clauz3 login-url`` open ``/ui/login?ticket=…``
+        rather than the key link: the opener's command line is visible to
+        other processes (``ps``), and a ticket there is worth one sign-in for
+        a minute, not the approver key for the server's life. Only a loopback
+        caller holding the approver key as a bearer can ask for one.
+        """
+        # This computer only: loopback, or the address the server is bound to
+        # (a server started with --host <address> sees its own callers there).
+        client = request.client.host if request.client else None
+        server = request.scope.get("server")
+        if (
+            REMOTE_SCOPE in request.scope
+            or client is None
+            or not (client in {"127.0.0.1", "::1"} or (server and client == server[0]))
+        ):
+            raise HTTPException(403, "sign-in tickets are issued on this computer only")
+        _check_approver(authorization, None, request.scope)
+        ticket = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with condition:
+            for stale in [t for t, end in login_tickets.items() if end <= now]:
+                del login_tickets[stale]
+            login_tickets[ticket] = now + LOGIN_TICKET_SECONDS
+        return JSONResponse({"ticket": ticket}, headers={"Cache-Control": "no-store"})
+
+    def _redeem_ticket(ticket: str) -> bool:
+        with condition:
+            for known in list(login_tickets):
+                if _same_secret(ticket, known):
+                    return login_tickets.pop(known) > time.monotonic()
+        return False
+
     @app.get("/ui/login", response_model=None)
     def login(
         request: Request,
         key: str = "",
+        ticket: str = "",
     ) -> RedirectResponse | HTMLResponse:
-        # Exchange the approver token (from the operator's terminal) for an
-        # HttpOnly session cookie, then drop the key from the address bar.
+        # Exchange the approver token (from the operator's terminal) or a
+        # one-time ticket for an HttpOnly session cookie, then drop it from
+        # the address bar.
         if approver_token is None:
             return RedirectResponse("/ui", status_code=303)
-        if not key or not _same_secret(key, approver_token):
+        if ticket:
+            if not _redeem_ticket(ticket):
+                return _approver_login_required()
+        elif not key or not _same_secret(key, approver_token):
             return _approver_login_required()
         session = secrets.token_urlsafe(32)
         with condition:
@@ -1030,7 +1079,9 @@ def _install_remote_control(
 def _same_secret(given: str, expected: str) -> bool:
     # Compare as bytes: ``hmac.compare_digest`` raises on non-ASCII ``str``,
     # which would turn a crafted header, cookie, or key into a 500.
-    return hmac.compare_digest(given.encode(), expected.encode())
+    return hmac.compare_digest(
+        given.encode("utf-8", "surrogatepass"), expected.encode()
+    )
 
 
 def _approver_login_required() -> HTMLResponse:
