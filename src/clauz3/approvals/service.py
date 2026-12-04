@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import Scope
 
+from clauz3.approvals.asker import asker_from_dict, describe_asker
 from clauz3.approvals.authority import (
     ApprovalAuthorizationError,
     ApprovedLayer,
@@ -340,6 +341,9 @@ def create_approval_app(
     # started; automatic rejections still apply.
     approvals_paused = False
     workspace_generation = 0
+    # Who asked for the current turn, as the session host attests it with its
+    # approver credential (POST /api/asker); stamped on each new request.
+    current_asker: dict[str, str] | None = None
 
     def _list_requests_internal() -> list[dict[str, object]]:
         with condition:
@@ -604,6 +608,32 @@ def create_approval_app(
         with condition:
             return HTMLResponse(_render_index(records=records, order=order))
 
+    @app.post("/api/asker")
+    def set_asker(
+        payload: dict[str, object],
+        request: Request,
+        authorization: str | None = Header(default=None),
+        origin: str | None = Header(default=None),
+        session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
+    ) -> dict[str, object]:
+        """The session host attests who asked for the work that follows.
+
+        Only the approver credential may set it: the agent holds only the
+        submission token, so neither it nor its programs can claim an asker.
+        ``{"asker": null}`` clears it.
+        """
+        nonlocal current_asker
+        _check_origin(origin, request)
+        _check_approver(authorization, session, request.scope)
+        raw = payload.get("asker")
+        try:
+            asker = None if raw is None else asker_from_dict(raw).record()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with condition:
+            current_asker = asker
+        return {"asker": asker}
+
     @app.post("/requests")
     @app.post("/api/requests")
     def create_request(
@@ -714,9 +744,13 @@ def create_approval_app(
                 "request_id": request_id,
                 "status": "pending",
             }
-            # Decision state belongs to the service, never to the submitter.
+            # Decision state belongs to the service, never to the submitter,
+            # and so does the asker: only the host attests it.
             record.pop("approval", None)
             record.pop("auto_decision", None)
+            record.pop("asker", None)
+            if current_asker is not None:
+                record["asker"] = dict(current_asker)
             record.pop("library_mock_declarations", None)
             if declarations is not None:
                 record["library_mock_declarations"] = declarations
@@ -1227,6 +1261,7 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
       </div>
       <a class="request-link" href="/ui/requests/{escape(request_id)}">
         {escape(request_id)}</a>
+      {_render_asker(record.get("asker"))}
       <h3>Verified limits</h3><ul class="contract-list">{guarantees}</ul>
       {_render_notices(record)}
       {_render_mock_declarations(record.get("library_mock_declarations"))}
@@ -1243,6 +1278,13 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
         <pre>{escape(dumps(dict(record), indent=2, sort_keys=True))}</pre></details>
     </article>
     """
+
+
+def _render_asker(value: object) -> str:
+    """The host-attested asker, when the host set one."""
+    if not isinstance(value, Mapping):
+        return ""
+    return f'<p class="asker">Asked by {escape(describe_asker(value))}</p>'
 
 
 def _render_mock_declarations(value: object) -> str:
