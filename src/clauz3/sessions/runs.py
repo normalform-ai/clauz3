@@ -127,6 +127,14 @@ def deadline_message(
     )
 
 
+def _load_average() -> float | None:
+    """The one-minute load average, or None where the host cannot report it."""
+    try:
+        return os.getloadavg()[0]
+    except OSError:  # Documented: some containers expose no load average.
+        return None
+
+
 class Runs:
     def __init__(
         self, cwd: Path, roots: list[Path], *, status_file: Path | None = None
@@ -368,7 +376,7 @@ class Runs:
                     cpu_budget=self.timeout,
                     cpu_used=float(cast(float, record.get("cpu_seconds", 0.0))),
                     wall_used=time.monotonic() - started,
-                    load=os.getloadavg()[0],
+                    load=_load_average(),
                     cores=os.cpu_count(),
                 )
                 update(

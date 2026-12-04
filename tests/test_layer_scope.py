@@ -225,8 +225,10 @@ def test_legacy_alias_that_depends_on_skipped_roots_keeps_every_root(
     assert kept == roots
 
 
-def test_unnameable_roots_are_always_kept(tmp_path: Path, project: Path) -> None:
-    outside = tmp_path.parent / f"{tmp_path.name}-loose" / "trusted"
+def test_unnameable_roots_are_always_kept(
+    tmp_path_factory: pytest.TempPathFactory, project: Path
+) -> None:
+    outside = tmp_path_factory.mktemp("loose") / "trusted"
     write(outside / "effects.py", "")
     roots = [*discover_trusted_roots(import_roots=[project]), outside]
     kept = reachable_roots(BARE, trusted_roots=roots, import_roots=[project])

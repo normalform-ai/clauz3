@@ -582,3 +582,24 @@ def test_exit_code_four_after_execution_started_is_a_failure(
         assert runs.status()[0]["phase"] == "failed"
 
     asyncio.run(inspect())
+
+
+def test_deadline_message_survives_a_host_without_load_average(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: Callable[[str], None]
+) -> None:
+    def unavailable() -> tuple[float, float, float]:
+        raise OSError("Load averages are unobtainable")
+
+    monkeypatch.setattr("clauz3.sessions.runs.os.getloadavg", unavailable)
+    monkeypatch.setenv(module.PROOF_TIMEOUT_ENV, "0.3")
+    monkeypatch.setenv(module.PROOF_WALL_TIMEOUT_ENV, "0.3")
+    worker("time.sleep(10)\n")
+
+    async def inspect() -> None:
+        runs = Runs(tmp_path, [])
+        result = await asyncio.wait_for(runs.run("", ignore), 5)
+        assert runs.status()[0]["phase"] == "refused"
+        assert runs.status()[0]["deadline"] == "wall"
+        assert "machine is likely overloaded." in result
+
+    asyncio.run(inspect())
