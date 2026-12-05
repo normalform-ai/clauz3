@@ -1633,7 +1633,7 @@ def test_embedded_refuses_remote_control() -> None:
     """Only `clauz3 ui` has --remote; a library caller can still ask for both."""
     with pytest.raises(launcher.StartError, match="cannot be combined with --remote"):
         launcher.start_session(
-            agent="claude", embedded=True, approver_key_fd=3, remote=True
+            agent="claude", embedded=True, approver_key_fd=3, remote="lan"
         )
 
 

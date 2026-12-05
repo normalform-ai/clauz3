@@ -12,7 +12,7 @@ from clauz3.approvals.authority import ApprovedLayer
 from clauz3.approvals.client import APPROVAL_DECISION_TOKEN_ENV, APPROVAL_TOKEN_ENV
 from clauz3.approvals.policy import load_approval_policy
 from clauz3.approvals.profiles.store import ProfileStore
-from clauz3.approvals.remote import RemoteControl
+from clauz3.approvals.remote import RemoteAwareServer, RemoteControl
 from clauz3.approvals.service import create_approval_app
 from clauz3.libraries.discovery import global_library_root
 from clauz3.libraries.layout import expand_import_roots
@@ -57,16 +57,16 @@ def main() -> None:
         remote=remote,
     )
     with listener:
-        server = uvicorn.Server(
-            uvicorn.Config(
-                app,
-                log_level="warning",
-                access_log=False,
-            )
+        # Remote control adds its listener to this server and event loop, and
+        # stops first when the server shuts down.
+        server = RemoteAwareServer(
+            uvicorn.Config(app, log_level="warning", access_log=False), remote
         )
-        # Remote control adds its LAN listener to this server and event loop.
-        remote.attach(server)
-        server.run(sockets=[listener])
+        try:
+            server.run(sockets=[listener])
+        finally:
+            # A running Tailscale route leaves a serve entry in tailscaled.
+            remote.release()
 
 
 if __name__ == "__main__":

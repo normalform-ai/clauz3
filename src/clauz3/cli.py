@@ -237,6 +237,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     ui.add_argument(
+        "--tailscale",
+        action="store_true",
+        help=(
+            "start remote control over HTTPS on your tailnet instead, through "
+            "one `tailscale serve` entry (implies --remote; Tailscale must be "
+            "installed and logged in)"
+        ),
+    )
+    ui.add_argument(
         "--no-qr",
         action="store_true",
         help="with --remote, do not draw the sign-in QR code in this terminal",
@@ -731,7 +740,13 @@ def _start(args: argparse.Namespace) -> int:
             tutorial=getattr(args, "tutorial", False),
             approver_key_fd=args.approver_key_fd,
             max_sessions=getattr(args, "max_sessions", None),
-            remote=getattr(args, "remote", False),
+            remote=(
+                "tailscale"
+                if getattr(args, "tailscale", False)
+                else "lan"
+                if getattr(args, "remote", False)
+                else None
+            ),
             show_qr=not getattr(args, "no_qr", False),
             embedded=getattr(args, "embedded", False),
         )
