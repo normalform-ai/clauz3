@@ -536,6 +536,65 @@ def _check_bridge(
         raise StartError("MCP bridge is missing the expected session tools")
 
 
+BRIDGE_TOKEN_ENV = "CLAUZ3_BRIDGE_TOKEN"
+
+
+def _http_bridge_config(url: str, token: str) -> dict[str, object]:
+    """Claude's MCP entry for a bridge the trusted launcher runs itself.
+
+    >>> config = _http_bridge_config("http://127.0.0.1:5/mcp", "t")
+    >>> config["type"], config["headers"]
+    ('http', {'Authorization': 'Bearer t'})
+    """
+    return {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {token}"}}
+
+
+def _free_loopback_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _start_http_bridge(
+    command: list[str], *, cwd: Path, env: dict[str, str]
+) -> tuple[subprocess.Popen[bytes], tuple[str, str]]:
+    """Serve the bridge from this (trusted) process over loopback HTTP.
+
+    Started by Claude as a stdio server, the bridge and the workers that run
+    approved programs would be the agent's children, inheriting whatever
+    environment and OS sandbox the host gives the agent. Here they are the
+    launcher's children with its environment; the agent reaches the six tools
+    over HTTP with a per-session bearer token and nothing else.
+    """
+    token = secrets.token_urlsafe(32)
+    port = _free_loopback_port()
+    bridge = subprocess.Popen(
+        [*command, "--http-port", str(port)],
+        cwd=cwd,
+        env={**env, BRIDGE_TOKEN_ENV: token},
+        stdin=subprocess.DEVNULL,
+        # The agent owns the terminal; the bridge's request log must not reach it.
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + STARTUP_TIMEOUT
+    while True:
+        if bridge.poll() is not None:
+            raise StartError("MCP bridge exited before serving; agent not started")
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.25).close()
+            break
+        except OSError as exc:
+            if time.monotonic() > deadline:
+                _stop(bridge)
+                raise StartError(
+                    "MCP bridge did not start serving; agent not started"
+                ) from exc
+            time.sleep(0.05)
+    return bridge, (f"http://127.0.0.1:{port}/mcp", token)
+
+
 def _claude_command(
     executable: str,
     *,
@@ -548,17 +607,22 @@ def _claude_command(
     skills_snapshot: Path | None = None,
     session_id: str | None = None,
     resume: bool = False,
+    bridge_http: tuple[str, str] | None = None,
 ) -> list[str]:
     # Inline configuration is session-local: no project or user files to edit
     # or restore. The bridge accepts source, never a shell command or root flags.
     bridge = _session_bridge_command(cwd, roots, skills_snapshot)
     config = {
         "mcpServers": {
-            "clauz3": {
-                "command": bridge[0],
-                "args": bridge[1:],
-                "env": env,
-            }
+            "clauz3": (
+                _http_bridge_config(*bridge_http)
+                if bridge_http is not None
+                else {
+                    "command": bridge[0],
+                    "args": bridge[1:],
+                    "env": env,
+                }
+            )
         }
     }
     command = [
@@ -618,6 +682,7 @@ def start_session(
     remote: bool = False,
     show_qr: bool = True,
     embedded: bool = False,
+    bridge_outside_agent: bool = False,
     _resume: SessionRecord | None = None,
 ) -> int:
     """Start in the current directory, returning the agent's exit status.
@@ -642,6 +707,10 @@ def start_session(
             remote=remote,
         )
         host_stdin = _check_host_stdin(sys.stdin)
+    if bridge_outside_agent and (agent != "claude" or browser_ui or embedded):
+        raise StartError(
+            "--bridge-outside-agent applies to a terminal claude session only"
+        )
     try:
         providers.check_mode(agent, unrestricted, browser_ui=browser_ui)
         if approver_key_fd is not None:
@@ -782,6 +851,7 @@ def start_session(
     base_env["no_proxy"] = base_env["NO_PROXY"] = local_no_proxy(base_env)
     service: subprocess.Popen[bytes] | None = None
     harness: subprocess.Popen[bytes] | None = None
+    bridge: subprocess.Popen[bytes] | None = None
     saved_link: str | None = None
     # The terminal chat bridge reads what the operator types here, relayed
     # by this process; otherwise the service gets no input at all.
@@ -1020,6 +1090,13 @@ def start_session(
                 if _resume is None:
                     save_session(record)
                 print(f"Clauz3 session: {record.session_id}", file=sys.stderr)
+                bridge_http: tuple[str, str] | None = None
+                if bridge_outside_agent:
+                    bridge, bridge_http = _start_http_bridge(
+                        _session_bridge_command(cwd, roots, skills_snapshot),
+                        cwd=cwd,
+                        env={**base_env, **runner_env},
+                    )
                 harness = subprocess.Popen(
                     (
                         [
@@ -1043,12 +1120,15 @@ def start_session(
                             skills_snapshot=skills_snapshot,
                             session_id=record.session_id,
                             resume=_resume is not None,
+                            bridge_http=bridge_http,
                         )
                     ),
                     cwd=cwd,
+                    # With the bridge outside, the agent needs none of the
+                    # runner's credentials: it reaches the bridge over HTTP.
                     env={
                         **base_env,
-                        **runner_env,
+                        **({} if bridge_http else runner_env),
                         **AGENT_ENV,
                     },
                 )
@@ -1062,6 +1142,7 @@ def start_session(
                         pass
             finally:
                 _stop(harness)
+                _stop(bridge)
                 _stop(service)
                 if saved_link is not None:
                     forget_link(saved_link)

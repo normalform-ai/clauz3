@@ -1,4 +1,7 @@
-"""Private stdio bridge exposing only run and installed-tool discovery.
+"""Private bridge exposing only run and installed-tool discovery.
+
+It speaks stdio, or loopback HTTP behind a bearer token when the launcher
+runs it outside the agent (``--http-port``).
 
 Each run gets a fresh runner process. Source travels on stdin, never through
 a shell or a file the agent needs permission to write. Roots are fixed by the
@@ -7,6 +10,7 @@ launcher, and the tool schema provides no flags or environment overrides.
 
 import argparse
 import asyncio
+import hmac
 import json
 import os
 import socket
@@ -16,6 +20,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.fastmcp import Context, FastMCP
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from clauz3.libraries.discovery import (
     format_libraries,
@@ -135,6 +140,56 @@ def create_session_tools(
     return server
 
 
+def bearer_guard(app: ASGIApp, token: str) -> ASGIApp:
+    """Refuse every HTTP request without this session's bearer token.
+
+    >>> import asyncio
+    >>> sent = []
+    >>> async def inner(scope, receive, send):
+    ...     sent.append("inner")
+    >>> async def send(message):
+    ...     sent.append(message.get("status"))
+    >>> guarded = bearer_guard(inner, "t")
+    >>> asyncio.run(guarded({"type": "http", "headers": []}, None, send))
+    >>> asyncio.run(guarded({"type": "http",
+    ...     "headers": [(b"authorization", b"Bearer t")]}, None, send))
+    >>> sent
+    [401, None, 'inner']
+    """
+    expected = f"Bearer {token}".encode()
+
+    async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            given = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not hmac.compare_digest(given, expected):
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 401,
+                        "headers": [(b"content-type", b"text/plain")],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b"unauthorized"})
+                return
+        await app(scope, receive, send)
+
+    return guarded
+
+
+def serve_http(server: FastMCP, port: int, token: str) -> None:
+    """Serve the session tools on loopback, for an agent the launcher started."""
+    if not token:
+        raise SystemExit("CLAUZ3_BRIDGE_TOKEN is required with --http-port")
+    import uvicorn
+
+    uvicorn.run(
+        bearer_guard(server.streamable_http_app(), token),
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+    )
+
+
 if __name__ == "__main__":
     lifetime_socket = os.environ.get("CLAUZ3_SESSION_LIFETIME_SOCKET")
     if lifetime_socket:
@@ -152,6 +207,7 @@ if __name__ == "__main__":
         threading.Thread(target=disconnected, daemon=True).start()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--http-port", type=int)
     parser.add_argument("--skills-snapshot", type=Path)
     parser.add_argument("cwd", type=Path)
     parser.add_argument("roots", nargs="*", type=Path)
@@ -165,5 +221,7 @@ if __name__ == "__main__":
     server = create_session_tools(args.cwd, args.roots, skills)
     if args.check:
         print(json.dumps([tool.name for tool in asyncio.run(server.list_tools())]))
+    elif args.http_port is not None:
+        serve_http(server, args.http_port, os.environ.get("CLAUZ3_BRIDGE_TOKEN", ""))
     else:
         server.run()
