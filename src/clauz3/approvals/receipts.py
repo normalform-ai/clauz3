@@ -30,7 +30,7 @@ import binascii
 import hashlib
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -120,10 +120,15 @@ def sign_receipt(
     expires_at: float,
     nonce: str,
     consent_sha256: str,
+    asker: Mapping[str, object] | None = None,
 ) -> str:
-    """Mint a signed receipt binding an approval to a program, request, consent."""
+    """Mint a signed receipt binding an approval to a program, request, consent.
 
-    payload = {
+    ``asker`` is the host-attested asker of the request (clauz3.approvals.asker),
+    bound so a receipt says whose request was approved.
+    """
+
+    payload: dict[str, object] = {
         "request_id": request_id,
         "program_sha256": program_sha256,
         "decision": decision,
@@ -131,12 +136,24 @@ def sign_receipt(
         "nonce": nonce,
         "consent_sha256": consent_sha256,
     }
+    if asker is not None:
+        payload["asker"] = dict(asker)
     segment = _b64encode(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     )
     private = _load_private_key(signing_key_b64)
     signature = private.sign(segment.encode())
     return f"{_PREFIX}.{segment}.{_b64encode(signature)}"
+
+
+def receipt_asker(receipt: str) -> dict[str, object] | None:
+    """The asker a receipt names, unverified (verify it with ``verify_receipt``)."""
+
+    parts = receipt.split(".")
+    if len(parts) != 3 or parts[0] != _PREFIX:
+        return None
+    asker = _decode_payload(parts[1]).get("asker")
+    return dict(asker) if isinstance(asker, dict) else None
 
 
 def verify_receipt(
