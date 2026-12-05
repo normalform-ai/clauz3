@@ -58,7 +58,14 @@
       !state.conversationId || Boolean($("copy-handoff").dataset.copying);
     $("conversation-rename-current").disabled = !state.conversationId;
     const active = (state.runs || []).some(
-      (r) => !["completed", "refused", "failed", "cancelled"].includes(r.phase),
+      (r) =>
+        ![
+          "completed",
+          "refused",
+          "failed",
+          "cancelled",
+          "approval_expired",
+        ].includes(r.phase),
     );
     const ready =
       connected && state.sessionId && !state.ended && !state.stopping;
@@ -297,6 +304,7 @@
     executing: "Executing approved action",
     completed: "Completed",
     refused: "Did not execute",
+    approval_expired: "Approval expired",
     failed: "Failed",
     cancelled: "Stopped",
   };
@@ -385,7 +393,7 @@
         "phase" +
         (run.phase === "awaiting_approval"
           ? " waiting"
-          : ["failed", "refused"].includes(run.phase)
+          : ["failed", "refused", "approval_expired"].includes(run.phase)
             ? " failed"
             : "");
       const status = window.clauz3RunStatus(run);
@@ -444,7 +452,13 @@
       old = next;
     }
     const stopped =
-      ["completed", "refused", "failed", "cancelled"].includes(run.phase) ||
+      [
+        "completed",
+        "refused",
+        "failed",
+        "cancelled",
+        "approval_expired",
+      ].includes(run.phase) ||
       state.ended ||
       state.stopping;
     for (const button of old.querySelectorAll("[data-decision]"))

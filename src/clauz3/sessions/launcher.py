@@ -56,7 +56,11 @@ from clauz3.sessions.records import (
     selection_fingerprints,
     session_lease,
 )
-from clauz3.sessions.runs import PROOF_TIMEOUT_ENV, proof_timeout
+from clauz3.sessions.runs import (
+    PROOF_TIMEOUT_ENV,
+    PROOF_WALL_TIMEOUT_ENV,
+    proof_wall_timeout,
+)
 from clauz3.sessions.skills import snapshot_skills
 from clauz3.sessions.terminal_bridge import (
     TERMINAL_ATTACHED_ENV,
@@ -76,6 +80,8 @@ Use mcp__clauz3__libraries (clauz3 libraries) to list/search available libraries
 Use mcp__clauz3__status to inspect a backgrounded run. Only an explicit
 awaiting_approval phase means a pending approval request exists. A timeout or
 unresolved proof never executes; do not infer success from a long-running call.
+A proof deadline is not a disproof. approval_expired means nobody decided in
+time and nothing ran; resubmit only when the user says the approver is ready.
 This is read-only catalogue access; ask the user to install missing libraries
 and restart the session. Only the selected project libraries can execute.
 Submit Python source directly to mcp__clauz3__run (the clauz3 run command).
@@ -646,7 +652,7 @@ def start_session(
     if os.name != "posix":
         raise StartError("clauz3 start currently supports macOS and Linux")
     try:
-        proof_timeout()
+        proof_wall_timeout()  # Also checks the CPU budget it is measured against.
     except ValueError as exc:
         raise StartError(str(exc)) from exc
     executable: str | None
@@ -834,8 +840,9 @@ def start_session(
                 APPROVAL_TOKEN_ENV: submission,
                 VERIFY_KEY_ENV: verifying,
             }
-            if PROOF_TIMEOUT_ENV in base_env:
-                runner_env[PROOF_TIMEOUT_ENV] = base_env[PROOF_TIMEOUT_ENV]
+            for name in (PROOF_TIMEOUT_ENV, PROOF_WALL_TIMEOUT_ENV):
+                if name in base_env:
+                    runner_env[name] = base_env[name]
             service_env = {
                 **base_env,
                 APPROVAL_TOKEN_ENV: submission,

@@ -73,7 +73,13 @@ SESSION_TOOLS = tuple(
     f"mcp__clauz3__{name}"
     for name in ("run", "status", "tools", "libraries", "list_skills", "read_skill")
 )
-TERMINAL_PHASES = {"completed", "failed", "refused", "cancelled"}
+TERMINAL_PHASES = {
+    "completed",
+    "failed",
+    "refused",
+    "cancelled",
+    "approval_expired",
+}
 LIBRARIES_CHANGED = (
     "This conversation's libraries changed since it last ran. Its history is "
     "saved; continue with the current libraries or start a new conversation."
