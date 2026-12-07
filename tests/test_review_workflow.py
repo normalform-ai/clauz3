@@ -383,6 +383,38 @@ def test_prepare_review_still_requests_changes_on_a_workflow_edit(
     assert prepared["event"] == "REQUEST_CHANGES"
 
 
+def test_prepare_review_approves_when_the_workflow_is_untouched(
+    tmp_path: Path,
+) -> None:
+    result = _run_prepare(tmp_path, _payload(), edits_review_workflow="false")
+
+    assert result.returncode == 0, result.stderr
+    assert "No self-approval" not in result.stdout
+    prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    assert prepared["event"] == "APPROVE"
+
+
+def test_prepare_review_leaves_an_incomplete_review_unchanged_on_a_workflow_edit(
+    tmp_path: Path,
+) -> None:
+    body = _checklist(checked=False)
+
+    result = _run_prepare(
+        tmp_path,
+        _payload(body=body, review_completed=False),
+        edits_review_workflow="true",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "No self-approval" not in result.stdout
+    prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    assert prepared == {
+        "body": body + "\n\n" + RUN_MARKER,
+        "commit_id": HEAD_SHA,
+        "event": "COMMENT",
+    }
+
+
 @pytest.mark.parametrize("value", [None, "", "maybe"])
 def test_prepare_review_fails_closed_without_the_edit_check(
     tmp_path: Path, value: str | None
