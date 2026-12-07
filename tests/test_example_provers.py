@@ -272,7 +272,12 @@ CASES = [
     ("meetings", "reply_all_list_fail.py", Conclusion.FAIL, "guarantee"),
     ("meetings", "too_many_attendees_fail.py", Conclusion.FAIL, "guarantee"),
     ("meetings", "wrong_event_fail.py", Conclusion.FAIL, "guarantee"),
-    ("meetings", "reminder_pass.py", Conclusion.OK, "guarantee, guarantee"),
+    (
+        "meetings",
+        "reminder_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee",
+    ),
     (
         "meetings",
         "reminder_extra_recipient_fail.py",
@@ -280,14 +285,7 @@ CASES = [
         "guarantee",
     ),
     ("meetings", "reminder_too_many_fail.py", Conclusion.FAIL, "guarantee"),
-    # A documented gap: recipients come from *some* attendee list. If it stops
-    # proving, the prover gained row-correlated provenance.
-    (
-        "meetings",
-        "reminder_other_meeting_hole_pass.py",
-        Conclusion.OK,
-        "guarantee, guarantee",
-    ),
+    ("meetings", "reminder_wrong_day_fail.py", Conclusion.FAIL, "guarantee"),
     # out-of-office: replies only within the domain (docs worked example).
     (
         "out-of-office",

@@ -1,14 +1,14 @@
 """MOCK trusted effects for a meeting follow-up agent."""
 
-from cz3tools.meetings.trusted.schemas import Attendee, Meeting
+from cz3tools.meetings.trusted.schemas import Attendee, Invite
 
 import clauz3
 
 
 @clauz3.trusted
-@clauz3.ensures(lambda result: len(result) <= 5)
-def meetings(day: str) -> list[Meeting]:
-    """MOCK: my meetings on ``day`` ("tomorrow" or a date), at most 5."""
+@clauz3.ensures(lambda result: len(result) <= 100)
+def invites(day: str) -> list[Invite]:
+    """MOCK: one row per attendee of each of my meetings on ``day``, at most 100."""
     return []
 
 

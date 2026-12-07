@@ -6,6 +6,8 @@ class Attendee(clauz3.Row):
     email: str
 
 
-class Meeting(clauz3.Row):
-    id: str
+class Invite(clauz3.Row):
+    """One attendee of one meeting."""
+
     title: str
+    email: str
