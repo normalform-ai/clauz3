@@ -1,0 +1,13 @@
+
+trusted := "cz3tools/inbox/trusted"
+prove := "uv run clauz3 prove --trusted-root " + trusted
+# Proves each case in one process: *_pass.py must prove, *_fail.py must not.
+prove-cases := "uv run python -m clauz3._prove_cases --trusted-root " + trusted
+
+test: lint cases
+
+lint:
+    uv run clauz3 lint {{trusted}}/effects.py
+
+cases:
+    {{prove-cases}} cases/*_pass.py cases/*_fail.py

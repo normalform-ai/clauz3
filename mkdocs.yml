@@ -55,6 +55,7 @@ nav:
     - LIMS: examples/lims.md
     - Home automation: examples/home-automation.md
     - Cloud spend caps: examples/cloud.md
+    - Out-of-office replies: examples/out-of-office.md
   - How-to guides:
     - Defend against malicious repos: how-to/malware-repo-defense.md
     - Install trusted layers: how-to/install-layers.md
