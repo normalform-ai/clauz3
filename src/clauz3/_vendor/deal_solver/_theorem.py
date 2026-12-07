@@ -18,7 +18,7 @@ from ._eval_contracts import Contract, Contracts, eval_contracts
 from ._eval_expr import eval_expr
 from ._eval_stmt import eval_func
 from ._exceptions import ProveError, UnsupportedError
-from ._model import Model
+from ._model import Model, query_lengths
 from ._proxies import BoolSort
 
 
@@ -455,7 +455,7 @@ class Theorem:
                 conclusion=Conclusion.FAIL,
                 description=descr,
                 error=None,
-                example=Model(solver.model()),
+                example=Model(_fewest_rows(solver, solver.model())),
             )
         raise RuntimeError('unreachable')
 
@@ -483,3 +483,36 @@ class Theorem:
             error=None,
             example=None,
         )
+
+
+#: How many smaller total row counts ``_fewest_rows`` tries, and how long each
+#: check may take (further clamped to the proof's remaining CPU budget).
+FEWEST_ROWS_TRIES = 8
+FEWEST_ROWS_TIMEOUT_MS = 250
+
+
+def _fewest_rows(solver: z3.Solver, model: z3.ModelRef) -> z3.ModelRef:
+    """Prefer a counterexample whose query results hold the fewest rows.
+
+    The guarantee already failed, so any model of the same assertions is an
+    equally valid counterexample; this only picks one a reader can follow,
+    such as two courts both booked rather than eleven. It tries total row
+    counts upward from zero and keeps the first that is still satisfiable,
+    falling back to ``model`` when none is found within the tries.
+    """
+    lengths = query_lengths(model)
+    if not lengths:
+        return model
+    total = z3.Sum(*lengths)
+    found = model.eval(total, model_completion=True)
+    if not z3.is_int_value(found):
+        return model
+    for bound in range(min(found.as_long(), FEWEST_ROWS_TRIES)):
+        solver.push()
+        solver.add(total <= bound)
+        solver.set('timeout', proof_monitor.solver_timeout_ms(FEWEST_ROWS_TIMEOUT_MS))
+        smaller = solver.model() if solver.check() == z3.sat else None
+        solver.pop()
+        if smaller is not None:
+            return smaller
+    return model

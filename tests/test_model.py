@@ -5,8 +5,9 @@ from __future__ import annotations
 import pytest
 import z3
 
-from clauz3._vendor.deal_solver._model import Model
+from clauz3._vendor.deal_solver._model import MAX_ROWS_SHOWN, Model
 from clauz3._vendor.deal_solver._strings import string_sort, string_val
+from clauz3._vendor.deal_solver._theorem import _fewest_rows
 
 
 def test_model_renders_z3_datatype_value_without_raising() -> None:
@@ -143,3 +144,68 @@ def test_model_preserves_nonstring_primitives_and_collections() -> None:
 def test_invalid_internal_string_in_a_container_remains_printable() -> None:
     invalid = z3.Unit(z3.BitVecVal(0x110000, 21))
     assert _render(z3.Unit(invalid)) == [str(invalid)]
+
+
+def _query_model(length: int, *, constant: bool) -> z3.ModelRef:
+    """A model of a ``list[Court]`` query result, as the prover encodes it."""
+    court = z3.Datatype("cases.Court#0")
+    court.declare("mk_court", ("name", string_sort()), ("cost", z3.IntSort()))
+    court_sort = court.create()
+    rows = z3.Array("courts_result_0", z3.IntSort(), court_sort)
+    solver = z3.Solver()
+    solver.add(z3.Int("courts_result_0_len") == length)
+    if constant:
+        row = court_sort.mk_court(string_val("a"), z3.IntVal(31))
+        solver.add(rows == z3.K(z3.IntSort(), row))
+    else:
+        for i in range(length):
+            row = court_sort.mk_court(string_val(f"c{i}"), z3.IntVal(10 * i))
+            solver.add(rows[i] == row)
+    solver.add(z3.FreshInt("loop_idx") == 3)
+    assert solver.check() == z3.sat
+    return solver.model()
+
+
+def test_query_result_renders_as_its_rows() -> None:
+    """A constant array used to print as ``{}``, dropping every row."""
+    rendered = str(Model(_query_model(2, constant=True)))
+    assert rendered == (
+        "courts_result_0=[Court(name='a', cost=31), Court(name='a', cost=31)]"
+    )
+
+
+def test_query_rows_are_read_up_to_the_length() -> None:
+    rendered = dict(Model(_query_model(3, constant=False)))
+    rows = rendered["courts_result_0"]
+    assert isinstance(rows, list)
+    assert [repr(row) for row in rows] == [
+        "Court(name='c0', cost=0)",
+        "Court(name='c1', cost=10)",
+        "Court(name='c2', cost=20)",
+    ]
+    # The length is shown by the row count; fresh solver symbols are hidden.
+    assert set(rendered) == {"courts_result_0"}
+
+
+def test_long_query_results_are_truncated() -> None:
+    rows = dict(Model(_query_model(MAX_ROWS_SHOWN + 5, constant=True)))[
+        "courts_result_0"
+    ]
+    assert isinstance(rows, list)
+    assert len(rows) == MAX_ROWS_SHOWN + 1
+    assert rows[-1] is Ellipsis
+
+
+def test_fewest_rows_prefers_the_smallest_counterexample() -> None:
+    """Any model of a failed obligation is a counterexample; show a small one."""
+    n = z3.Int("courts_result_0_len")
+    rows = z3.Array("courts_result_0", z3.IntSort(), z3.IntSort())
+    solver = z3.Solver()
+    solver.add(n >= 2, n <= 20, rows[0] == 7)
+    solver.add(n == 11)
+    assert solver.check() == z3.sat
+    model = solver.model()
+    solver.reset()
+    solver.add(n >= 2, n <= 20, rows[0] == 7)
+    smaller = _fewest_rows(solver, model)
+    assert smaller.eval(n).as_long() == 2

@@ -82,6 +82,62 @@ def _decode(value: z3.ExprRef) -> object:
         return str(value)
 
 
+#: The most rows of one query result a counterexample lists.
+MAX_ROWS_SHOWN = 10
+
+
+class RowView:
+    """A query row in a counterexample, shown as ``Court(name='a', cost=31)``."""
+
+    def __init__(self, sort_name: str, fields: dict[str, object]) -> None:
+        self.sort_name = sort_name
+        self.fields = fields
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, RowView)
+            and (self.sort_name, self.fields) == (other.sort_name, other.fields)
+        )
+
+    def __repr__(self) -> str:
+        fields = ', '.join(f'{k}={v!r}' for k, v in self.fields.items())
+        return f'{self.sort_name}({fields})'
+
+
+def _row_view(value: z3.ExprRef) -> object:
+    """Show a datatype row with its field names; anything else as decoded."""
+    if not z3.is_app_of(value, z3.Z3_OP_DT_CONSTRUCTOR):
+        return _decode(value)
+    sort = value.sort()
+    constructor = value.decl()
+    index = next(
+        i for i in range(sort.num_constructors())
+        if sort.constructor(i).eq(constructor)
+    )
+    names = [sort.accessor(index, j).name() for j in range(constructor.arity())]
+    # Row sorts are named ``module.Class#serial`` (``_row._sort_name``).
+    sort_name = sort.name().rsplit('#', 1)[0].rsplit('.', 1)[-1]
+    return RowView(sort_name, {
+        name: _decode(child) for name, child in zip(names, value.children())
+    })
+
+
+def query_lengths(model: z3.ModelRef) -> list[z3.ArithRef]:
+    """The ``<result>_len`` constants of the query results in ``model``."""
+    decls = {decl.name(): decl for decl in model.decls()}
+    return [
+        decl() for name, decl in decls.items()
+        if name.endswith('_len') and _is_query_array(decls.get(name[:-4]))
+    ]
+
+
+def _is_query_array(decl: z3.FuncDeclRef | None) -> bool:
+    if decl is None or decl.arity():
+        return False
+    const = decl()
+    return z3.is_array(const) and const.domain() == z3.IntSort(const.ctx)
+
+
 class Model:
     _model: z3.ModelRef
 
@@ -89,12 +145,45 @@ class Model:
         self._model = model
 
     def __iter__(self) -> typing.Iterator[tuple[str, object]]:
-        for decl in self._model.decls():
-            name = decl.name()
+        decls = {decl.name(): decl for decl in self._model.decls()}
+        for name, decl in decls.items():
+            if '!' in name:
+                # Fresh solver-internal symbols (loop indices, stop indices,
+                # aggregate witnesses): no reader can map them to the program.
+                continue
             z3_val = self._model[decl]
             if isinstance(z3_val, z3.FuncInterp):  # pragma: no cover
                 continue
-            yield name, _decode(z3_val)
+            if name.endswith('_len') and self._query_rows(name[:-4], decls) is not None:
+                continue  # shown as the result's row count
+            rows = self._query_rows(name, decls)
+            yield name, _decode(z3_val) if rows is None else rows
+
+    def _query_rows(
+        self, name: str, decls: dict[str, z3.FuncDeclRef],
+    ) -> list[object] | None:
+        """A query result's rows ``[0, len)``, when ``name`` is one.
+
+        Trusted list[Row] returns are an Int-indexed array ``name`` beside an
+        Int ``name_len``. The array's model is often a constant (``K``) or a
+        lambda, which the generic decoder can't list, so read each row.
+        """
+        array, length = decls.get(name), decls.get(name + '_len')
+        if array is None or length is None or length.arity():
+            return None
+        if not _is_query_array(array):
+            return None
+        const = array()
+        count = self._model.eval(length(), model_completion=True)
+        if not z3.is_int_value(count):
+            return None
+        shown: list[object] = [
+            _row_view(self._model.eval(z3.Select(const, i), model_completion=True))
+            for i in range(min(count.as_long(), MAX_ROWS_SHOWN))
+        ]
+        if count.as_long() > MAX_ROWS_SHOWN:
+            shown.append(Ellipsis)
+        return shown
 
     def __bool__(self) -> bool:
         return len(self._model) != 0
