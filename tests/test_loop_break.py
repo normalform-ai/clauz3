@@ -446,3 +446,28 @@ def test_interpreter_refuses_an_unreached_nested_break(layer: Path) -> None:
             policy=build_policy(trusted_roots=[layer], import_roots=[layer.parent]),
             import_roots=[layer.parent],
         )
+
+
+def test_an_uncalled_nested_def_does_not_stop_a_proved_run(
+    layer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The prover never reads the uncalled def, so the program proves; the
+    # interpreter must not refuse it mid-run on the def's literal-loop break.
+    body = (
+        "for v in search():\n"
+        "    def unused() -> None:\n"
+        '        for n in ["a"]:\n'
+        "            break\n"
+        "    if v.deposit <= 50:\n"
+        "        book(v.name, v.deposit)\n"
+        "        break"
+    )
+    program = source(body)
+    assert prove(layer, program).proof.conclusion is Conclusion.OK
+    execute(
+        program,
+        source_name="break.py",
+        policy=build_policy(trusted_roots=[layer], import_roots=[layer.parent]),
+        import_roots=[layer.parent],
+    )
+    assert capsys.readouterr().out.splitlines() == ["book b 40"]

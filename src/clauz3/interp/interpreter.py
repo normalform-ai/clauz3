@@ -1590,7 +1590,13 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
 
     # Checked for nested loops too, before anything runs, so a nested loop's
     # break in a branch that never executes still refuses the program.
-    for loop in (node, *node.nodes_of_class(astroid.For)):
+    # Not into nested ``def``/``lambda``/``class`` bodies: the prover reads
+    # those only when they are called, so refusing them here could stop a
+    # proved program mid-run.
+    nested = node.nodes_of_class(
+        astroid.For, skip_klass=(astroid.FunctionDef, astroid.Lambda, astroid.ClassDef)
+    )
+    for loop in {id(loop): loop for loop in (node, *nested)}.values():
         refusal = static_break_refusal(loop)
         if refusal is not None:
             raise UnsupportedNode(refusal)
