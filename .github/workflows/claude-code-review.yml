@@ -10,8 +10,10 @@ name: Claude Code Review
 on:  # yamllint disable-line rule:truthy
   # Run the trusted default-branch workflow, never a PR-modified workflow file.
   # Public repositories need an Actions event policy that allows
-  # pull_request_target (https://gh.io/securely-using-pull_request_target);
-  # this repository's policy covers only this workflow file. Fork PRs are
+  # pull_request_target (https://gh.io/securely-using-pull_request_target).
+  # This repository's policy (Settings > Actions > Policies) covers only this
+  # workflow file and allowlists its events: add any new trigger below to the
+  # policy too, or its runs fail at startup. Fork PRs are
   # skipped by the job gate; review them with workflow_dispatch, which runs
   # the default-branch workflow only when dispatched without --ref (or with
   # --ref main).
