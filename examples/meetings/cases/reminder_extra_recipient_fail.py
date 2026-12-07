@@ -4,7 +4,8 @@ from cz3tools.meetings.trusted.effects import invites, send
 import clauz3
 
 
-# Also copies my manager, who is not an attendee.
+# Also copies my manager, who is not an attendee. The cap is 200, two sends
+# per invite, so only `only_invitees` fails, not the count.
 @clauz3.guarantee(cal.only_invitees())
 @clauz3.guarantee(cal.only_invites_for("tomorrow"))
 @clauz3.guarantee(cal.max_emails(200))

@@ -4,6 +4,7 @@ from cz3tools.invoices.trusted.effects import extract_invoices, pay
 import clauz3
 
 
+# No per-invoice cap: one invoice for any amount pays out, over the 500 total.
 @clauz3.guarantee(ap.only_payees(["acme", "globex"]))
 @clauz3.guarantee(ap.max_total(500))
 def main() -> None:
