@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import time
+from pathlib import Path
+
 import pytest
 import z3
 
-from clauz3._vendor.deal_solver._model import MAX_ROWS_SHOWN, MORE_ROWS, Model
+from clauz3._vendor.deal_solver import Conclusion
+from clauz3._vendor.deal_solver._model import (
+    MAX_ROWS_SHOWN,
+    MORE_ROWS,
+    Model,
+    query_lengths,
+)
 from clauz3._vendor.deal_solver._strings import string_sort, string_val
 from clauz3._vendor.deal_solver._theorem import _fewest_rows
+from clauz3.diagnostics import proof
+from clauz3.prover import prove_text
 
 
 def test_model_renders_z3_datatype_value_without_raising() -> None:
@@ -197,16 +208,82 @@ def test_long_query_results_are_truncated() -> None:
     assert repr(rows).endswith(", ...]")
 
 
+def _court_rows() -> tuple[z3.ArithRef, z3.BoolRef]:
+    """A query length, and a constraint that puts the rows in the model."""
+    court = z3.Datatype("cases.Court#1")
+    court.declare("mk_court", ("cost", z3.IntSort()))
+    court_sort = court.create()
+    rows = z3.Array("courts_result_0", z3.IntSort(), court_sort)
+    return z3.Int("courts_result_0_len"), court_sort.cost(rows[0]) == 5
+
+
 def test_fewest_rows_prefers_the_smallest_counterexample() -> None:
     """Any model of a failed obligation is a counterexample; show a small one."""
-    n = z3.Int("courts_result_0_len")
-    rows = z3.Array("courts_result_0", z3.IntSort(), z3.IntSort())
+    n, rows_known = _court_rows()
     solver = z3.Solver()
-    solver.add(n >= 2, n <= 20, rows[0] == 7)
-    solver.add(n == 11)
+    solver.add(n >= 2, n <= 20, rows_known)
+    model_solver = z3.Solver()
+    model_solver.add(n == 11, rows_known)
+    assert model_solver.check() == z3.sat
+    smaller = _fewest_rows(solver, model_solver.model())
+    assert smaller.eval(n).as_long() == 2
+
+
+def test_fewest_rows_is_skipped_once_the_budget_is_spent() -> None:
+    """Shrinking is optional; it must not turn a FAIL into a deadline."""
+    n, rows_known = _court_rows()
+    solver = z3.Solver()
+    solver.add(n >= 2, n <= 20, n == 11, rows_known)
     assert solver.check() == z3.sat
     model = solver.model()
-    solver.reset()
-    solver.add(n >= 2, n <= 20, rows[0] == 7)
-    smaller = _fewest_rows(solver, model)
-    assert smaller.eval(n).as_long() == 2
+    with proof.monitoring(proof.Monitor(time.process_time() - 1, lambda _: None)):
+        assert _fewest_rows(solver, model) is model
+
+
+def test_dict_argument_beside_a_len_name_keeps_the_generic_rendering() -> None:
+    items = z3.Array("items", z3.IntSort(), z3.IntSort())
+    solver = z3.Solver()
+    solver.add(items == z3.Store(z3.K(z3.IntSort(), z3.IntVal(0)), 1, 2))
+    solver.add(z3.Int("items_len") == -3)
+    assert solver.check() == z3.sat
+    assert dict(Model(solver.model())) == {"items": {1: 2}, "items_len": -3}
+    assert query_lengths(solver.model()) == []
+
+
+def test_failed_proof_shows_the_fewest_rows(tmp_path: Path) -> None:
+    """End to end: the prover's own encoding, FAIL kept, rows shown, two of them."""
+    root = tmp_path / "courts"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "effects.py").write_text(
+        "import clauz3\n\n\n"
+        "class Court(clauz3.Row):\n    name: str\n    cost: int\n\n\n"
+        "@clauz3.trusted\n@clauz3.ensures(lambda result: len(result) <= 10)\n"
+        "def courts() -> list[Court]:\n    return []\n\n\n"
+        "@clauz3.trusted\ndef book(name: str) -> None:\n    pass\n"
+    )
+    (root / "contracts.py").write_text(
+        "from clauz3.spec import contract, effect\n\n\n"
+        "@contract\ndef at_most(n: int):\n"
+        '    return effect("book").count() <= n\n'
+    )
+    program = (
+        "import clauz3\n"
+        "from courts.effects import courts, book\n"
+        "from courts import contracts as rules\n"
+        "@clauz3.guarantee(rules.at_most(1))\n"
+        "def main() -> None:\n"
+        "    for c in courts():\n"
+        "        if c.cost <= 30:\n"
+        "            book(c.name)\n"
+    )
+    (result,) = prove_text(program, trusted_roots=[root], import_paths=[tmp_path])
+    assert result.proof.conclusion is Conclusion.FAIL, result.proof
+    assert result.proof.example is not None
+    shown = dict(result.proof.example)
+    (rows,) = shown.values()
+    assert isinstance(rows, list)
+    assert [type(row).__name__ for row in rows] == ["RowView", "RowView"]
+    rendered = str(result.proof.example)
+    assert rendered.startswith("courts_result_") and "=[Court(name=" in rendered
+    assert "_len" not in rendered and "!" not in rendered

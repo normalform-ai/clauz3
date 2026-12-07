@@ -118,6 +118,18 @@ def phase(name: str, **fields: object) -> None:
         monitor.emit({"phase": name, **fields})
 
 
+def remaining_cpu_ms() -> int | None:
+    """The CPU budget left, in milliseconds; ``None`` when no proof is monitored.
+
+    Unlike :func:`solver_timeout_ms` this never raises, for optional work that
+    should be skipped rather than turn a finished verdict into a deadline.
+    """
+    monitor = _CURRENT.get()
+    if monitor is None:
+        return None
+    return int((monitor.cpu_deadline - time.process_time()) * 1000)
+
+
 def solver_timeout_ms(default_ms: int) -> int:
     """Clamp one solver check to the CPU budget left; refuse once it is spent."""
     monitor = _CURRENT.get()

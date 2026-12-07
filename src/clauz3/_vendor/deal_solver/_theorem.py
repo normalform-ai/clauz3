@@ -486,7 +486,7 @@ class Theorem:
 
 
 #: How many smaller total row counts ``_fewest_rows`` tries, and how long each
-#: check may take (further clamped to the proof's remaining CPU budget).
+#: check may take.
 FEWEST_ROWS_TRIES = 8
 FEWEST_ROWS_TIMEOUT_MS = 250
 
@@ -499,7 +499,14 @@ def _fewest_rows(solver: z3.Solver, model: z3.ModelRef) -> z3.ModelRef:
     such as two courts both booked rather than eleven. It tries total row
     counts upward from zero and keeps the first that is still satisfiable,
     falling back to ``model`` when none is found within the tries.
+
+    It is optional work after the verdict, so it never spends the last of a
+    monitored proof's CPU budget: when the budget left can't cover every try
+    it is skipped, and the FAIL is reported with ``model`` unchanged.
     """
+    remaining = proof_monitor.remaining_cpu_ms()
+    if remaining is not None and remaining < 2 * FEWEST_ROWS_TRIES * FEWEST_ROWS_TIMEOUT_MS:
+        return model
     lengths = query_lengths(model)
     if not lengths:
         return model
@@ -507,10 +514,10 @@ def _fewest_rows(solver: z3.Solver, model: z3.ModelRef) -> z3.ModelRef:
     found = model.eval(total, model_completion=True)
     if not z3.is_int_value(found):
         return model
+    solver.set('timeout', FEWEST_ROWS_TIMEOUT_MS)
     for bound in range(min(found.as_long(), FEWEST_ROWS_TRIES)):
         solver.push()
         solver.add(total <= bound)
-        solver.set('timeout', proof_monitor.solver_timeout_ms(FEWEST_ROWS_TIMEOUT_MS))
         smaller = solver.model() if solver.check() == z3.sat else None
         solver.pop()
         if smaller is not None:

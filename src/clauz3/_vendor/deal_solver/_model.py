@@ -136,16 +136,33 @@ def query_lengths(model: z3.ModelRef) -> list[z3.ArithRef]:
     """The ``<result>_len`` constants of the query results in ``model``."""
     decls = {decl.name(): decl for decl in model.decls()}
     return [
-        decl() for name, decl in decls.items()
-        if name.endswith('_len') and _is_query_array(decls.get(name[:-4]))
+        decls[name + '_len']() for name, decl in decls.items()
+        if _is_query_result(decl, decls.get(name + '_len'))
     ]
 
 
-def _is_query_array(decl: z3.FuncDeclRef | None) -> bool:
-    if decl is None or decl.arity():
+def _is_query_result(
+    array: z3.FuncDeclRef | None, length: z3.FuncDeclRef | None,
+) -> bool:
+    """Whether ``array``/``length`` are a trusted ``list[Row]`` return.
+
+    Matches the encoding in ``_func._materialize_query_result``: an Int-indexed
+    array of a Row datatype (sort ``module.Class#serial``, see
+    ``_row._sort_name``) beside an Int ``<name>_len``. A user's
+    ``dict[int, int]`` argument next to an ``int`` named ``<name>_len`` is not
+    one, so it keeps the generic rendering.
+    """
+    if array is None or length is None or array.arity() or length.arity():
         return False
-    const = decl()
-    return z3.is_array(const) and const.domain() == z3.IntSort(const.ctx)
+    const = array()
+    if not (z3.is_array(const) and const.domain() == z3.IntSort(const.ctx)):
+        return False
+    row_sort = const.range()
+    return (
+        isinstance(row_sort, z3.DatatypeSortRef)
+        and '#' in row_sort.name()
+        and length.range() == z3.IntSort(const.ctx)
+    )
 
 
 class Model:
@@ -164,7 +181,9 @@ class Model:
             z3_val = self._model[decl]
             if isinstance(z3_val, z3.FuncInterp):  # pragma: no cover
                 continue
-            if name.endswith('_len') and self._query_rows(name[:-4], decls) is not None:
+            if name.endswith('_len') and _is_query_result(
+                decls.get(name[:-4]), decl,
+            ):
                 continue  # shown as the result's row count
             rows = self._query_rows(name, decls)
             yield name, _decode(z3_val) if rows is None else rows
@@ -179,10 +198,9 @@ class Model:
         lambda, which the generic decoder can't list, so read each row.
         """
         array, length = decls.get(name), decls.get(name + '_len')
-        if array is None or length is None or length.arity():
+        if not _is_query_result(array, length):
             return None
-        if not _is_query_array(array):
-            return None
+        assert array is not None and length is not None
         const = array()
         count = self._model.eval(length(), model_completion=True)
         if not z3.is_int_value(count):
