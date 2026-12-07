@@ -1,4 +1,4 @@
-# Cedar
+# Cedar 
 
 [Cedar](https://www.cedarpolicy.com/) is an open-source authorization policy
 language from AWS: the "who may do what to which thing" layer, factored out of
