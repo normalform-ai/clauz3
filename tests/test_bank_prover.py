@@ -24,12 +24,19 @@ CASES = [
     ("only_account_fail.py", Conclusion.FAIL, "guarantee"),
     ("negative_amount_fail.py", Conclusion.FAIL, "assertion"),
     (
-        "pay_bill_capped_pass.py",
+        "pay_card_capped_pass.py",
         Conclusion.OK,
-        "assertion, assertion, guarantee, guarantee",
+        "assertion, assertion, guarantee, guarantee, guarantee, guarantee",
     ),
-    ("pay_bill_uncapped_fail.py", Conclusion.FAIL, "guarantee"),
-    ("pay_bill_cap_too_tight_fail.py", Conclusion.FAIL, "guarantee"),
+    (
+        "pay_card_min_pass.py",
+        Conclusion.OK,
+        "assertion, guarantee, guarantee, guarantee, guarantee",
+    ),
+    ("pay_card_uncapped_fail.py", Conclusion.FAIL, "guarantee"),
+    ("pay_card_cap_too_tight_fail.py", Conclusion.FAIL, "guarantee"),
+    ("pay_card_wrong_source_fail.py", Conclusion.FAIL, "guarantee"),
+    ("pay_card_wrong_payee_fail.py", Conclusion.FAIL, "guarantee"),
     (
         "aug_assign_loop_pass.py",
         Conclusion.OK,

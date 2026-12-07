@@ -122,15 +122,15 @@
   <g class="mono" font-size="11" fill="#d6deeb" xml:space="preserve">
     <text x="590" y="343"><tspan fill="#c792ea">import</tspan> clauz3</text>
     <text x="590" y="360"><tspan fill="#c792ea">from</tspan> tools.bank.trusted <tspan fill="#c792ea">import</tspan> contracts <tspan fill="#c792ea">as</tspan> bank</text>
-    <text x="590" y="377"><tspan fill="#c792ea">from</tspan> tools.bank.trusted.effects <tspan fill="#c792ea">import</tspan> balance, withdraw</text>
-    <text x="590" y="411" fill="#ffcb6b">@clauz3.guarantee(bank.max_spend(500))</text>
-    <text x="590" y="428" fill="#ffcb6b">@clauz3.guarantee(bank.only_account(<tspan fill="#c3e88d">"card"</tspan>))</text>
+    <text x="590" y="377"><tspan fill="#c792ea">from</tspan> tools.bank.trusted.effects <tspan fill="#c792ea">import</tspan> balance, pay</text>
+    <text x="590" y="411" fill="#ffcb6b">@clauz3.guarantee(bank.max_payment(500))</text>
+    <text x="590" y="428" fill="#ffcb6b">@clauz3.guarantee(bank.only_payee(<tspan fill="#c3e88d">"card"</tspan>))</text>
     <text x="590" y="445"><tspan fill="#c792ea">def</tspan> <tspan fill="#82aaff">main</tspan>():</text>
-    <text x="590" y="462">    owed = balance(<tspan fill="#c3e88d">"card"</tspan>)</text>
-    <text x="590" y="479">    <tspan fill="#c792ea">if</tspan> owed &gt; <tspan fill="#f78c6c">500</tspan>:</text>
-    <text x="590" y="496">        withdraw(<tspan fill="#c3e88d">"card"</tspan>, <tspan fill="#f78c6c">500</tspan>)</text>
-    <text x="590" y="513">    <tspan fill="#c792ea">else</tspan>:</text>
-    <text x="590" y="530">        withdraw(<tspan fill="#c3e88d">"card"</tspan>, owed)</text>
+    <text x="590" y="462">&#160;&#160;&#160;&#160;owed = balance(<tspan fill="#c3e88d">"card"</tspan>)</text>
+    <text x="590" y="479">&#160;&#160;&#160;&#160;<tspan fill="#c792ea">if</tspan> owed &gt; <tspan fill="#f78c6c">500</tspan>:</text>
+    <text x="590" y="496">&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;pay(<tspan fill="#c3e88d">"checking"</tspan>, <tspan fill="#c3e88d">"card"</tspan>, <tspan fill="#f78c6c">500</tspan>)</text>
+    <text x="590" y="513">&#160;&#160;&#160;&#160;<tspan fill="#c792ea">else</tspan>:</text>
+    <text x="590" y="530">&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;pay(<tspan fill="#c3e88d">"checking"</tspan>, <tspan fill="#c3e88d">"card"</tspan>, owed)</text>
   </g>
   <line x1="566" y1="578" x2="966" y2="578" stroke="#4f46e5" stroke-width="2.6" marker-end="url(#call)"/>
   <circle cx="690" cy="578" r="11" fill="#4f46e5"/>
@@ -148,16 +148,16 @@
     <text x="616" y="706">balance("card") ≥ 0   <tspan fill="#6b7280">(trusted post)</tspan></text>
     <text x="616" y="730">owed &gt; 500  →  pay 500 ≤ 500   <tspan fill="#16a34a" font-weight="bold">✓</tspan></text>
     <text x="616" y="754">owed ≤ 500  →  pay owed ≤ 500   <tspan fill="#16a34a" font-weight="bold">✓</tspan></text>
-    <text x="616" y="778">∀ w · w.account = "card"   <tspan fill="#16a34a" font-weight="bold">✓</tspan></text>
+    <text x="616" y="778">∀ p · p.payee = "card"   <tspan fill="#16a34a" font-weight="bold">✓</tspan></text>
   </g>
 
   <!-- M4: ClauZ3 -> USER: present guarantees to approve -->
   <g filter="url(#shadow)"><rect x="352" y="806" width="476" height="74" rx="12" fill="#eef2ff" stroke="#4f46e5" stroke-width="2"/></g>
   <text class="cs" x="368" y="829" font-size="13" fill="#6b7280">Approve only these — never the code:</text>
   <rect x="368" y="838" width="158" height="27" rx="13.5" fill="#ffffff" stroke="#4f46e5" stroke-width="1.5"/>
-  <text class="cs" x="447" y="857" text-anchor="middle" font-size="13.5" fill="#1e1b4b">max_spend($500)</text>
+  <text class="cs" x="447" y="857" text-anchor="middle" font-size="13.5" fill="#1e1b4b">max_payment($500)</text>
   <rect x="542" y="838" width="190" height="27" rx="13.5" fill="#ffffff" stroke="#4f46e5" stroke-width="1.5"/>
-  <text class="cs" x="637" y="857" text-anchor="middle" font-size="13.5" fill="#1e1b4b">only_account("card")</text>
+  <text class="cs" x="637" y="857" text-anchor="middle" font-size="13.5" fill="#1e1b4b">only_payee("card")</text>
   <line x1="966" y1="900" x2="193" y2="900" stroke="#4f46e5" stroke-width="2.6" marker-end="url(#call)"/>
   <circle cx="880" cy="900" r="11" fill="#4f46e5"/>
   <text class="cs" x="880" y="904" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">3</text>
@@ -180,7 +180,7 @@
   <g filter="url(#shadow)"><rect x="1058" y="970" width="294" height="96" rx="12" fill="#f5f9ff" stroke="#3776ab" stroke-width="2"/></g>
   <g class="mono" font-size="11.5" fill="#1e293b">
     <text x="1074" y="996">balance("card")  →  $420</text>
-    <text x="1074" y="1018">withdraw("card", 420) <tspan class="sym" fill="#16a34a" font-weight="bold">✓</tspan></text>
+    <text x="1074" y="1018">pay("checking", "card", 420) <tspan class="sym" fill="#16a34a" font-weight="bold">✓</tspan></text>
   </g>
   <text class="cs sym" x="1074" y="1049" font-size="13" font-weight="bold" fill="#16a34a">paid $420 · under the $500 cap ✓</text>
 
