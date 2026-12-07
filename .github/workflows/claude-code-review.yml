@@ -8,15 +8,14 @@
 name: Claude Code Review
 
 on:  # yamllint disable-line rule:truthy
-  # GitHub blocks pull_request_target on public repositories by default
-  # (https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target),
-  # so same-repository PRs use pull_request. That runs the PR's own copy of
-  # this file, so a PR that changes any workflow never gets an approval (see
-  # "Check whether the PR edits the review workflow"). Fork PRs get no secrets under
-  # pull_request and are skipped by the job gate; review them with
-  # workflow_dispatch, which runs the default-branch workflow only when
-  # dispatched without --ref (or with --ref main).
-  pull_request:
+  # Run the trusted default-branch workflow, never a PR-modified workflow file.
+  # Public repositories need an Actions event policy that allows
+  # pull_request_target (https://gh.io/securely-using-pull_request_target);
+  # this repository's policy covers only this workflow file. Fork PRs are
+  # skipped by the job gate; review them with workflow_dispatch, which runs
+  # the default-branch workflow only when dispatched without --ref (or with
+  # --ref main).
+  pull_request_target:
     types: [opened, synchronize]
   issue_comment:
     types: [created]
@@ -39,7 +38,7 @@ concurrency:
     claude-review-${{ github.repository }}-${{
       (
         (
-          github.event_name == 'pull_request' &&
+          github.event_name == 'pull_request_target' &&
           github.event.pull_request.head.repo.full_name == github.repository
         ) ||
         github.event_name == 'workflow_dispatch' ||
@@ -66,7 +65,7 @@ jobs:
     if: >-
       ${{
         (
-          github.event_name == 'pull_request' &&
+          github.event_name == 'pull_request_target' &&
           github.event.pull_request.head.repo.full_name == github.repository
         ) ||
         github.event_name == 'workflow_dispatch' ||
@@ -112,9 +111,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # Keep PR code out of the credentialed workspace; the reviewer reads
-          # it through the GitHub diff APIs. (Under pull_request this workflow
-          # file itself is the PR's copy; see the review-files step.)
+          # Keep untrusted PR content out of the credentialed workspace. The
+          # reviewer reads it through the GitHub diff APIs instead.
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
           persist-credentials: false
@@ -135,14 +133,12 @@ jobs:
           fi
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
 
-      # Under pull_request the PR's copy of this file runs, including the
-      # inline validator that derives the decision, and any workflow a PR adds
-      # receives the same secrets. A PR that changes any workflow must not be
-      # able to approve itself, so its decision is capped at COMMENT. This
-      # guard lives in the PR's copy too: a deliberate edit can remove it.
-      # Branch protection that requires a human approval for workflow changes
-      # is the real control. The submit job fails closed if this output is
-      # missing.
+      # A PR that changes any workflow, including this one and its inline
+      # validator, must not be approved by the bot: once merged it changes
+      # what runs with the repository's secrets, so a human must approve it.
+      # Such a PR's decision is capped at COMMENT. This check runs from the
+      # default branch, so the PR under review cannot remove it. The submit
+      # job fails closed if this output is missing.
       - name: Check whether the PR edits the review workflow
         id: review-files
         env:

@@ -711,9 +711,10 @@ def test_review_files_fails_without_a_file_count(tmp_path: Path) -> None:
 def test_review_workflow_wires_the_edit_check_into_the_decision() -> None:
     workflow = _workflow_text()
 
-    assert "pull_request_target:" not in workflow
-    assert "github.event_name == 'pull_request_target'" not in workflow
-    assert workflow.count("github.event_name == 'pull_request' &&") == 2
+    assert "\n  pull_request_target:\n" in workflow
+    assert "\n  pull_request:\n" not in workflow
+    assert "github.event_name == 'pull_request' &&" not in workflow
+    assert workflow.count("github.event_name == 'pull_request_target' &&") == 2
     assert (
         "edits_review_workflow: ${{ steps.review-files.outputs.edits_review_workflow }}"
     ) in workflow
