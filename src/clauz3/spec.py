@@ -1007,13 +1007,19 @@ def _promotion_bound(
             ),
         ),
     ]
-    caps = [_literal_upper_bounds(q.upper - q.lower, ctx=ctx) for q in quantifiers]
+    # A loop that can break runs ``If(stop < length, stop + 1, length)``
+    # iterations, never more than ``length``, so a cap on the source length
+    # bounds the trip count too, and that is where the givens state it.
+    spans = [
+        (q.length if q.stop is not None else q.upper) - q.lower for q in quantifiers
+    ]
+    caps = [_literal_upper_bounds(span, ctx=ctx) for span in spans]
     for combo in itertools.islice(itertools.product(*caps), _MAX_RELAXATIONS):
         k_total = 1
         within_caps = []
-        for q, cap in zip(quantifiers, combo, strict=True):
+        for span, cap in zip(spans, combo, strict=True):
             k_total *= cap
-            within_caps.append(q.upper - q.lower <= cap)
+            within_caps.append(span <= cap)
         k = z3.IntVal(k_total)
         axioms.append(
             z3.Implies(

@@ -377,7 +377,7 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
         broke = or_expr(*(brk.cond for brk in body_ctx.breaks.layer), ctx=ctx)
         _constrain_stop(quantifier, broke.expr, ctx=ctx)
         facts = [
-            _mark_at_stop(fact, quantifier, broke.expr)
+            _mark_at_stop(fact, quantifier, broke.expr, ctx=ctx)
             for fact in body_ctx.facts.layer
         ]
     else:
@@ -484,20 +484,22 @@ def _constrain_stop(quantifier, broke: z3.BoolRef, *, ctx: Context) -> None:
     ctx.given.add(types.bool(z3.Implies(stop < length, at(stop))))
 
 
-#: How long ``_mark_at_stop`` may spend showing a fact sits on the break path.
-#: An undecided check leaves the fact counted per iteration, which is sound.
+#: How long ``_mark_at_stop`` may spend showing a fact sits on the break path,
+#: further clamped to the proof's remaining CPU budget.
 AT_STOP_CHECK_TIMEOUT_MS = 2_000
 
 
-def _mark_at_stop(fact, quantifier, broke: z3.BoolRef):
+def _mark_at_stop(fact, quantifier, broke: z3.BoolRef, *, ctx: Context):
     """Mark a fact that happens only on the iteration that breaks.
 
     When the fact's condition implies the break condition at the same index,
     the fact can occur only at ``stop``: every earlier iteration does not
     break, so does not meet the condition. Aggregates then count it once, at
     ``stop``, exactly. The implication is checked without the proof's other
-    assumptions, so it is a structural fact about the body; failing to show it
-    keeps the over-approximating per-iteration count.
+    assumptions, so it is a structural fact about the body. When it doesn't
+    hold, the fact keeps the over-approximating per-iteration count. When the
+    check is undecided, the proof is refused instead, so a timeout cannot
+    surface as a counterexample.
 
     Only facts whose innermost loop is this one qualify: a fact in a loop
     nested inside the body still happens once per inner iteration.
@@ -506,10 +508,16 @@ def _mark_at_stop(fact, quantifier, broke: z3.BoolRef):
         return fact
     if len(fact.quantifiers) != 1:
         return fact
-    solver = z3.Solver()
-    solver.set("timeout", AT_STOP_CHECK_TIMEOUT_MS)
+    solver = z3.Solver(ctx=ctx.z3_ctx)
+    solver.set("timeout", proof_monitor.solver_timeout_ms(AT_STOP_CHECK_TIMEOUT_MS))
     solver.add(fact.cond.expr, z3.Not(broke))
-    if solver.check() != z3.unsat:
+    verdict = solver.check()
+    if verdict == z3.unknown:
+        raise UnsupportedError(
+            "could not decide whether an effect in a loop that can break "
+            "happens only on the breaking iteration"
+        )
+    if verdict == z3.sat:
         return fact
     return fact._replace(at_stop=True)
 

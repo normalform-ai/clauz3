@@ -59,10 +59,25 @@ def book(name: str, deposit: int) -> None:
 @clauz3.trusted
 def note(name: str) -> None:
     print("note", name)
+
+
+@clauz3.trusted
+def slot(venue: Venue, day: str) -> str:
+    return "19:00" if venue.deposit < 50 else ""
+
+
+@clauz3.trusted
+def is_open() -> bool:
+    return True
+
+
+@clauz3.trusted
+def reserve(venue: Venue, time: str, deposit: int) -> None:
+    print("reserve", venue.name, time, deposit)
 """)
     (root / "contracts.py").write_text("""from clauz3.spec import contract, effect
 
-Book = effect("book")
+Book = effect("book", "reserve")
 
 
 @contract
@@ -95,7 +110,8 @@ def each_deposit_at_most(n: int):
 def source(body: str, guarantee: str = "rules.at_most(1)", helpers: str = "") -> str:
     return (
         "import clauz3\n"
-        "from venues.effects import search, some, names, book, note\n"
+        "from venues.effects import (search, some, names, book, note, slot, "
+        "is_open, reserve, Venue)\n"
         "from venues import contracts as rules\n"
         f"{helpers}"
         f"@clauz3.guarantee({guarantee})\n"
@@ -116,6 +132,58 @@ FIRST_MATCH = (
     "        book(v.name, v.deposit)\n"
     "        break"
 )
+
+
+# The figure's shape: the break condition reads a per-iteration trusted
+# result (``slot``) and the effect takes the row itself.
+HERO = (
+    "for v in search():\n"
+    '    s = slot(v, "sat")\n'
+    '    if s != "" and v.deposit <= 50:\n'
+    "        reserve(v, s, deposit=v.deposit)\n"
+    "        break"
+)
+HERO_NO_BREAK = HERO.removesuffix("\n        break")
+GUARDED = "if is_open():\n" + "\n".join("    " + line for line in HERO.splitlines())
+GUARDED_NO_BREAK = GUARDED.removesuffix("\n            break")
+TAKE = "def take(v: Venue) -> None:\n    book(v.name, v.deposit)\n"
+HELPER = "for v in search():\n    if v.deposit <= 50:\n        take(v)\n        break"
+HELPER_NO_BREAK = HELPER.removesuffix("\n        break")
+
+
+@pytest.mark.parametrize(
+    ("body", "guarantee", "helpers", "conclusion"),
+    [
+        (HERO, "rules.at_most(1)", "", Conclusion.OK),
+        (HERO, "rules.each_deposit_at_most(50)", "", Conclusion.OK),
+        (HERO, "rules.deposits_at_most(50)", "", Conclusion.OK),
+        (HERO_NO_BREAK, "rules.at_most(1)", "", Conclusion.FAIL),
+        # The loop sits under a branch, so its stop givens are merged as
+        # ``Or(inactive, ...)``.
+        (GUARDED, "rules.at_most(1)", "", Conclusion.OK),
+        (GUARDED_NO_BREAK, "rules.at_most(1)", "", Conclusion.FAIL),
+        # The effect is emitted by an ordinary helper, then the loop breaks.
+        (HELPER, "rules.at_most(1)", TAKE, Conclusion.OK),
+        (HELPER_NO_BREAK, "rules.at_most(1)", TAKE, Conclusion.FAIL),
+        # A row-dependent sum off the break path: the source's length cap
+        # bounds the trip count, so the linear relaxation applies.
+        (
+            "for v in search():\n"
+            "    if 0 <= v.deposit and v.deposit <= 10:\n"
+            "        book(v.name, v.deposit)\n"
+            "    if v.deposit <= 5:\n"
+            "        break",
+            "rules.deposits_at_most(200)",
+            "",
+            Conclusion.OK,
+        ),
+    ],
+)
+def test_hero_guarded_and_helper_shapes(
+    layer: Path, body: str, guarantee: str, helpers: str, conclusion: Conclusion
+) -> None:
+    result = prove(layer, source(body, guarantee, helpers))
+    assert result.proof.conclusion is conclusion, result.proof
 
 
 @pytest.mark.parametrize(

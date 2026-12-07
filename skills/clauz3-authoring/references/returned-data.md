@@ -105,8 +105,9 @@ postcondition; a docstring promising a filter is not a solver constraint.
 
 Iterate the original trusted result or a direct name alias. Symbolic loops do
 not support mutating returned records/containers, reassigning outer variables,
-`continue`, or `return`. `break` is supported in a loop that isn't nested in
-another loop. An effect immediately followed by `break` in the same branch
+`continue`, or `return`. `break` is supported in a loop over a trusted
+result that isn't nested in another loop, but not over a literal list or
+`range(N)`. An effect immediately followed by `break` in the same branch
 counts at most once, so "act on the first match" can prove `count() <= 1`. A
 bound on returned rows can support bounds on effects performed once per row;
 a bound on query calls alone cannot.
