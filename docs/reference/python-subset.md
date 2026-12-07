@@ -385,6 +385,13 @@ Inside functions, the current evaluator supports:
   items. A name it does bind is not readable after the loop. Loops over literal
   sequences and `range(N)` are unrolled; these restrictions do not apply when
   they run outside a quantified loop body.
+- `break` inside a loop over a trusted query result that is not nested in
+  another loop. The loop then runs up to its first breaking iteration. An
+  effect whose condition implies the break is counted at most once, exactly.
+  A lower bound (`>=`, `>`) on a `count()` or `sum()` over the loop's other
+  effects is refused. `break` in an unrolled loop (a literal sequence or
+  `range(N)`) or in a nested loop is refused. See
+  [Stopping early with `break`](../explanation/symbolic-iteration.md#stopping-early-with-break).
 - `raise SomeException`
 - nested function definitions
 - `import`, `from ... import ...`, `global`, and `pass` as no-ops
@@ -438,6 +445,8 @@ Unsupported statements include:
 
 - `while`
 - `for` loop shapes other than the supported bounded/query forms above
+- `continue`, `return` inside a `for` loop, `for`/`else`, and `break` outside
+  the shape described above
 - `with`
 - `try` / `except` / `finally`
 - `async` / `await`

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from ._context import Context
-from ._layer import ExceptionInfo, FactInfo, ReturnInfo
+from ._layer import BreakInfo, ExceptionInfo, FactInfo, ReturnInfo
 from ._scope import Scope
 
 
 __all__ = [
+    'BreakInfo',
     'Context',
     'ExceptionInfo',
     'FactInfo',

@@ -799,6 +799,12 @@ class SumSpec:
                 base = self.selector.evaluate(row=fact.args, ctx=ctx)
 
             quantifiers = getattr(fact, "quantifiers", ())
+            if getattr(fact, "at_stop", False):
+                total = total.m_add(
+                    _at_stop_contribution(fact=fact, cond=cond, base=base, ctx=ctx),
+                    ctx=ctx,
+                )
+                continue
             if not quantifiers:
                 contrib = if_expr(cond, base, zero, ctx=ctx)
             else:
@@ -871,6 +877,38 @@ class SumSpec:
 
             total = total.m_add(contrib, ctx=ctx)
         return total, axioms
+
+
+def _at_stop_contribution(*, fact: Any, cond: Any, base: Any, ctx: Any) -> ProxySort:
+    """The exact contribution of a fact that occurs only at its loop's stop.
+
+    ``eval_for`` marks a fact ``at_stop`` when its condition implies the
+    loop's ``break``, so it can happen only on the iteration that breaks:
+    once, at ``stop``, and only when some iteration does break
+    (``stop < length``). Substituting ``stop`` for the loop index gives the
+    real term, so the result is exact and usable for lower bounds too.
+    """
+    quantifier = fact.quantifiers[-1]
+    subs = [(quantifier.bound_var, quantifier.stop)]
+    broke = types.bool(expr=quantifier.stop < quantifier.length)
+    reached = and_expr(broke, _substituted_proxy(cond, subs), ctx=ctx)
+    zero = types.int.val(0, ctx=ctx)
+    return cast(
+        ProxySort, if_expr(reached, _substituted_proxy(base, subs), zero, ctx=ctx)
+    )
+
+
+def _counted_per_iteration_after_break(facts: list[Any]) -> bool:
+    """Whether a fact is counted per iteration of a loop that can ``break``.
+
+    Such a fact's per-iteration term is an over-approximation, sound for an
+    upper bound only. See ``ComparisonSpec.solve``.
+    """
+    return any(
+        not getattr(fact, "at_stop", False)
+        and any(q.stop is not None for q in getattr(fact, "quantifiers", ()))
+        for fact in facts
+    )
 
 
 def _promotion_bound(
@@ -969,13 +1007,19 @@ def _promotion_bound(
             ),
         ),
     ]
-    caps = [_literal_upper_bounds(q.upper - q.lower, ctx=ctx) for q in quantifiers]
+    # A loop that can break runs ``If(stop < length, stop + 1, length)``
+    # iterations, never more than ``length``, so a cap on the source length
+    # bounds the trip count too, and that is where the givens state it.
+    spans = [
+        (q.length if q.stop is not None else q.upper) - q.lower for q in quantifiers
+    ]
+    caps = [_literal_upper_bounds(span, ctx=ctx) for span in spans]
     for combo in itertools.islice(itertools.product(*caps), _MAX_RELAXATIONS):
         k_total = 1
         within_caps = []
-        for q, cap in zip(quantifiers, combo, strict=True):
+        for span, cap in zip(spans, combo, strict=True):
             k_total *= cap
-            within_caps.append(q.upper - q.lower <= cap)
+            within_caps.append(span <= cap)
         k = z3.IntVal(k_total)
         axioms.append(
             z3.Implies(
@@ -1064,6 +1108,19 @@ class ComparisonSpec(ContractSpec):
     right: Any
 
     def solve(self, *, ctx: Any) -> BoolSort:
+        if self.op in (">=", ">") and _counted_per_iteration_after_break(
+            self.left.relation.facts(ctx)
+        ):
+            # A loop that can break runs only up to its first breaking
+            # iteration, and that iteration runs only the statements before
+            # the break. Facts off the break path are counted with the
+            # per-iteration term, an over-approximation that is not
+            # established as sound for lower bounds, so refuse instead.
+            raise UnsupportedError(
+                "a lower bound (>= or >) on a count or sum over effects in a "
+                "for-loop that can break is not supported, except for effects "
+                "that occur only on the breaking iteration"
+            )
         left, axioms = self.left.value_with_axioms(ctx=ctx)
         result = self._compare(left, _as_proxy(self.right, ctx=ctx), ctx=ctx)
         if not axioms:
@@ -1283,7 +1340,9 @@ class LambdaSpec:
         # state must not short-circuit a pure predicate. These predicates are
         # encoded after the theorem's ordinary exception checks, so a possible
         # new error must refuse here rather than append an unchecked exception.
-        predicate_ctx = ctx.make_child().evolve(returns=Layer(), exceptions=Layer())
+        predicate_ctx = ctx.make_child().evolve(
+            returns=Layer(), exceptions=Layer(), breaks=Layer()
+        )
         result = _ExpressionCompiler(
             arg_name=self.arg_name,
             row=row,

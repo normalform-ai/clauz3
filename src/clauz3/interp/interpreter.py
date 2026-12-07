@@ -141,6 +141,10 @@ class _Return(Exception):  # noqa: N818 - control flow, not an error
         self.value = value
 
 
+class _Break(Exception):  # noqa: N818 - control flow, not an error
+    """Exit from the innermost enclosing ``for`` loop."""
+
+
 @dataclass
 class Frame:
     """Per-call interpreter state."""
@@ -1561,21 +1565,41 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
             "tuple unpacking in a for-loop target is not in the proved subset",
         )
     for statement in node.body:
-        jumps = (astroid.Return, astroid.Break, astroid.Continue)
+        jumps = (astroid.Return, astroid.Continue)
         for inner in (statement, *statement.nodes_of_class(jumps)):
             if isinstance(inner, jumps):
-                # ``eval_for`` walks the body and refuses Break/Continue/Return.
+                # ``eval_for`` walks the body and refuses Continue/Return.
                 # Here a ``_Return`` would propagate out of the loop and be
                 # absorbed by ``call``, running control flow the proof never
                 # considered.
-                # ``eval_for`` walks the body and refuses all three
-                # *statically*, before evaluating anything. Refusing them only
-                # when reached would let a branch that never executes change
-                # whether a program runs at all.
+                # ``eval_for`` walks the body and refuses both *statically*,
+                # before evaluating anything. Refusing them only when reached
+                # would let a branch that never executes change whether a
+                # program runs at all.
                 raise UnsupportedNode(
                     f"{type(inner).__name__.lower()} inside a for-loop is not "
                     "in the proved subset",
                 )
+    # ``break`` runs as in Python. The syntactic part of the prover's check
+    # (``static_break_refusal``: nested loops, literal sequences, range(N)) is
+    # applied here too, before anything runs. The prover also refuses breaks it
+    # can only see by evaluating (a breaking loop in a helper called from a
+    # quantified loop, a break over a non-query iterable); those programs never
+    # prove, so ``clauz3 run`` never reaches them.
+    from clauz3._vendor.deal_solver._eval_stmt import static_break_refusal
+
+    # Checked for nested loops too, before anything runs, so a nested loop's
+    # break in a branch that never executes still refuses the program.
+    # Not into nested ``def``/``lambda``/``class`` bodies: the prover reads
+    # those only when they are called, so refusing them here could stop a
+    # proved program mid-run.
+    nested = node.nodes_of_class(
+        astroid.For, skip_klass=(astroid.FunctionDef, astroid.Lambda, astroid.ClassDef)
+    )
+    for loop in {id(loop): loop for loop in (node, *nested)}.values():
+        refusal = static_break_refusal(loop)
+        if refusal is not None:
+            raise UnsupportedNode(refusal)
     iterable = eval_expr(node.iter, frame)
     if not isinstance(iterable, (list, tuple, set, frozenset, str)):
         raise UnsupportedNode(
@@ -1584,8 +1608,25 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
     for item in list(iterable):
         frame.step()
         _assign_to(node.target, item, frame)
-        for stmt in node.body:
-            eval_stmt(stmt, frame)
+        try:
+            for stmt in node.body:
+                eval_stmt(stmt, frame)
+        except _Break:
+            break
+
+
+@eval_stmt.register(astroid.Break)
+def _stmt_break(node: astroid.Break, frame: Frame) -> None:
+    from clauz3._vendor.deal_solver._eval_stmt import (
+        BREAK_OUTSIDE_LOOP,
+        break_has_own_loop,
+    )
+
+    # The prover refuses the same break, so a ``_Break`` never escapes a call
+    # into the caller's loop.
+    if not break_has_own_loop(node):
+        raise UnsupportedNode(BREAK_OUTSIDE_LOOP)
+    raise _Break
 
 
 @eval_stmt.register(astroid.Assert)
