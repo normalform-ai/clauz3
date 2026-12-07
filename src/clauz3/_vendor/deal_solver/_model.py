@@ -86,14 +86,14 @@ def _decode(value: z3.ExprRef) -> object:
 MAX_ROWS_SHOWN = 10
 
 
-class _MoreRows:
-    """Marks a truncated row list; shown as ``...``."""
+class MoreRows:
+    """Ends a truncated row list; shown as ``... (25 rows)``."""
+
+    def __init__(self, total: int) -> None:
+        self.total = total
 
     def __repr__(self) -> str:
-        return '...'
-
-
-MORE_ROWS = _MoreRows()
+        return f'... ({self.total} rows)'
 
 
 class RowView:
@@ -134,35 +134,42 @@ def _row_view(value: z3.ExprRef) -> object:
 
 def query_lengths(model: z3.ModelRef) -> list[z3.ArithRef]:
     """The ``<result>_len`` constants of the query results in ``model``."""
-    decls = {decl.name(): decl for decl in model.decls()}
-    return [
-        decls[name + '_len']() for name, decl in decls.items()
-        if _is_query_result(decl, decls.get(name + '_len'))
-    ]
+    return [length() for length in _query_results(model).values()]
 
 
-def _is_query_result(
-    array: z3.FuncDeclRef | None, length: z3.FuncDeclRef | None,
-) -> bool:
-    """Whether ``array``/``length`` are a trusted ``list[Row]`` return.
+def _query_results(model: z3.ModelRef) -> dict[int, z3.FuncDeclRef]:
+    """Each trusted ``list[Row]`` return in ``model``: array decl id -> its length.
 
     Matches the encoding in ``_func._materialize_query_result``: an Int-indexed
     array of a Row datatype (sort ``module.Class#serial``, see
-    ``_row._sort_name``) beside an Int ``<name>_len``. A user's
-    ``dict[int, int]`` argument next to an ``int`` named ``<name>_len`` is not
-    one, so it keeps the generic rendering.
+    ``_row._sort_name``) beside an Int constant ``<name>_len``. Pairing is by
+    name *and* sort, so a same-named constant of another sort (a scalar
+    ``search_result_0`` next to a query's) is left alone, and a user's
+    ``dict[int, int]`` argument next to an ``int`` named ``<name>_len`` keeps
+    the generic rendering.
     """
-    if array is None or length is None or array.arity() or length.arity():
-        return False
-    const = array()
-    if not (z3.is_array(const) and const.domain() == z3.IntSort(const.ctx)):
-        return False
-    row_sort = const.range()
-    return (
-        isinstance(row_sort, z3.DatatypeSortRef)
-        and '#' in row_sort.name()
-        and length.range() == z3.IntSort(const.ctx)
-    )
+    decls = model.decls()
+    lengths = {
+        decl.name(): decl for decl in decls
+        if not decl.arity() and decl.range() == z3.IntSort(decl.ctx)
+        and decl.name().endswith('_len')
+    }
+    found = {}
+    for decl in decls:
+        if decl.arity():
+            continue
+        const = decl()
+        if not (z3.is_array(const) and const.domain() == z3.IntSort(const.ctx)):
+            continue
+        row_sort = const.range()
+        length = lengths.get(decl.name() + '_len')
+        if (
+            length is not None
+            and isinstance(row_sort, z3.DatatypeSortRef)
+            and '#' in row_sort.name()
+        ):
+            found[decl.get_id()] = length
+    return found
 
 
 class Model:
@@ -172,45 +179,41 @@ class Model:
         self._model = model
 
     def __iter__(self) -> typing.Iterator[tuple[str, object]]:
-        decls = {decl.name(): decl for decl in self._model.decls()}
-        for name, decl in decls.items():
+        queries = _query_results(self._model)
+        shown_as_rows = {length.get_id() for length in queries.values()}
+        for decl in self._model.decls():
+            name = decl.name()
             if '!' in name:
                 # Fresh solver-internal symbols (loop indices, stop indices,
                 # aggregate witnesses): no reader can map them to the program.
                 continue
+            if decl.get_id() in shown_as_rows:
+                continue  # shown as the result's row count
             z3_val = self._model[decl]
             if isinstance(z3_val, z3.FuncInterp):  # pragma: no cover
                 continue
-            if name.endswith('_len') and _is_query_result(
-                decls.get(name[:-4]), decl,
-            ):
-                continue  # shown as the result's row count
-            rows = self._query_rows(name, decls)
-            yield name, _decode(z3_val) if rows is None else rows
+            length = queries.get(decl.get_id())
+            if length is None:
+                yield name, _decode(z3_val)
+            else:
+                yield name, self._query_rows(decl, length)
 
     def _query_rows(
-        self, name: str, decls: dict[str, z3.FuncDeclRef],
-    ) -> list[object] | None:
-        """A query result's rows ``[0, len)``, when ``name`` is one.
+        self, array: z3.FuncDeclRef, length: z3.FuncDeclRef,
+    ) -> list[object]:
+        """A query result's rows ``[0, len)``.
 
-        Trusted list[Row] returns are an Int-indexed array ``name`` beside an
-        Int ``name_len``. The array's model is often a constant (``K``) or a
-        lambda, which the generic decoder can't list, so read each row.
+        The array's model is often a constant (``K``) or a lambda, which the
+        generic decoder can't list, so read each row.
         """
-        array, length = decls.get(name), decls.get(name + '_len')
-        if not _is_query_result(array, length):
-            return None
-        assert array is not None and length is not None
+        count = self._model.eval(length(), model_completion=True).as_long()
         const = array()
-        count = self._model.eval(length(), model_completion=True)
-        if not z3.is_int_value(count):
-            return None
         shown: list[object] = [
             _row_view(self._model.eval(z3.Select(const, i), model_completion=True))
-            for i in range(min(count.as_long(), MAX_ROWS_SHOWN))
+            for i in range(min(count, MAX_ROWS_SHOWN))
         ]
-        if count.as_long() > MAX_ROWS_SHOWN:
-            shown.append(MORE_ROWS)
+        if count > MAX_ROWS_SHOWN:
+            shown.append(MoreRows(count))
         return shown
 
     def __bool__(self) -> bool:

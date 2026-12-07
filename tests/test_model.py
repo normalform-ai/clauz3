@@ -12,8 +12,8 @@ from clauz3._vendor.deal_solver import Conclusion
 from clauz3._vendor.deal_solver import _theorem as theorem
 from clauz3._vendor.deal_solver._model import (
     MAX_ROWS_SHOWN,
-    MORE_ROWS,
     Model,
+    MoreRows,
     query_lengths,
 )
 from clauz3._vendor.deal_solver._strings import string_sort, string_val
@@ -205,8 +205,9 @@ def test_long_query_results_are_truncated() -> None:
     ]
     assert isinstance(rows, list)
     assert len(rows) == MAX_ROWS_SHOWN + 1
-    assert rows[-1] is MORE_ROWS
-    assert repr(rows).endswith(", ...]")
+    assert isinstance(rows[-1], MoreRows)
+    # The count stays visible although ``courts_result_0_len`` is hidden.
+    assert repr(rows).endswith(f", ... ({MAX_ROWS_SHOWN + 5} rows)]")
 
 
 def _court_rows() -> tuple[z3.ArithRef, z3.BoolRef]:
@@ -303,3 +304,18 @@ def test_a_model_of_only_hidden_symbols_is_falsy() -> None:
     model = Model(solver.model())
     assert not model
     assert str(model) == ""
+
+
+def test_same_named_scalar_and_query_result_are_both_shown() -> None:
+    """Two libraries' ``search`` can mint a scalar and a query ``search_result_0``."""
+    model = _query_model(2, constant=True)
+    solver = z3.Solver()
+    for decl in model.decls():
+        if decl.arity() == 0:
+            solver.add(decl() == model[decl])
+    solver.add(z3.Int("courts_result_0") == 4)
+    assert solver.check() == z3.sat
+    shown = list(Model(solver.model()))
+    assert ("courts_result_0", 4) in shown
+    (rows,) = [value for name, value in shown if isinstance(value, list)]
+    assert [repr(row) for row in rows] == ["Court(name='a', cost=31)"] * 2
