@@ -1584,9 +1584,12 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
     # others statically too, with the prover's own check.
     from clauz3._vendor.deal_solver._eval_stmt import static_break_refusal
 
-    refusal = static_break_refusal(node)
-    if refusal is not None:
-        raise UnsupportedNode(refusal)
+    # Checked for nested loops too, before anything runs, so a nested loop's
+    # break in a branch that never executes still refuses the program.
+    for loop in (node, *node.nodes_of_class(astroid.For)):
+        refusal = static_break_refusal(loop)
+        if refusal is not None:
+            raise UnsupportedNode(refusal)
     iterable = eval_expr(node.iter, frame)
     if not isinstance(iterable, (list, tuple, set, frozenset, str)):
         raise UnsupportedNode(
@@ -1604,6 +1607,15 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
 
 @eval_stmt.register(astroid.Break)
 def _stmt_break(node: astroid.Break, frame: Frame) -> None:
+    from clauz3._vendor.deal_solver._eval_stmt import (
+        BREAK_OUTSIDE_LOOP,
+        break_has_own_loop,
+    )
+
+    # The prover refuses the same break, so a ``_Break`` never escapes a call
+    # into the caller's loop.
+    if not break_has_own_loop(node):
+        raise UnsupportedNode(BREAK_OUTSIDE_LOOP)
     raise _Break
 
 

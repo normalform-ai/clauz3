@@ -367,3 +367,82 @@ def test_interpreter_refuses_the_same_breaks_statically(layer: Path, body: str) 
             policy=build_policy(trusted_roots=[layer], import_roots=[layer.parent]),
             import_roots=[layer.parent],
         )
+
+
+STOP = "def stop() -> None:\n    break\n"
+
+# A break with no for-loop around it in its own function. Python's parser
+# accepts these (only compile() rejects them), and neither side compiles.
+STRAY_BREAKS = [
+    ("break\nbook('a', 0)", ""),
+    ("for v in some():\n    stop()\n    book(v.name, v.deposit)", STOP),
+    (
+        "for v in some():\n    def inner() -> None:\n        break\n"
+        "    inner()\n    book(v.name, v.deposit)",
+        "",
+    ),
+]
+
+
+@pytest.mark.parametrize(("body", "helpers"), STRAY_BREAKS)
+def test_break_outside_its_own_loop_is_refused(
+    layer: Path, body: str, helpers: str
+) -> None:
+    # Before the fix the helper's break was dropped by the prover, which then
+    # proved at_least(1), while at run time it left main's loop: no booking.
+    result = prove(layer, source(body, "rules.at_least(1)", helpers))
+    assert result.proof.conclusion is Conclusion.SKIP, result.proof
+    assert isinstance(result.proof.error, UnsupportedError)
+    assert "break outside a for-loop" in str(result.proof.error)
+
+
+@pytest.mark.parametrize(("body", "helpers"), STRAY_BREAKS)
+def test_interpreter_refuses_a_break_outside_its_own_loop(
+    layer: Path, body: str, helpers: str
+) -> None:
+    with pytest.raises(UnsupportedNode, match="break outside a for-loop"):
+        execute(
+            source(body, helpers=helpers),
+            source_name="break.py",
+            policy=build_policy(trusted_roots=[layer], import_roots=[layer.parent]),
+            import_roots=[layer.parent],
+        )
+
+
+FIRST = (
+    "def first() -> None:\n"
+    "    for v in search():\n"
+    "        if v.deposit <= 50:\n"
+    "            book(v.name, v.deposit)\n"
+    "            break\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("helpers", "guarantee", "conclusion"),
+    [
+        # The helper owns the breaking loop; at_stop survives the return.
+        (FIRST, "rules.at_most(1)", Conclusion.OK),
+        (FIRST, "rules.deposits_at_most(50)", Conclusion.OK),
+        (FIRST.replace("            break\n", ""), "rules.at_most(1)", Conclusion.FAIL),
+    ],
+)
+def test_helper_owned_breaking_loop_counts_once(
+    layer: Path, helpers: str, guarantee: str, conclusion: Conclusion
+) -> None:
+    result = prove(layer, source("first()", guarantee, helpers))
+    assert result.proof.conclusion is conclusion, result.proof
+
+
+def test_interpreter_refuses_an_unreached_nested_break(layer: Path) -> None:
+    body = (
+        "for v in search():\n    if v.deposit < 0:\n"
+        "        for w in search():\n            break"
+    )
+    with pytest.raises(UnsupportedNode, match="nested for-loop"):
+        execute(
+            source(body),
+            source_name="break.py",
+            policy=build_policy(trusted_roots=[layer], import_roots=[layer.parent]),
+            import_roots=[layer.parent],
+        )

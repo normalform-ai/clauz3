@@ -235,8 +235,21 @@ def _get_all_bases(node) -> typing.Iterator[str]:
 @eval_stmt.register(astroid.Break)
 def eval_break(node: astroid.Break, ctx: Context) -> None:
     # ``eval_for`` admits this only in a loop over a trusted query result,
-    # and consumes the breaks of its own body.
+    # and consumes the breaks of its own body. A break with no ``for`` around
+    # it in its own function would otherwise be recorded on a layer nobody
+    # reads (a helper's context is discarded at return), while at run time it
+    # would leave whichever loop called the helper.
+    if not break_has_own_loop(node):
+        raise UnsupportedError(BREAK_OUTSIDE_LOOP)
     ctx.breaks.add(BreakInfo(cond=ctx.interrupted.m_not(ctx=ctx)))
+
+
+BREAK_OUTSIDE_LOOP = "break outside a for-loop in the same function is not supported"
+
+
+def break_has_own_loop(node: astroid.Break) -> bool:
+    """Whether ``node`` sits in a ``for`` body within its own function."""
+    return isinstance(_enclosing_loop(node), astroid.For)
 
 
 @eval_stmt.register(astroid.Global)
@@ -451,7 +464,7 @@ def static_break_refusal(node: astroid.For) -> str | None:
     return None
 
 
-def _enclosing_loop(node: astroid.For) -> astroid.NodeNG | None:
+def _enclosing_loop(node: astroid.NodeNG) -> astroid.NodeNG | None:
     """The nearest loop around ``node`` in the same function, if any."""
     parent = node.parent
     while parent is not None and not isinstance(

@@ -271,16 +271,10 @@ class FuncSort(ProxySort):
         entry_interrupted = ctx.interrupted
         live = entry_interrupted.m_not(ctx=ctx)
         for fact in func_ctx.facts.layer:
+            # ``_replace`` keeps every other field, including ``at_stop`` from
+            # a breaking loop inside the helper.
             ctx.facts.add(
-                FactInfo(
-                    name=fact.name,
-                    markers=fact.markers,
-                    args=fact.args,
-                    cond=and_expr(live, fact.cond.m_bool(ctx=ctx), ctx=ctx),
-                    quantifiers=fact.quantifiers,
-                    result=fact.result,
-                    qualified_name=fact.qualified_name,
-                )
+                fact._replace(cond=and_expr(live, fact.cond.m_bool(ctx=ctx), ctx=ctx))
             )
         for assumption in func_ctx.given.layer:
             ctx.given.add(or_expr(entry_interrupted, assumption, ctx=ctx))
