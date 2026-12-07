@@ -214,7 +214,9 @@ class Model:
         return shown
 
     def __bool__(self) -> bool:
-        return len(self._model) != 0
+        # What is shown, not what the solver assigned: a model of only hidden
+        # solver symbols would otherwise print as ``Example: .``.
+        return any(True for _ in self)
 
     def __str__(self) -> str:
         return ', '.join(f'{k}={v!r}' for k, v in sorted(self))

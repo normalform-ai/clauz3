@@ -9,6 +9,7 @@ import pytest
 import z3
 
 from clauz3._vendor.deal_solver import Conclusion
+from clauz3._vendor.deal_solver import _theorem as theorem
 from clauz3._vendor.deal_solver._model import (
     MAX_ROWS_SHOWN,
     MORE_ROWS,
@@ -250,8 +251,13 @@ def test_dict_argument_beside_a_len_name_keeps_the_generic_rendering() -> None:
     assert query_lengths(solver.model()) == []
 
 
-def test_failed_proof_shows_the_fewest_rows(tmp_path: Path) -> None:
+def test_failed_proof_shows_the_fewest_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """End to end: the prover's own encoding, FAIL kept, rows shown, two of them."""
+    # Each shrink try is wall-clock bounded; under ``pytest -n auto`` a loaded
+    # worker could time out short of two rows, so give it room here.
+    monkeypatch.setattr(theorem, "FEWEST_ROWS_TIMEOUT_MS", 10_000)
     root = tmp_path / "courts"
     root.mkdir()
     (root / "__init__.py").write_text("")
@@ -287,3 +293,13 @@ def test_failed_proof_shows_the_fewest_rows(tmp_path: Path) -> None:
     rendered = str(result.proof.example)
     assert rendered.startswith("courts_result_") and "=[Court(name=" in rendered
     assert "_len" not in rendered and "!" not in rendered
+
+
+def test_a_model_of_only_hidden_symbols_is_falsy() -> None:
+    """So a failure doesn't print ``Example: .``."""
+    solver = z3.Solver()
+    solver.add(z3.FreshInt("loop_idx") == 3)
+    assert solver.check() == z3.sat
+    model = Model(solver.model())
+    assert not model
+    assert str(model) == ""
