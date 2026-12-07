@@ -8,8 +8,12 @@
 name: Claude Code Review
 
 on:  # yamllint disable-line rule:truthy
-  # Run the trusted default-branch workflow, never a PR-modified workflow file.
-  pull_request_target:
+  # GitHub blocks pull_request_target on public repositories by default
+  # (https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target),
+  # so same-repository PRs use pull_request. Fork PRs get no secrets under
+  # pull_request and are skipped by the job gate; review them with
+  # workflow_dispatch, which runs the default-branch workflow.
+  pull_request:
     types: [opened, synchronize]
   issue_comment:
     types: [created]
@@ -32,7 +36,7 @@ concurrency:
     claude-review-${{ github.repository }}-${{
       (
         (
-          github.event_name == 'pull_request_target' &&
+          github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
         ) ||
         github.event_name == 'workflow_dispatch' ||
@@ -59,7 +63,7 @@ jobs:
     if: >-
       ${{
         (
-          github.event_name == 'pull_request_target' &&
+          github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
         ) ||
         github.event_name == 'workflow_dispatch' ||
