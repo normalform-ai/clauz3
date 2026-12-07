@@ -1580,8 +1580,12 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
                     f"{type(inner).__name__.lower()} inside a for-loop is not "
                     "in the proved subset",
                 )
-    # ``break`` runs as in Python, in the loops the prover models: refuse the
-    # others statically too, with the prover's own check.
+    # ``break`` runs as in Python. The syntactic part of the prover's check
+    # (``static_break_refusal``: nested loops, literal sequences, range(N)) is
+    # applied here too, before anything runs. The prover also refuses breaks it
+    # can only see by evaluating (a breaking loop in a helper called from a
+    # quantified loop, a break over a non-query iterable); those programs never
+    # prove, so ``clauz3 run`` never reaches them.
     from clauz3._vendor.deal_solver._eval_stmt import static_break_refusal
 
     # Checked for nested loops too, before anything runs, so a nested loop's

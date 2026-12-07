@@ -527,7 +527,7 @@ def _mark_at_stop(fact, quantifier, broke: z3.BoolRef, *, ctx: Context):
     verdict = solver.check()
     if verdict == z3.unknown:
         raise UnsupportedError(
-            "could not decide whether an effect in a loop that can break "
+            f"could not decide whether {fact.name}() in a loop that can break "
             "happens only on the breaking iteration"
         )
     if verdict == z3.sat:

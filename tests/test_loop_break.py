@@ -359,7 +359,7 @@ def test_break_executes_like_python(
     ],
 )
 def test_interpreter_refuses_the_same_breaks_statically(layer: Path, body: str) -> None:
-    # Even an unreached break is refused, as the prover refuses it.
+    # The syntactic refusals, even of an unreached break, as the prover's.
     with pytest.raises(UnsupportedNode, match="break"):
         execute(
             source(body),
