@@ -96,11 +96,13 @@ def _run_prepare(
     payload: dict[str, Any] | None,
     *,
     raw: str | None = None,
+    edits_review_workflow: str | None = "false",
 ) -> subprocess.CompletedProcess[str]:
     """Run the payload step against a structured-output file.
 
     ``payload`` is written as JSON; ``raw`` is written verbatim instead; with
-    both ``None`` no file is created.
+    both ``None`` no file is created. ``edits_review_workflow`` is the analyze
+    job's output; ``None`` leaves it unset.
     """
 
     output = tmp_path / "review.json"
@@ -111,6 +113,9 @@ def _run_prepare(
         structured.write_text(json.dumps(payload), encoding="utf-8")
     env = os.environ.copy()
     env.pop("STRUCTURED_OUTPUT", None)
+    env.pop("EDITS_REVIEW_WORKFLOW", None)
+    if edits_review_workflow is not None:
+        env["EDITS_REVIEW_WORKFLOW"] = edits_review_workflow
     env.update(
         {
             "REVIEW_HEAD_SHA": HEAD_SHA,
@@ -343,6 +348,83 @@ def test_prepare_review_rejects_noncanonical_checklist_prefix(
     assert "checklist" in result.stderr, result.stderr
 
 
+def test_prepare_review_never_approves_an_edit_of_the_review_workflow(
+    tmp_path: Path,
+) -> None:
+    result = _run_prepare(tmp_path, _payload(), edits_review_workflow="true")
+
+    assert result.returncode == 0, result.stderr
+    assert "::notice title=No self-approval::" in result.stdout
+    prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    assert prepared["event"] == "COMMENT"
+    assert "may change, a GitHub Actions workflow" in prepared["body"]
+    assert prepared["body"].endswith(RUN_MARKER)
+
+
+def test_prepare_review_still_requests_changes_on_a_workflow_edit(
+    tmp_path: Path,
+) -> None:
+    finding = {
+        "severity": "IMPORTANT",
+        "title": "Broken gate",
+        "location": "a.py:1",
+        "details": "Fails open.",
+    }
+    body = _checklist() + "\n\n**IMPORTANT — Broken gate** — a.py:1\n\nFails open."
+
+    result = _run_prepare(
+        tmp_path,
+        _payload(body=body, findings=[finding]),
+        edits_review_workflow="true",
+    )
+
+    assert result.returncode == 0, result.stderr
+    prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    assert prepared["event"] == "REQUEST_CHANGES"
+
+
+def test_prepare_review_approves_when_the_workflow_is_untouched(
+    tmp_path: Path,
+) -> None:
+    result = _run_prepare(tmp_path, _payload(), edits_review_workflow="false")
+
+    assert result.returncode == 0, result.stderr
+    assert "No self-approval" not in result.stdout
+    prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    assert prepared["event"] == "APPROVE"
+
+
+def test_prepare_review_leaves_an_incomplete_review_unchanged_on_a_workflow_edit(
+    tmp_path: Path,
+) -> None:
+    body = _checklist(checked=False)
+
+    result = _run_prepare(
+        tmp_path,
+        _payload(body=body, review_completed=False),
+        edits_review_workflow="true",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "No self-approval" not in result.stdout
+    prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    assert prepared == {
+        "body": body + "\n\n" + RUN_MARKER,
+        "commit_id": HEAD_SHA,
+        "event": "COMMENT",
+    }
+
+
+@pytest.mark.parametrize("value", [None, "", "maybe"])
+def test_prepare_review_fails_closed_without_the_edit_check(
+    tmp_path: Path, value: str | None
+) -> None:
+    result = _run_prepare(tmp_path, _payload(), edits_review_workflow=value)
+
+    assert result.returncode != 0
+    assert "edits the review workflow" in result.stderr
+
+
 def test_prepare_review_rejects_completion_mismatch(tmp_path: Path) -> None:
     result = _run_prepare(
         tmp_path,
@@ -512,3 +594,130 @@ def test_save_review_rejects_empty_output(tmp_path: Path, output: str) -> None:
     assert result.returncode != 0
     assert "produced no structured output" in result.stdout
     assert not (tmp_path / "out" / "structured-output.json").exists()
+
+
+REVIEW_WORKFLOW_PATH = ".github/workflows/claude-code-review.yml"
+
+
+def _review_files_script() -> str:
+    workflow = _workflow_text()
+    step_start = workflow.index(
+        "      - name: Check whether the PR edits the review workflow"
+    )
+    run = "        run: |\n"
+    script_start = workflow.index(run, step_start) + len(run)
+    script_end = workflow.index("\n\n", script_start)
+    return textwrap.dedent(workflow[script_start:script_end])
+
+
+def _run_review_files(
+    tmp_path: Path,
+    files: list[dict[str, str]],
+    *,
+    total: str | int | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run the guard step with a stub ``gh`` serving the PR's files.
+
+    ``total`` is the PR's ``changed_files``; it defaults to ``len(files)``.
+    """
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    changed_files = len(files) if total is None else total
+    stub = bin_dir / "gh"
+    stub.write_text(
+        textwrap.dedent(
+            f"""\
+            #!{sys.executable}
+            import sys
+            if any(arg.endswith("/files?per_page=100") for arg in sys.argv):
+                print({json.dumps([files])!r})
+            else:
+                print({str(changed_files)!r})
+            """
+        ),
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    output = tmp_path / "github-output"
+    output.touch()
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_REPOSITORY": "owner/repo",
+            "PR_NUMBER": "7",
+        }
+    )
+    return subprocess.run(
+        ["bash", "-c", _review_files_script()],
+        check=False,
+        capture_output=True,
+        env=env,
+        text=True,
+    )
+
+
+def _edit_flag(tmp_path: Path) -> str:
+    return (tmp_path / "github-output").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("files", "edits"),
+    [
+        ([{"filename": "src/a.py"}], "false"),
+        ([{"filename": ".github/dependabot.yml"}], "false"),
+        ([{"filename": "src/a.py"}, {"filename": REVIEW_WORKFLOW_PATH}], "true"),
+        (
+            [
+                {
+                    "filename": "ci/moved.yml",
+                    "previous_filename": REVIEW_WORKFLOW_PATH,
+                }
+            ],
+            "true",
+        ),
+        ([{"filename": ".github/workflows/new.yml"}], "true"),
+    ],
+    ids=["unrelated", "other-github-file", "edited", "renamed-away", "new-workflow"],
+)
+def test_review_files_detects_workflow_edits(
+    tmp_path: Path, files: list[dict[str, str]], edits: str
+) -> None:
+    result = _run_review_files(tmp_path, files)
+
+    assert result.returncode == 0, result.stderr
+    assert _edit_flag(tmp_path) == f"edits_review_workflow={edits}\n"
+    assert ("No self-approval" in result.stdout) == (edits == "true")
+
+
+@pytest.mark.parametrize("total", [3000, 3001, 2])
+def test_review_files_caps_incomplete_listings(tmp_path: Path, total: int) -> None:
+    result = _run_review_files(tmp_path, [{"filename": "src/a.py"}], total=total)
+
+    assert result.returncode == 0, result.stderr
+    assert _edit_flag(tmp_path) == "edits_review_workflow=true\n"
+    assert "No self-approval" in result.stdout
+
+
+def test_review_files_fails_without_a_file_count(tmp_path: Path) -> None:
+    result = _run_review_files(tmp_path, [{"filename": "src/a.py"}], total="")
+
+    assert result.returncode != 0
+    assert _edit_flag(tmp_path) == ""
+
+
+def test_review_workflow_wires_the_edit_check_into_the_decision() -> None:
+    workflow = _workflow_text()
+
+    assert "pull_request_target:" not in workflow
+    assert "github.event_name == 'pull_request_target'" not in workflow
+    assert workflow.count("github.event_name == 'pull_request' &&") == 2
+    assert (
+        "edits_review_workflow: ${{ steps.review-files.outputs.edits_review_workflow }}"
+    ) in workflow
+    assert (
+        "EDITS_REVIEW_WORKFLOW: "
+        "${{ needs.analyze_review.outputs.edits_review_workflow }}"
+    ) in workflow
