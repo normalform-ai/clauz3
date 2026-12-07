@@ -261,7 +261,12 @@ CASES = [
     ("invoices", "no_cap_fail.py", Conclusion.FAIL, "guarantee"),
     ("invoices", "unknown_vendor_fail.py", Conclusion.FAIL, "guarantee"),
     # meetings: follow-up emails to an event's attendees (hero candidate C).
-    ("meetings", "follow_up_pass.py", Conclusion.OK, "guarantee, guarantee, guarantee"),
+    (
+        "meetings",
+        "follow_up_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee, guarantee",
+    ),
     (
         "meetings",
         "only_event_pass.py",

@@ -7,6 +7,7 @@ import clauz3
 
 @clauz3.trusted
 @clauz3.ensures(lambda result: len(result) <= 20)
+@clauz3.mock
 def extract_invoices(folder: str) -> list[Invoice]:
     """MOCK LLM extraction over the messages in ``folder``.
 

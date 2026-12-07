@@ -315,7 +315,7 @@ with [`just`](https://just.systems)).
 
 ## Examples
 
-The repo has ten worked examples:
+The repo has fifteen worked examples:
 
 | Example | Contracts | What it demonstrates |
 | --- | --- | --- |
@@ -329,6 +329,11 @@ The repo has ten worked examples:
 | [`examples/lims`](examples/lims) | `lims.only_plate`, `lims.total_pipette_volume_at_most`, `lims.only_instruments`, `lims.total_runtime_at_most`, `lims.no_hazard_sequence` | an autonomous-science analog of `bank`: numeric aggregation, allowlists, and substring guards over pipetting, instrument time, and oligo orders ([walk-through](docs/examples/lims.md)) |
 | [`examples/home-automation`](examples/home-automation) | `home.temp_between`, `home.only_unlock_doors`, `home.all_doors_locked_at_end`, `home.grocery_budget` | everyday-stakes allowlists and budgets, plus [fluents](docs/reference/fluents.md) for end-state properties such as "every door is locked at the end" ([walk-through](docs/examples/home-automation.md)) |
 | [`examples/cloud`](examples/cloud) | `cloud.cap_at_most`, `cloud.total_caps_at_most`, `cloud.never_remove_caps`, `cloud.all_services_capped_at_end` | [hard budget caps](https://simonwillison.net/2026/Oct/3/default-hard-budget-caps/) on agent deploys: per-service and total cap bounds, clamping a cap computed from an unbounded estimate, and a fluent for "no service left uncapped at the end" ([walk-through](docs/examples/cloud.md)) |
+| [`examples/tennis`](examples/tennis) | `tennis.max_bookings`, `tennis.max_cost`, `tennis.only_day`, `tennis.only_email` | a weekly booking run from cron: book the first free court, email a partner, then `break`; the effect before the `break` counts at most once |
+| [`examples/dining`](examples/dining) | `dining.max_bookings`, `dining.max_deposit`, `dining.only_on` | the same first-match-then-`break` shape for a restaurant booking |
+| [`examples/meetings`](examples/meetings) | `mail.only_attendees`, `mail.only_event`, `mail.max_emails`, `mail.no_attachments`, `cal.only_invitees`, `cal.only_invites_for` | follow-up emails and night-before reminders whose recipients must come from an attendee list, pinned to one event or day |
+| [`examples/invoices`](examples/invoices) | `ap.only_payees`, `ap.max_total` | paying invoices an untrusted extractor returns: payee allowlist and a total cap via per-row bounds |
+| [`examples/out-of-office`](examples/out-of-office) | `inbox.only_domain`, `inbox.max_replies`, `inbox.no_attachments` | replies to unread mail restricted to one domain ([walk-through](docs/examples/out-of-office.md)) |
 
 All examples use generic effect relations inferred from trusted function
 signatures. There is no email-specific, bank-specific, or database-specific logic in the core.
