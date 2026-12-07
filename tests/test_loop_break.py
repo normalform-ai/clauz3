@@ -15,6 +15,7 @@ from clauz3._vendor.deal_solver import Conclusion
 from clauz3._vendor.deal_solver._exceptions import UnsupportedError
 from clauz3.imports_policy import build_policy
 from clauz3.interp import execute
+from clauz3.interp.errors import UnsupportedNode
 from clauz3.prover import ProofResult, prove_text
 
 
@@ -279,3 +280,22 @@ def test_break_executes_like_python(
         import_roots=[layer.parent],
     )
     assert capsys.readouterr().out.splitlines() == ["book b 40", "note done"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'for n in ["a", "b"]:\n    if n == "z":\n        break',
+        "for v in search():\n    for w in search():\n        if False:\n"
+        "            break",
+    ],
+)
+def test_interpreter_refuses_the_same_breaks_statically(layer: Path, body: str) -> None:
+    # Even an unreached break is refused, as the prover refuses it.
+    with pytest.raises(UnsupportedNode, match="break"):
+        execute(
+            source(body),
+            source_name="break.py",
+            policy=build_policy(trusted_roots=[layer], import_roots=[layer.parent]),
+            import_roots=[layer.parent],
+        )

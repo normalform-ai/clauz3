@@ -277,11 +277,9 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
                 f"supported in v1"
             )
     breaks = _own_breaks(node)
-    if breaks and _enclosing_loop(node) is not None:
-        raise UnsupportedError(
-            "break inside a nested for-loop is not supported: the loop's stop "
-            "index would depend on the enclosing iteration"
-        )
+    refusal = static_break_refusal(node)
+    if refusal is not None:
+        raise UnsupportedError(refusal)
 
     literal_range_items = _literal_range_items(node.iter, ctx=ctx)
     if literal_range_items is None:
@@ -422,6 +420,35 @@ def _own_breaks(node: astroid.For) -> list[astroid.Break]:
             continue
         pending.extend(current.get_children())
     return found
+
+
+def static_break_refusal(node: astroid.For) -> str | None:
+    """Why ``node``'s own ``break`` is refused, decided from syntax alone.
+
+    Shared with the runtime interpreter, which must refuse the same programs
+    before running anything. ``eval_for`` also refuses a break in a loop it
+    finds is nested in a quantified loop through a helper call, which only
+    evaluation can see.
+    """
+    if not _own_breaks(node):
+        return None
+    if _enclosing_loop(node) is not None:
+        return (
+            "break inside a nested for-loop is not supported: the loop's stop "
+            "index would depend on the enclosing iteration"
+        )
+    iterable = node.iter
+    is_range = (
+        isinstance(iterable, astroid.Call)
+        and isinstance(iterable.func, astroid.Name)
+        and iterable.func.name == "range"
+    )
+    if is_range or isinstance(iterable, (astroid.List, astroid.Tuple)):
+        return (
+            "break is supported only in a for-loop over a trusted query "
+            "result, not over a literal sequence or range(N)"
+        )
+    return None
 
 
 def _enclosing_loop(node: astroid.For) -> astroid.NodeNG | None:

@@ -1580,9 +1580,13 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
                     f"{type(inner).__name__.lower()} inside a for-loop is not "
                     "in the proved subset",
                 )
-    # ``break`` is executed as in Python. The prover decides which loops may
-    # break (only loops over a trusted query result, not nested in another
-    # loop) and models them exactly; a program it refuses never reaches here.
+    # ``break`` runs as in Python, in the loops the prover models: refuse the
+    # others statically too, with the prover's own check.
+    from clauz3._vendor.deal_solver._eval_stmt import static_break_refusal
+
+    refusal = static_break_refusal(node)
+    if refusal is not None:
+        raise UnsupportedNode(refusal)
     iterable = eval_expr(node.iter, frame)
     if not isinstance(iterable, (list, tuple, set, frozenset, str)):
         raise UnsupportedNode(
