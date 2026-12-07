@@ -103,6 +103,26 @@ def deposits_at_least(n: int):
 @contract
 def each_deposit_at_most(n: int):
     return Book.all(lambda b: b.deposit <= n)
+
+
+@contract
+def none():
+    return Book.empty()
+
+
+@contract
+def distinct_deposits():
+    return Book.distinct(lambda b: b.deposit)
+
+
+@contract
+def pricey_at_most(n: int):
+    return Book.where(lambda b: b.deposit > 10).count() <= n
+
+
+@contract
+def pricey_at_least(n: int):
+    return Book.where(lambda b: b.deposit > 10).count() >= n
 """)
     return root
 
@@ -471,3 +491,41 @@ def test_an_uncalled_nested_def_does_not_stop_a_proved_run(
         import_roots=[layer.parent],
     )
     assert capsys.readouterr().out.splitlines() == ["book b 40"]
+
+
+UNCONDITIONAL = "for v in some():\n    book(v.name, v.deposit)\n    break"
+GUARDED_SOME = (
+    "for v in some():\n"
+    "    if v.deposit >= 0:\n"
+    "        book(v.name, v.deposit)\n"
+    "        break"
+)
+GUARDED_SEARCH = GUARDED_SOME.replace("some()", "search()")
+
+
+@pytest.mark.parametrize(
+    ("body", "guarantee", "conclusion"),
+    [
+        (FIRST_MATCH, "rules.none()", Conclusion.FAIL),
+        (FIRST_MATCH, "rules.distinct_deposits()", Conclusion.OK),
+        (FIRST_MATCH, "rules.pricey_at_most(1)", Conclusion.OK),
+        (FIRST_MATCH, "rules.pricey_at_least(1)", Conclusion.FAIL),
+        # The at-stop sum is exact and ``Venue.deposit`` is an unconstrained
+        # int, so even "at least 0" fails: the counterexample is a negative
+        # deposit on row 0, the only row booked.
+        (UNCONDITIONAL, "rules.deposits_at_least(0)", Conclusion.FAIL),
+        (UNCONDITIONAL, "rules.deposits_at_least(1)", Conclusion.FAIL),
+        # Guarded, the one booking (if any) has a non-negative deposit, so a
+        # lower bound proves. ``some()`` is never empty; ``search()`` can be,
+        # and then nothing is booked and the sum is 0.
+        (GUARDED_SOME, "rules.deposits_at_least(0)", Conclusion.OK),
+        (GUARDED_SOME, "rules.deposits_at_least(1)", Conclusion.FAIL),
+        (GUARDED_SEARCH, "rules.deposits_at_least(0)", Conclusion.OK),
+        (GUARDED_SEARCH, "rules.deposits_at_least(1)", Conclusion.FAIL),
+    ],
+)
+def test_other_contract_shapes_over_a_breaking_loop(
+    layer: Path, body: str, guarantee: str, conclusion: Conclusion
+) -> None:
+    result = prove(layer, source(body, guarantee))
+    assert result.proof.conclusion is conclusion, result.proof
