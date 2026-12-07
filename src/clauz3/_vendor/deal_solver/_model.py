@@ -189,14 +189,16 @@ class Model:
                 continue
             if decl.get_id() in shown_as_rows:
                 continue  # shown as the result's row count
+            length = queries.get(decl.get_id())
+            if length is not None:
+                # Read through ``eval``, which also works for an ``as-array``
+                # interpretation that z3py hands back as a FuncInterp.
+                yield name, self._query_rows(decl, length)
+                continue
             z3_val = self._model[decl]
             if isinstance(z3_val, z3.FuncInterp):  # pragma: no cover
                 continue
-            length = queries.get(decl.get_id())
-            if length is None:
-                yield name, _decode(z3_val)
-            else:
-                yield name, self._query_rows(decl, length)
+            yield name, _decode(z3_val)
 
     def _query_rows(
         self, array: z3.FuncDeclRef, length: z3.FuncDeclRef,
@@ -222,7 +224,10 @@ class Model:
         return any(True for _ in self)
 
     def __str__(self) -> str:
-        return ', '.join(f'{k}={v!r}' for k, v in sorted(self))
+        # By name only: a same-named scalar and query result would otherwise
+        # compare their values, an int with a list.
+        shown = sorted(self, key=lambda item: item[0])
+        return ', '.join(f'{k}={v!r}' for k, v in shown)
 
     def __repr__(self) -> str:
         return f'{type(self).__name__}({repr(self._model)})'

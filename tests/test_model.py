@@ -317,5 +317,7 @@ def test_same_named_scalar_and_query_result_are_both_shown() -> None:
     assert solver.check() == z3.sat
     shown = list(Model(solver.model()))
     assert ("courts_result_0", 4) in shown
+    # Rendering sorts by name, so the two equal names never compare values.
+    assert "courts_result_0=4" in str(Model(solver.model()))
     (rows,) = [value for name, value in shown if isinstance(value, list)]
     assert [repr(row) for row in rows] == ["Court(name='a', cost=31)"] * 2
