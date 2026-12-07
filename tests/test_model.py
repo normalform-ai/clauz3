@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import z3
 
-from clauz3._vendor.deal_solver._model import MAX_ROWS_SHOWN, Model
+from clauz3._vendor.deal_solver._model import MAX_ROWS_SHOWN, MORE_ROWS, Model
 from clauz3._vendor.deal_solver._strings import string_sort, string_val
 from clauz3._vendor.deal_solver._theorem import _fewest_rows
 
@@ -193,7 +193,8 @@ def test_long_query_results_are_truncated() -> None:
     ]
     assert isinstance(rows, list)
     assert len(rows) == MAX_ROWS_SHOWN + 1
-    assert rows[-1] is Ellipsis
+    assert rows[-1] is MORE_ROWS
+    assert repr(rows).endswith(", ...]")
 
 
 def test_fewest_rows_prefers_the_smallest_counterexample() -> None:

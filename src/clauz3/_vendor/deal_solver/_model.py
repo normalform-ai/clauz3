@@ -86,6 +86,16 @@ def _decode(value: z3.ExprRef) -> object:
 MAX_ROWS_SHOWN = 10
 
 
+class _MoreRows:
+    """Marks a truncated row list; shown as ``...``."""
+
+    def __repr__(self) -> str:
+        return '...'
+
+
+MORE_ROWS = _MoreRows()
+
+
 class RowView:
     """A query row in a counterexample, shown as ``Court(name='a', cost=31)``."""
 
@@ -182,7 +192,7 @@ class Model:
             for i in range(min(count.as_long(), MAX_ROWS_SHOWN))
         ]
         if count.as_long() > MAX_ROWS_SHOWN:
-            shown.append(Ellipsis)
+            shown.append(MORE_ROWS)
         return shown
 
     def __bool__(self) -> bool:
