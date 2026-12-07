@@ -4,7 +4,7 @@ from cz3tools.tennis.trusted.effects import book, courts, email, first_free
 import clauz3
 
 
-# The figure program: book the first free court, tell my partner, stop.
+# Book the first free court, tell my partner, then stop.
 @clauz3.guarantee(tennis.max_bookings(1))
 @clauz3.guarantee(tennis.max_cost(30))
 @clauz3.guarantee(tennis.only_day("saturday"))
