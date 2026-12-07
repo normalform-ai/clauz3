@@ -96,11 +96,13 @@ def _run_prepare(
     payload: dict[str, Any] | None,
     *,
     raw: str | None = None,
+    edits_review_workflow: str | None = "false",
 ) -> subprocess.CompletedProcess[str]:
     """Run the payload step against a structured-output file.
 
     ``payload`` is written as JSON; ``raw`` is written verbatim instead; with
-    both ``None`` no file is created.
+    both ``None`` no file is created. ``edits_review_workflow`` is the analyze
+    job's output; ``None`` leaves it unset.
     """
 
     output = tmp_path / "review.json"
@@ -111,6 +113,9 @@ def _run_prepare(
         structured.write_text(json.dumps(payload), encoding="utf-8")
     env = os.environ.copy()
     env.pop("STRUCTURED_OUTPUT", None)
+    env.pop("EDITS_REVIEW_WORKFLOW", None)
+    if edits_review_workflow is not None:
+        env["EDITS_REVIEW_WORKFLOW"] = edits_review_workflow
     env.update(
         {
             "REVIEW_HEAD_SHA": HEAD_SHA,
@@ -341,6 +346,51 @@ def test_prepare_review_rejects_noncanonical_checklist_prefix(
 
     assert result.returncode != 0
     assert "checklist" in result.stderr, result.stderr
+
+
+def test_prepare_review_never_approves_an_edit_of_the_review_workflow(
+    tmp_path: Path,
+) -> None:
+    result = _run_prepare(tmp_path, _payload(), edits_review_workflow="true")
+
+    assert result.returncode == 0, result.stderr
+    assert "::notice title=No self-approval::" in result.stdout
+    prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    assert prepared["event"] == "COMMENT"
+    assert "edits the review workflow" in prepared["body"]
+    assert prepared["body"].endswith(RUN_MARKER)
+
+
+def test_prepare_review_still_requests_changes_on_a_workflow_edit(
+    tmp_path: Path,
+) -> None:
+    finding = {
+        "severity": "IMPORTANT",
+        "title": "Broken gate",
+        "location": "a.py:1",
+        "details": "Fails open.",
+    }
+    body = _checklist() + "\n\n**IMPORTANT — Broken gate** — a.py:1\n\nFails open."
+
+    result = _run_prepare(
+        tmp_path,
+        _payload(body=body, findings=[finding]),
+        edits_review_workflow="true",
+    )
+
+    assert result.returncode == 0, result.stderr
+    prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    assert prepared["event"] == "REQUEST_CHANGES"
+
+
+@pytest.mark.parametrize("value", [None, "", "maybe"])
+def test_prepare_review_fails_closed_without_the_edit_check(
+    tmp_path: Path, value: str | None
+) -> None:
+    result = _run_prepare(tmp_path, _payload(), edits_review_workflow=value)
+
+    assert result.returncode != 0
+    assert "edits the review workflow" in result.stderr
 
 
 def test_prepare_review_rejects_completion_mismatch(tmp_path: Path) -> None:

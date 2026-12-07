@@ -10,9 +10,12 @@ name: Claude Code Review
 on:  # yamllint disable-line rule:truthy
   # GitHub blocks pull_request_target on public repositories by default
   # (https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target),
-  # so same-repository PRs use pull_request. Fork PRs get no secrets under
+  # so same-repository PRs use pull_request. That runs the PR's own copy of
+  # this file, so a PR that edits it never gets an approval (see "Check
+  # whether the PR edits the review workflow"). Fork PRs get no secrets under
   # pull_request and are skipped by the job gate; review them with
-  # workflow_dispatch, which runs the default-branch workflow.
+  # workflow_dispatch, which runs the default-branch workflow only when
+  # dispatched without --ref (or with --ref main).
   pull_request:
     types: [opened, synchronize]
   issue_comment:
@@ -81,6 +84,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       head_sha: ${{ steps.review-target.outputs.head_sha }}
+      edits_review_workflow: ${{ steps.review-files.outputs.edits_review_workflow }}
     permissions:
       contents: read
       issues: read
@@ -129,6 +133,29 @@ jobs:
             exit 1
           fi
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+
+      # Under pull_request the PR's copy of this file runs, including the
+      # inline validator that derives the decision. A PR that edits it must not
+      # be able to approve itself, so its decision is capped at COMMENT. This
+      # guard lives in the PR's copy too: a deliberate edit can remove it.
+      # Branch protection that requires a human approval for this file is the
+      # real control. The submit job fails closed if this output is missing.
+      - name: Check whether the PR edits the review workflow
+        id: review-files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_WORKFLOW: .github/workflows/claude-code-review.yml
+        run: |
+          set -euo pipefail
+          changed="$(gh pr diff "${PR_NUMBER}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --name-only)"
+          if grep -Fxq "$REVIEW_WORKFLOW" <<< "$changed"; then
+            echo "::notice title=No self-approval::This PR edits ${REVIEW_WORKFLOW}, which defines this review and its validator; an approval will be submitted as a comment."
+            echo "edits_review_workflow=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "edits_review_workflow=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Run Claude Code Review
         id: claude-review
@@ -427,6 +454,7 @@ jobs:
       - name: Prepare the formal review payload
         id: prepare-review
         env:
+          EDITS_REVIEW_WORKFLOW: ${{ needs.analyze_review.outputs.edits_review_workflow }}
           REVIEW_PAYLOAD: ${{ runner.temp }}/ai4c-review.json
           STRUCTURED_OUTPUT_FILE: ${{ runner.temp }}/claude-review/structured-output.json
         run: |
@@ -647,6 +675,21 @@ jobs:
               decision = "APPROVE"
           else:
               decision = "COMMENT"
+
+          edits_review_workflow = os.environ.get("EDITS_REVIEW_WORKFLOW")
+          if edits_review_workflow not in {"true", "false"}:
+              raise SystemExit("Unknown whether the PR edits the review workflow.")
+          if decision == "APPROVE" and edits_review_workflow == "true":
+              decision = "COMMENT"
+              body = body.rstrip() + (
+                  "\n\nThis PR edits the review workflow that produced this "
+                  "review, so the approval is submitted as a comment. A human "
+                  "must approve changes to the reviewer."
+              )
+              print(
+                  "::notice title=No self-approval::The PR edits the review "
+                  "workflow; submitting COMMENT instead of APPROVE."
+              )
 
           payload = {
               "body": body.rstrip() + "\n\n" + marker,
