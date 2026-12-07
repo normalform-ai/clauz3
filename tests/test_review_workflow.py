@@ -357,7 +357,7 @@ def test_prepare_review_never_approves_an_edit_of_the_review_workflow(
     assert "::notice title=No self-approval::" in result.stdout
     prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
     assert prepared["event"] == "COMMENT"
-    assert "edits the review workflow" in prepared["body"]
+    assert "changes a GitHub Actions workflow" in prepared["body"]
     assert prepared["body"].endswith(RUN_MARKER)
 
 
@@ -614,29 +614,26 @@ def _run_review_files(
     tmp_path: Path,
     files: list[dict[str, str]],
     *,
-    total: str | None = None,
-    running: str = REVIEW_WORKFLOW_PATH,
+    total: str | int | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the guard step with a stub ``gh`` serving the PR's files."""
+    """Run the guard step with a stub ``gh`` serving the PR's files.
+
+    ``total`` is the PR's ``changed_files``; it defaults to ``len(files)``.
+    """
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    pr = {"changed_files": len(files) if total is None else total}
+    changed_files = len(files) if total is None else total
     stub = bin_dir / "gh"
     stub.write_text(
         textwrap.dedent(
             f"""\
             #!{sys.executable}
-            import json, sys
-            files = {json.dumps(files)!r}
-            pr = {json.dumps(pr)!r}
+            import sys
             if any(arg.endswith("/files?per_page=100") for arg in sys.argv):
-                for item in json.loads(files):
-                    print(item["filename"])
-                    if "previous_filename" in item:
-                        print(item["previous_filename"])
+                print({json.dumps([files])!r})
             else:
-                print(json.loads(pr)["changed_files"])
+                print({str(changed_files)!r})
             """
         ),
         encoding="utf-8",
@@ -650,9 +647,7 @@ def _run_review_files(
             "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",
             "GITHUB_OUTPUT": str(output),
             "GITHUB_REPOSITORY": "owner/repo",
-            "GITHUB_WORKFLOW_REF": f"owner/repo/{running}@refs/pull/7/merge",
             "PR_NUMBER": "7",
-            "REVIEW_WORKFLOW": REVIEW_WORKFLOW_PATH,
         }
     )
     return subprocess.run(
@@ -664,53 +659,53 @@ def _run_review_files(
     )
 
 
+def _edit_flag(tmp_path: Path) -> str:
+    return (tmp_path / "github-output").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
-    ("files", "running", "edits"),
+    ("files", "edits"),
     [
-        ([{"filename": "src/a.py"}], REVIEW_WORKFLOW_PATH, "false"),
-        ([{"filename": REVIEW_WORKFLOW_PATH}], REVIEW_WORKFLOW_PATH, "true"),
+        ([{"filename": "src/a.py"}], "false"),
+        ([{"filename": ".github/dependabot.yml"}], "false"),
+        ([{"filename": "src/a.py"}, {"filename": REVIEW_WORKFLOW_PATH}], "true"),
         (
             [
                 {
-                    "filename": ".github/workflows/moved.yml",
+                    "filename": "ci/moved.yml",
                     "previous_filename": REVIEW_WORKFLOW_PATH,
                 }
             ],
-            ".github/workflows/moved.yml",
             "true",
         ),
-        (
-            [{"filename": ".github/workflows/copy.yml"}],
-            ".github/workflows/copy.yml",
-            "true",
-        ),
+        ([{"filename": ".github/workflows/new.yml"}], "true"),
     ],
-    ids=["unrelated", "edited", "renamed", "running-copy"],
+    ids=["unrelated", "other-github-file", "edited", "renamed-away", "new-workflow"],
 )
-def test_review_files_detects_review_workflow_edits(
-    tmp_path: Path, files: list[dict[str, str]], running: str, edits: str
+def test_review_files_detects_workflow_edits(
+    tmp_path: Path, files: list[dict[str, str]], edits: str
 ) -> None:
-    result = _run_review_files(tmp_path, files, running=running)
+    result = _run_review_files(tmp_path, files)
 
     assert result.returncode == 0, result.stderr
-    output = (tmp_path / "github-output").read_text(encoding="utf-8")
-    assert output == f"edits_review_workflow={edits}\n"
+    assert _edit_flag(tmp_path) == f"edits_review_workflow={edits}\n"
     assert ("No self-approval" in result.stdout) == (edits == "true")
 
 
-def test_review_files_caps_prs_beyond_the_files_api_limit(tmp_path: Path) -> None:
-    result = _run_review_files(tmp_path, [{"filename": "src/a.py"}], total="3001")
+@pytest.mark.parametrize("total", [3000, 3001, 2])
+def test_review_files_caps_incomplete_listings(tmp_path: Path, total: int) -> None:
+    result = _run_review_files(tmp_path, [{"filename": "src/a.py"}], total=total)
 
     assert result.returncode == 0, result.stderr
-    output = (tmp_path / "github-output").read_text(encoding="utf-8")
-    assert output == "edits_review_workflow=true\n"
+    assert _edit_flag(tmp_path) == "edits_review_workflow=true\n"
+    assert "No self-approval" in result.stdout
 
 
 def test_review_files_fails_without_a_file_count(tmp_path: Path) -> None:
     result = _run_review_files(tmp_path, [{"filename": "src/a.py"}], total="")
 
     assert result.returncode != 0
-    assert (tmp_path / "github-output").read_text(encoding="utf-8") == ""
+    assert _edit_flag(tmp_path) == ""
 
 
 def test_review_workflow_wires_the_edit_check_into_the_decision() -> None:
@@ -726,4 +721,3 @@ def test_review_workflow_wires_the_edit_check_into_the_decision() -> None:
         "EDITS_REVIEW_WORKFLOW: "
         "${{ needs.analyze_review.outputs.edits_review_workflow }}"
     ) in workflow
-    assert f"REVIEW_WORKFLOW: {REVIEW_WORKFLOW_PATH}" in workflow
