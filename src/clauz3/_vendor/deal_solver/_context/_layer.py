@@ -57,6 +57,12 @@ class ExceptionInfo(typing.NamedTuple):
         return _is_small(self.cond.expr) and z3.is_false(z3.simplify(self.cond.expr))
 
 
+class BreakInfo(typing.NamedTuple):
+    """A ``break`` reached under ``cond`` in the innermost enclosing loop body."""
+
+    cond: BoolSort
+
+
 class ReturnInfo(typing.NamedTuple):
     value: ProxySort
     cond: BoolSort
@@ -82,6 +88,10 @@ class FactInfo(typing.NamedTuple):
     # None denotes a -> None annotation, not an unknown symbolic value.
     result: ProxySort | None = None
     qualified_name: str = ''
+    # Set by ``eval_for`` on a fact whose condition implies the loop's
+    # ``break``: it can occur only at the loop's stop index, so aggregates
+    # count it once there instead of once per iteration.
+    at_stop: bool = False
 
 
 class Layer(typing.Generic[T]):

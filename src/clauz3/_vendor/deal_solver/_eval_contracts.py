@@ -106,7 +106,9 @@ def _eval_predicate(*, node, ctx: Context, guard: BoolSort) -> ProxySort:
     # A predicate runs after (or before) the function, not after its return
     # statement within the same execution. Start its own completion state so
     # a completed function return cannot suppress the predicate's live RHS.
-    predicate_ctx = ctx.make_child().evolve(returns=Layer(), exceptions=Layer())
+    predicate_ctx = ctx.make_child().evolve(
+        returns=Layer(), exceptions=Layer(), breaks=Layer()
+    )
     value = eval_expr(node=node, ctx=predicate_ctx)
     # Contract extraction can visit predicates more than once (for example
     # before and after materializing a trusted return). Recording their calls

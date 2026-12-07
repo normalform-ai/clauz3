@@ -195,6 +195,7 @@ trusted length bound is 100:
 | two loops over the same rows, exclusive conditions | `count() <= 200` | 100 | proves; loose |
 | nested loops bounded 5 and 100 | `count() <= 500` | ≤ 500 | proves; loose |
 | anything quantified | `count() >= 1` | ≥ 0 | fails; correct |
+| book the first match, then `break` | `count() <= 1` | ≤ 1 | proves; exact |
 
 Two entries deserve a word. The `if`/`else` rows are exact because every fact
 from one loop shares that loop's single bound variable, so the solver sees that
@@ -220,11 +221,70 @@ invisible and the encoding charges both loops in full.
   the argument above no longer applies.
   `tests/test_quantified_aggregates.py` pins this.
 
+## Stopping early with `break`
+
+A loop over a trusted query result may `break`. This is the "act on the
+first match" shape:
+
+```python
+@clauz3.guarantee(dining.max_bookings(1))
+def main() -> None:
+    for r in search("thai", party=4):
+        slot = first_slot(r, "2026-12-11", after="19:00")
+        if slot != "" and r.deposit <= 50:
+            book(r, "2026-12-11", slot, deposit=r.deposit)
+            break
+```
+
+The body is still evaluated once at a symbolic index `i`. A `break` adds the
+path condition under which it is reached, `B(i)`, and later statements in the
+same iteration run only where it was not. The loop gets a fresh stop index
+`stop`, pinned by three assumptions that hold of every real run:
+
+```text
+0 <= stop <= len
+forall j. 0 <= j < stop -> not B(j)
+stop < len -> B(stop)
+```
+
+So `stop` is the first iteration that breaks, or `len` when none does. The
+loop's upper bound becomes `stop + 1` (capped at `len`), and every place that
+reads it changes with it. That covers the body's assumptions and obligations,
+the per-row `all`/`empty`/`distinct` checks, and the count product, so they
+cover exactly the iterations that run.
+
+**At most once.** A fact whose condition implies the break, like `book`
+above, can happen only on the iteration that breaks. The prover checks that
+implication with Z3 when the loop ends and counts such a fact once, at
+`stop`, with the term `If(stop < len and cond(stop), base(stop), 0)`. That
+term is exact, so it supports upper and lower bounds alike. Remove the
+`break` and the same program fails `max_bookings(1)` with a counterexample
+of two or more results.
+
+**Everything else** in the loop keeps the per-iteration term from the section
+above, with the shortened upper bound. That over-approximation is sound for
+upper bounds. A lower bound (`>=` or `>`) on a `count()` or `sum()` that
+includes such a fact is refused (SKIP), not proved.
+
+Also refused:
+
+- `break` in a loop over a literal sequence or `range(N)`, the unrolled
+  loops;
+- `break` in a loop nested inside another loop, including a helper's loop
+  called from a quantified loop body, because the stop index would depend
+  on the outer row;
+- `continue`, `return`, and `for`/`else`.
+
+An outer loop that breaks may still contain an inner loop that doesn't.
+`tests/test_loop_break.py` pins each of these shapes.
+
 ## v1 limitations
 
 (see [the spec](../superpowers/specs/2026-05-25-symbolic-iteration-design.md) for full list)
 
-- For-loop bodies cannot use `break`, `continue`, `return`.
+- For-loop bodies cannot use `continue` or `return`. `break` is supported
+  only in a loop over a trusted query result that is not nested in another
+  loop; see [Stopping early with `break`](#stopping-early-with-break).
 - Symbolic loop bodies cannot mutate containers or rebind an existing loop
   target. Trusted string-list results are read-only and cannot be passed as
   container arguments to other trusted effects, which could mutate aliases.

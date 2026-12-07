@@ -1,0 +1,281 @@
+"""``break`` in a for-loop over a trusted query result.
+
+The loop runs up to its first breaking iteration (a Skolem ``stop`` index).
+An effect whose condition implies the break happens at most once, at
+``stop``, and is counted exactly; other effects in the loop keep the
+per-iteration count, which is sound only for upper bounds, so lower bounds
+over them are refused. See docs/explanation/symbolic-iteration.md.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from clauz3._vendor.deal_solver import Conclusion
+from clauz3._vendor.deal_solver._exceptions import UnsupportedError
+from clauz3.imports_policy import build_policy
+from clauz3.interp import execute
+from clauz3.prover import ProofResult, prove_text
+
+
+@pytest.fixture
+def layer(tmp_path: Path) -> Path:
+    root = tmp_path / "venues"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "effects.py").write_text("""import clauz3
+
+
+class Venue(clauz3.Row):
+    name: str
+    deposit: int
+
+
+@clauz3.trusted
+@clauz3.ensures(lambda result: len(result) <= 20)
+def search() -> list[Venue]:
+    return [Venue(name="a", deposit=80), Venue(name="b", deposit=40),
+            Venue(name="c", deposit=10)]
+
+
+@clauz3.trusted
+@clauz3.ensures(lambda result: 1 <= len(result) and len(result) <= 5)
+def some() -> list[Venue]:
+    return [Venue(name="a", deposit=80)]
+
+
+@clauz3.trusted
+@clauz3.ensures(lambda result: len(result) <= 3)
+def names() -> list[str]:
+    return ["a", "b", "c"]
+
+
+@clauz3.trusted
+def book(name: str, deposit: int) -> None:
+    print("book", name, deposit)
+
+
+@clauz3.trusted
+def note(name: str) -> None:
+    print("note", name)
+""")
+    (root / "contracts.py").write_text("""from clauz3.spec import contract, effect
+
+Book = effect("book")
+
+
+@contract
+def at_most(n: int):
+    return Book.count() <= n
+
+
+@contract
+def at_least(n: int):
+    return Book.count() >= n
+
+
+@contract
+def deposits_at_most(n: int):
+    return Book.sum(lambda b: b.deposit) <= n
+
+
+@contract
+def deposits_at_least(n: int):
+    return Book.sum(lambda b: b.deposit) >= n
+
+
+@contract
+def each_deposit_at_most(n: int):
+    return Book.all(lambda b: b.deposit <= n)
+""")
+    return root
+
+
+def source(body: str, guarantee: str = "rules.at_most(1)", helpers: str = "") -> str:
+    return (
+        "import clauz3\n"
+        "from venues.effects import search, some, names, book, note\n"
+        "from venues import contracts as rules\n"
+        f"{helpers}"
+        f"@clauz3.guarantee({guarantee})\n"
+        "def main() -> None:\n"
+        + "\n".join("    " + line for line in body.splitlines())
+        + "\n"
+    )
+
+
+def prove(layer: Path, program: str) -> ProofResult:
+    (result,) = prove_text(program, trusted_roots=[layer], import_paths=[layer.parent])
+    return result
+
+
+FIRST_MATCH = (
+    "for v in search():\n"
+    "    if v.deposit <= 50:\n"
+    "        book(v.name, v.deposit)\n"
+    "        break"
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "guarantee"),
+    [
+        # The hero shape: book the first acceptable venue and stop.
+        (FIRST_MATCH, "rules.at_most(1)"),
+        (FIRST_MATCH, "rules.each_deposit_at_most(50)"),
+        (FIRST_MATCH, "rules.deposits_at_most(50)"),
+        (
+            "for v in search():\n    book(v.name, v.deposit)\n    break",
+            "rules.at_most(1)",
+        ),
+        # Both arms book and break: still at most once.
+        (
+            "for v in search():\n    if v.deposit <= 50:\n"
+            "        book(v.name, v.deposit)\n        break\n    else:\n"
+            "        book(v.name, 0)\n        break",
+            "rules.at_most(1)",
+        ),
+        # Effects off the break path keep the per-iteration upper bound.
+        (
+            "for v in search():\n    book(v.name, v.deposit)\n"
+            "    if v.deposit <= 50:\n        break",
+            "rules.at_most(20)",
+        ),
+        # At-stop counting is exact, so it supports a lower bound: some()
+        # is never empty and the first iteration always books and breaks.
+        (
+            "for v in some():\n    book(v.name, v.deposit)\n    break",
+            "rules.at_least(1)",
+        ),
+        # An inner loop under an outer loop that breaks once.
+        (
+            "for v in some():\n    for w in some():\n"
+            "        book(w.name, 0)\n    break",
+            "rules.at_most(5)",
+        ),
+        # A trusted string-list loop can break too.
+        (
+            'for n in names():\n    if n == "b":\n        book(n, 0)\n        break',
+            "rules.at_most(1)",
+        ),
+        # The loop's facts end at the loop; effects after it still count.
+        (FIRST_MATCH + '\nbook("late", 0)', "rules.at_most(2)"),
+    ],
+)
+def test_break_proves(layer: Path, body: str, guarantee: str) -> None:
+    result = prove(layer, source(body, guarantee))
+    assert result.proof.conclusion is Conclusion.OK, result.proof
+
+
+@pytest.mark.parametrize(
+    ("body", "guarantee"),
+    [
+        # The missing-break mistake: every acceptable venue is booked.
+        (
+            "for v in search():\n    if v.deposit <= 50:\n"
+            "        book(v.name, v.deposit)",
+            "rules.at_most(1)",
+        ),
+        # Break before the effect: books every venue before the first match.
+        (
+            "for v in search():\n    if v.deposit <= 50:\n        break\n"
+            "    book(v.name, v.deposit)",
+            "rules.at_most(1)",
+        ),
+        # Break in the else arm: books every match until the first miss.
+        (
+            "for v in search():\n    if v.deposit <= 50:\n"
+            "        book(v.name, v.deposit)\n    else:\n        break",
+            "rules.at_most(1)",
+        ),
+        # The effect and the break are under different conditions.
+        (
+            "for v in search():\n    if v.deposit <= 50:\n"
+            "        book(v.name, v.deposit)\n    if v.deposit <= 10:\n        break",
+            "rules.at_most(1)",
+        ),
+        # A universal guarantee still checks every iteration up to the break.
+        (
+            "for v in search():\n    book(v.name, v.deposit)\n"
+            "    if v.deposit <= 50:\n        break",
+            "rules.each_deposit_at_most(50)",
+        ),
+        # The at-stop sum is exact: the one deposit can be 50.
+        (FIRST_MATCH, "rules.deposits_at_most(49)"),
+        # The at-stop count is exact: no venue may match, so nothing is booked.
+        (FIRST_MATCH, "rules.at_least(1)"),
+        # An effect after the loop is outside the loop's at-most-once rule.
+        (FIRST_MATCH + '\nbook("late", 0)', "rules.at_most(1)"),
+    ],
+)
+def test_break_refutes(layer: Path, body: str, guarantee: str) -> None:
+    result = prove(layer, source(body, guarantee))
+    assert result.proof.conclusion is Conclusion.FAIL, result.proof
+
+
+@pytest.mark.parametrize(
+    "guarantee", ["rules.at_least(1)", "rules.deposits_at_least(0)"]
+)
+def test_lower_bound_off_the_break_path_is_refused(layer: Path, guarantee: str) -> None:
+    # The book happens on iterations before the break, so it is counted per
+    # iteration: an over-approximation that is not admitted for lower bounds.
+    body = (
+        "for v in some():\n    book(v.name, v.deposit)\n"
+        "    if v.deposit <= 50:\n        break"
+    )
+    result = prove(layer, source(body, guarantee))
+    assert result.proof.conclusion is Conclusion.SKIP, result.proof
+    assert isinstance(result.proof.error, UnsupportedError)
+    assert "lower bound" in str(result.proof.error)
+
+
+@pytest.mark.parametrize(
+    ("body", "helpers", "message"),
+    [
+        (
+            "for v in search():\n    for w in search():\n        book(w.name, 0)\n"
+            "        break",
+            "",
+            "break inside a nested for-loop",
+        ),
+        (
+            'for n in ["a", "b"]:\n    book(n, 0)\n    break',
+            "",
+            "not over a literal sequence or range(N)",
+        ),
+        (
+            "for n in range(3):\n    break",
+            "",
+            "not over a literal sequence or range(N)",
+        ),
+        (
+            "for v in search():\n    first(v.name)",
+            "def first(name: str) -> None:\n"
+            "    for w in search():\n        book(w.name, 0)\n        break\n",
+            "nested in a loop over a trusted query",
+        ),
+        ("for v in search():\n    continue", "", "continue inside a for-loop"),
+        ("for v in search():\n    return", "", "return inside a for-loop"),
+    ],
+)
+def test_unsupported_breaks_are_refused(
+    layer: Path, body: str, helpers: str, message: str
+) -> None:
+    result = prove(layer, source(body, helpers=helpers))
+    assert result.proof.conclusion is Conclusion.SKIP, result.proof
+    assert isinstance(result.proof.error, UnsupportedError)
+    assert message in str(result.proof.error)
+
+
+def test_break_executes_like_python(
+    layer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    program = source(FIRST_MATCH + '\nnote("done")')
+    assert prove(layer, program).ok
+    execute(
+        program,
+        source_name="break.py",
+        policy=build_policy(trusted_roots=[layer], import_roots=[layer.parent]),
+        import_roots=[layer.parent],
+    )
+    assert capsys.readouterr().out.splitlines() == ["book b 40", "note done"]

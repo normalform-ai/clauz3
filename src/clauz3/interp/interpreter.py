@@ -141,6 +141,10 @@ class _Return(Exception):  # noqa: N818 - control flow, not an error
         self.value = value
 
 
+class _Break(Exception):  # noqa: N818 - control flow, not an error
+    """Exit from the innermost enclosing ``for`` loop."""
+
+
 @dataclass
 class Frame:
     """Per-call interpreter state."""
@@ -1561,21 +1565,24 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
             "tuple unpacking in a for-loop target is not in the proved subset",
         )
     for statement in node.body:
-        jumps = (astroid.Return, astroid.Break, astroid.Continue)
+        jumps = (astroid.Return, astroid.Continue)
         for inner in (statement, *statement.nodes_of_class(jumps)):
             if isinstance(inner, jumps):
-                # ``eval_for`` walks the body and refuses Break/Continue/Return.
+                # ``eval_for`` walks the body and refuses Continue/Return.
                 # Here a ``_Return`` would propagate out of the loop and be
                 # absorbed by ``call``, running control flow the proof never
                 # considered.
-                # ``eval_for`` walks the body and refuses all three
-                # *statically*, before evaluating anything. Refusing them only
-                # when reached would let a branch that never executes change
-                # whether a program runs at all.
+                # ``eval_for`` walks the body and refuses both *statically*,
+                # before evaluating anything. Refusing them only when reached
+                # would let a branch that never executes change whether a
+                # program runs at all.
                 raise UnsupportedNode(
                     f"{type(inner).__name__.lower()} inside a for-loop is not "
                     "in the proved subset",
                 )
+    # ``break`` is executed as in Python. The prover decides which loops may
+    # break (only loops over a trusted query result, not nested in another
+    # loop) and models them exactly; a program it refuses never reaches here.
     iterable = eval_expr(node.iter, frame)
     if not isinstance(iterable, (list, tuple, set, frozenset, str)):
         raise UnsupportedNode(
@@ -1584,8 +1591,16 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
     for item in list(iterable):
         frame.step()
         _assign_to(node.target, item, frame)
-        for stmt in node.body:
-            eval_stmt(stmt, frame)
+        try:
+            for stmt in node.body:
+                eval_stmt(stmt, frame)
+        except _Break:
+            break
+
+
+@eval_stmt.register(astroid.Break)
+def _stmt_break(node: astroid.Break, frame: Frame) -> None:
+    raise _Break
 
 
 @eval_stmt.register(astroid.Assert)

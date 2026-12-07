@@ -101,7 +101,9 @@ replace “all files” with `range(50)`:
 that truncates the task and may create many expensive obligations.
 
 Inside symbolic loops, do not reassign outer variables, mutate containers, or
-use break/continue/return. Names bound inside a loop are unavailable afterward.
+use continue/return. `break` works in a loop that isn't nested in another
+loop. An effect followed by `break` in the same branch counts at most once.
+Names bound inside a loop are unavailable afterward.
 Trusted string-list results are read-only: do not mutate them or pass the list
 itself to another trusted effect. Pass individual strings instead. Fixed count
 guarantees require a proven list-length bound; do not invent a cap for an

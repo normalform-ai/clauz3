@@ -5,7 +5,7 @@ import typing
 import z3
 
 from .._ownership import Ownership
-from ._layer import ExceptionInfo, FactInfo, Layer, ReturnInfo
+from ._layer import BreakInfo, ExceptionInfo, FactInfo, Layer, ReturnInfo
 from ._quantifier import Quantifier
 from ._scope import Scope
 from ._trace import Trace
@@ -40,6 +40,7 @@ class Context(typing.NamedTuple):
 
     exceptions: Layer[ExceptionInfo]    # all raised exceptions
     returns: Layer[ReturnInfo]          # all returned values
+    breaks: Layer[BreakInfo]            # breaks of the innermost loop body
     facts: Layer[FactInfo]              # trusted function invocations
     quantifiers: Layer[Quantifier]      # for-loop quantifier frames
 
@@ -68,6 +69,7 @@ class Context(typing.NamedTuple):
             expected=Layer(),
             exceptions=Layer(),
             returns=Layer(),
+            breaks=Layer(),
             facts=Layer(),
             quantifiers=Layer(),
             trace=Trace(),
@@ -83,6 +85,7 @@ class Context(typing.NamedTuple):
         return or_expr(
             *[exc.cond.m_bool(ctx=self) for exc in self.exceptions],
             *[ret.cond.m_bool(ctx=self) for ret in self.returns],
+            *[brk.cond.m_bool(ctx=self) for brk in self.breaks],
             ctx=self,
         )
 
@@ -120,6 +123,7 @@ class Context(typing.NamedTuple):
             expected=self.expected.make_child(),
             exceptions=self.exceptions.make_child(),
             returns=self.returns.make_child(),
+            breaks=self.breaks.make_child(),
             facts=self.facts.make_child(),
             quantifiers=self.quantifiers.make_child(),
         )

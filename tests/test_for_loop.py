@@ -204,14 +204,9 @@ def main() -> None:
     assert all(r.ok for r in results), [r.proof.error for r in results]
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "break",
-        "continue",
-    ],
-)
-def test_for_loop_break_continue_raise_unsupported(body: str) -> None:
+# ``break`` over a query result is supported; tests/test_loop_break.py covers it.
+@pytest.mark.parametrize("body", ["continue"])
+def test_for_loop_continue_raises_unsupported(body: str) -> None:
     source = f"""
 import deal
 import clauz3

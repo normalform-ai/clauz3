@@ -105,8 +105,11 @@ postcondition; a docstring promising a filter is not a solver constraint.
 
 Iterate the original trusted result or a direct name alias. Symbolic loops do
 not support mutating returned records/containers, reassigning outer variables,
-or `break`, `continue`, or `return`. A bound on returned rows can support bounds
-on effects performed once per row; a bound on query calls alone cannot.
+`continue`, or `return`. `break` is supported in a loop that isn't nested in
+another loop. An effect immediately followed by `break` in the same branch
+counts at most once, so "act on the first match" can prove `count() <= 1`. A
+bound on returned rows can support bounds on effects performed once per row;
+a bound on query calls alone cannot.
 
 For a full implementation in a matching Clauz3 source checkout, inspect
 `src/clauz3/stdlib/db/cz3tools/db/trusted/effects.py` and its runtime tests.

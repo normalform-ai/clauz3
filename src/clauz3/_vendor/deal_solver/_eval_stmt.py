@@ -8,7 +8,7 @@ import z3
 from clauz3.diagnostics import proof as proof_monitor
 
 from ._ast import infer
-from ._context import Context, ExceptionInfo, ReturnInfo
+from ._context import BreakInfo, Context, ExceptionInfo, ReturnInfo
 from ._context._branch import merge_branch_layers
 from ._context._trace import BOOLEAN_OPERAND, GUARDED_EXPRESSION, QUANTIFIED_LOOP_BODY
 from ._eval_expr import apply_bin_op, eval_expr
@@ -232,6 +232,13 @@ def _get_all_bases(node) -> typing.Iterator[str]:
                 yield from _get_all_bases(parent_node)
 
 
+@eval_stmt.register(astroid.Break)
+def eval_break(node: astroid.Break, ctx: Context) -> None:
+    # ``eval_for`` admits this only in a loop over a trusted query result,
+    # and consumes the breaks of its own body.
+    ctx.breaks.add(BreakInfo(cond=ctx.interrupted.m_not(ctx=ctx)))
+
+
 @eval_stmt.register(astroid.Global)
 @eval_stmt.register(astroid.ImportFrom)
 @eval_stmt.register(astroid.Import)
@@ -254,7 +261,9 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
             "trusted layers should return Row-shaped rows"
         )
 
-    # v1: reject break/continue/return inside the loop body
+    # ``continue`` and ``return`` stay refused anywhere in the body. ``break``
+    # is admitted only in a loop over a trusted query result (see
+    # ``_own_breaks`` and ``_constrain_stop``).
     def _walk_subnodes(nodes):
         for n in nodes:
             yield n
@@ -262,19 +271,29 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
                 yield from _walk_subnodes([child])
 
     for sub in _walk_subnodes(node.body):
-        if isinstance(sub, (astroid.Break, astroid.Continue, astroid.Return)):
+        if isinstance(sub, (astroid.Continue, astroid.Return)):
             raise UnsupportedError(
                 f"{type(sub).__name__.lower()} inside a for-loop is not "
                 f"supported in v1"
             )
+    breaks = _own_breaks(node)
+    if breaks and _enclosing_loop(node) is not None:
+        raise UnsupportedError(
+            "break inside a nested for-loop is not supported: the loop's stop "
+            "index would depend on the enclosing iteration"
+        )
 
     literal_range_items = _literal_range_items(node.iter, ctx=ctx)
-    if literal_range_items is not None:
-        _eval_unrolled_for(node=node, values=literal_range_items, ctx=ctx)
-        return
-
-    literal_sequence_items = _literal_sequence_items(node.iter, ctx=ctx)
+    if literal_range_items is None:
+        literal_sequence_items = _literal_sequence_items(node.iter, ctx=ctx)
+    else:
+        literal_sequence_items = literal_range_items
     if literal_sequence_items is not None:
+        if breaks:
+            raise UnsupportedError(
+                "break is supported only in a for-loop over a trusted query "
+                "result, not over a literal sequence or range(N)"
+            )
         _eval_unrolled_for(node=node, values=literal_sequence_items, ctx=ctx)
         return
 
@@ -296,18 +315,37 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
         )
 
     _reject_loop_carried_state(node, ctx=ctx)
+    if breaks and list(ctx.quantifiers):
+        # A helper whose loop breaks, called from a quantified loop body.
+        raise UnsupportedError(
+            "break inside a for-loop nested in a loop over a trusted query "
+            "is not supported: the loop's stop index would depend on the "
+            "enclosing iteration"
+        )
 
     # Fresh symbolic index variable
     i_var = z3.FreshInt(f"loop_idx_{node.lineno}", ctx=ctx.z3_ctx)
-    quantifier = Quantifier(
-        bound_var=i_var,
-        source=iterable,
-        lower=z3.IntVal(0),
-        upper=(
-            iterable.length_expr if isinstance(iterable, QueryResultSort)
-            else z3.Length(iterable.expr)
-        ),
+    length = (
+        iterable.length_expr if isinstance(iterable, QueryResultSort)
+        else z3.Length(iterable.expr)
     )
+    if breaks:
+        stop = z3.FreshInt(f"loop_stop_{node.lineno}", ctx=ctx.z3_ctx)
+        quantifier = Quantifier(
+            bound_var=i_var,
+            source=iterable,
+            lower=z3.IntVal(0),
+            upper=z3.If(stop < length, stop + 1, length),
+            stop=stop,
+            length=length,
+        )
+    else:
+        quantifier = Quantifier(
+            bound_var=i_var,
+            source=iterable,
+            lower=z3.IntVal(0),
+            upper=length,
+        )
 
     # The body gets its own scope layer, so a name it binds does not outlive
     # the loop. The quantified path runs the body once, for one symbolic row,
@@ -337,13 +375,22 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
         body_ctx.quantifiers.layer.pop()
 
     bounds = quantifier.bounds_expr()
+    if quantifier.stop is not None:
+        broke = or_expr(*(brk.cond for brk in body_ctx.breaks.layer), ctx=ctx)
+        _constrain_stop(quantifier, broke.expr, ctx=ctx)
+        facts = [
+            _mark_at_stop(fact, quantifier, broke.expr)
+            for fact in body_ctx.facts.layer
+        ]
+    else:
+        facts = list(body_ctx.facts.layer)
     for assumption in body_ctx.given.layer:
         ctx.given.add(types.bool(z3.ForAll(i_var, z3.Implies(bounds, assumption.expr))))
     for expected in body_ctx.expected.layer:
         wrapped = types.bool(z3.ForAll(i_var, z3.Implies(bounds, expected.expr)))
         proof_monitor.inherit(expected.expr, wrapped.expr)
         ctx.expected.add(wrapped)
-    for fact in body_ctx.facts.layer:
+    for fact in facts:
         ctx.facts.add(fact)
     for exc in body_ctx.exceptions.layer:
         reached = types.bool(z3.Exists(i_var, z3.And(bounds, exc.cond.expr)))
@@ -351,6 +398,93 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
         # declares @deal.raises. We do not model which iteration aborts a loop.
         ctx.expected.add(reached.m_not(ctx=ctx))
         ctx.exceptions.add(exc._replace(cond=reached))
+
+
+def _own_breaks(node: astroid.For) -> list[astroid.Break]:
+    """The ``break`` statements that exit ``node`` itself.
+
+    A break inside a nested loop exits that loop, so the walk does not descend
+    into nested ``for``/``while`` bodies (their ``else`` is refused anyway).
+    Nested ``def``/``lambda``/``class`` bodies cannot break an enclosing loop.
+    """
+    found: list[astroid.Break] = []
+    pending = list(node.body)
+    while pending:
+        current = pending.pop()
+        if isinstance(current, astroid.Break):
+            found.append(current)
+            continue
+        if isinstance(
+            current,
+            (astroid.For, astroid.While, astroid.FunctionDef, astroid.Lambda,
+             astroid.ClassDef),
+        ):
+            continue
+        pending.extend(current.get_children())
+    return found
+
+
+def _enclosing_loop(node: astroid.For) -> astroid.NodeNG | None:
+    """The nearest loop around ``node`` in the same function, if any."""
+    parent = node.parent
+    while parent is not None and not isinstance(
+        parent, (astroid.FunctionDef, astroid.Lambda, astroid.Module)
+    ):
+        if isinstance(parent, (astroid.For, astroid.While)):
+            return parent
+        parent = parent.parent
+    return None
+
+
+def _constrain_stop(quantifier, broke: z3.BoolRef, *, ctx: Context) -> None:
+    """Pin ``quantifier.stop`` to the first iteration that breaks.
+
+    ``broke`` is the body's break condition at the symbolic index. The loop
+    runs iterations ``0..stop`` (``stop`` itself only up to the break), and
+    ``stop == length`` when no iteration breaks. These three givens hold of
+    every real run, so assuming them is sound. They are stated over the
+    unconstrained index rather than nested inside the body's ``ForAll``:
+    the facts read at ``j < stop`` are themselves only assumed within the
+    reduced bounds, which is what makes the definition consistent.
+    """
+    i_var, stop, length = quantifier.bound_var, quantifier.stop, quantifier.length
+    j = z3.FreshInt(f"loop_before_stop_{i_var}", ctx=ctx.z3_ctx)
+    at = lambda index: z3.substitute(broke, (i_var, index))  # noqa: E731
+    ctx.given.add(types.bool(z3.And(0 <= stop, stop <= length)))
+    ctx.given.add(types.bool(
+        z3.ForAll(j, z3.Implies(z3.And(0 <= j, j < stop), z3.Not(at(j))))
+    ))
+    ctx.given.add(types.bool(z3.Implies(stop < length, at(stop))))
+
+
+#: How long ``_mark_at_stop`` may spend showing a fact sits on the break path.
+#: An undecided check leaves the fact counted per iteration, which is sound.
+AT_STOP_CHECK_TIMEOUT_MS = 2_000
+
+
+def _mark_at_stop(fact, quantifier, broke: z3.BoolRef):
+    """Mark a fact that happens only on the iteration that breaks.
+
+    When the fact's condition implies the break condition at the same index,
+    the fact can occur only at ``stop``: every earlier iteration does not
+    break, so does not meet the condition. Aggregates then count it once, at
+    ``stop``, exactly. The implication is checked without the proof's other
+    assumptions, so it is a structural fact about the body; failing to show it
+    keeps the over-approximating per-iteration count.
+
+    Only facts whose innermost loop is this one qualify: a fact in a loop
+    nested inside the body still happens once per inner iteration.
+    """
+    if not fact.quantifiers or fact.quantifiers[-1] is not quantifier:
+        return fact
+    if len(fact.quantifiers) != 1:
+        return fact
+    solver = z3.Solver()
+    solver.set("timeout", AT_STOP_CHECK_TIMEOUT_MS)
+    solver.add(fact.cond.expr, z3.Not(broke))
+    if solver.check() != z3.unsat:
+        return fact
+    return fact._replace(at_stop=True)
 
 
 def _reject_loop_carried_state(node: astroid.For, ctx: Context) -> None:
