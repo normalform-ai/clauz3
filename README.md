@@ -320,7 +320,7 @@ The repo has ten worked examples:
 | Example | Contracts | What it demonstrates |
 | --- | --- | --- |
 | [`examples/email`](examples/email) | `emails.only`, `emails.none`, `emails.no_guarantees`, `emails.unique_recipients`, `emails.content_length_at_most` | allowlists, explicit absence of guarantees, absence of effects, pairwise uniqueness, string length bounds |
-| [`examples/bank`](examples/bank) | `bank.max_spend`, `bank.only_account` | numeric aggregation, field equality, and fixed-bound loop unrolling over trusted calls |
+| [`examples/bank`](examples/bank) | `bank.max_spend`, `bank.only_account`, `bank.max_payment`, `bank.only_from`, `bank.only_payee`, `bank.no_withdrawals` | numeric aggregation, field equality, absence of effects, and fixed-bound loop unrolling over trusted calls; paying a card from checking with a cap |
 | [`examples/email-from-db`](examples/email-from-db) | `emails.addresses_from`, `db.only_table`, `db.only_where` | for-loops over trusted query returns, column-binding constraints |
 | [`examples/text`](examples/text) | `text.length_between`, `text.must_not_contain`, `text.no_regex_metacharacters`, `text.only_edit_under`, `text.edit_length_at_most` | string-length bounds, required/banned substrings, regex-metacharacter safety before sending, and file-edit path/size policies |
 | [`examples/http`](examples/http) | `http.host_only`, `http.no_posts` | an explicit relation grouping `http_get` and `http_post`, URL-prefix matching, and method-specific absence of effects |
