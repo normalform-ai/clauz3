@@ -149,13 +149,21 @@ jobs:
           set -euo pipefail
           # Also match the file actually running, which differs from the
           # canonical path when a PR renames it, and list rename sources too.
+          # The files API lists at most 3000 files, so larger PRs are capped.
+          total="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" \
+            --jq '.changed_files')"
+          if [[ ! "$total" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not count the PR's changed files."
+            exit 1
+          fi
           running="${GITHUB_WORKFLOW_REF#"${GITHUB_REPOSITORY}/"}"
           running="${running%%@*}"
           changed="$(gh api --paginate \
             "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)')"
-          if grep -Fxq -e "$REVIEW_WORKFLOW" -e "$running" <<< "$changed"; then
-            echo "::notice title=No self-approval::This PR edits the review workflow (${REVIEW_WORKFLOW} or ${running}), which defines this review and its validator; any approval would be submitted as a comment."
+          if (( total > 3000 )) \
+            || grep -Fxq -e "$REVIEW_WORKFLOW" -e "$running" <<< "$changed"; then
+            echo "::notice title=No self-approval::This PR edits the review workflow (${REVIEW_WORKFLOW} or ${running}), which defines this review and its validator, or changes over 3000 files; any approval would be submitted as a comment."
             echo "edits_review_workflow=true" >> "$GITHUB_OUTPUT"
           else
             echo "edits_review_workflow=false" >> "$GITHUB_OUTPUT"
