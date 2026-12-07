@@ -44,7 +44,7 @@ documented in `docs/development/workspace-ui.md`.
 
 - `uv sync --dev`: install the project and development tools.
 - `just test`: run pytest, ruff, mypy and the web UI node tests. Needs `node`,
-  `just`, `rg` (ripgrep) and `git` on the path. Pytest proves every example and
+  `just`, `rg` (ripgrep), `git`, `bash` and `jq` on the path. Pytest proves every example and
   bundled-library case once, pinning its exact conclusion
   (`tests/test_example_provers.py`, `tests/test_email_prover.py`,
   `tests/test_bank_prover.py`, `tests/test_stdlib_case_conclusions.py`,

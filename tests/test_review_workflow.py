@@ -357,7 +357,7 @@ def test_prepare_review_never_approves_an_edit_of_the_review_workflow(
     assert "::notice title=No self-approval::" in result.stdout
     prepared = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
     assert prepared["event"] == "COMMENT"
-    assert "changes a GitHub Actions workflow" in prepared["body"]
+    assert "may change, a GitHub Actions workflow" in prepared["body"]
     assert prepared["body"].endswith(RUN_MARKER)
 
 

@@ -698,10 +698,10 @@ jobs:
           if decision == "APPROVE" and edits_review_workflow == "true":
               decision = "COMMENT"
               body = body.rstrip() + (
-                  "\n\nThis PR changes a GitHub Actions workflow, which can "
-                  "alter the review that produced this result, so the approval "
-                  "is submitted as a comment. A human must approve workflow "
-                  "changes."
+                  "\n\nThis PR changes, or may change, a GitHub Actions "
+                  "workflow, which can alter the review that produced this "
+                  "result, so the approval is submitted as a comment. A human "
+                  "must approve it. The analyze job's notice gives the reason."
               )
               print(
                   "::notice title=No self-approval::The PR changes a "
