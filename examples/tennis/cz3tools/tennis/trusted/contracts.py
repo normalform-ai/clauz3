@@ -1,0 +1,32 @@
+"""Contracts for the tennis example."""
+
+from cz3tools.tennis.trusted.effects import book, email
+
+from clauz3.spec import ContractSpec, contract, effect
+
+Book = effect(book)
+Email = effect(email)
+
+
+@contract
+def max_bookings(n: int) -> ContractSpec:
+    """Guarantee at most n courts are booked."""
+    return Book.count() <= n
+
+
+@contract
+def max_cost(limit: int) -> ContractSpec:
+    """Guarantee no booking authorises more than limit."""
+    return Book.all(lambda b: b.cost <= limit)
+
+
+@contract
+def only_day(day: str) -> ContractSpec:
+    """Guarantee every booking is on this day."""
+    return Book.all(lambda b: b.day == day)
+
+
+@contract
+def only_email(address: str) -> ContractSpec:
+    """Guarantee every email goes to this address."""
+    return Email.all(lambda e: e.to == address)

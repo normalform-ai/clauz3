@@ -19,11 +19,16 @@ EXAMPLES = ROOT / "examples"
 #: ``examples/<example>/tools/<domain>/trusted`` and are globbed from it.
 PINNED_EXAMPLES = (
     "cloud",
+    "dining",
     "gh-triage",
+    "invoices",
     "email-from-db",
     "home-automation",
     "http",
     "lims",
+    "meetings",
+    "out-of-office",
+    "tennis",
     "text",
     "trading",
 )
@@ -241,6 +246,72 @@ CASES = [
     ),
     ("lims", "total_runtime_fail.py", Conclusion.FAIL, "guarantee"),
     ("lims", "total_runtime_pass.py", Conclusion.OK, "assertion, assertion, guarantee"),
+    # dining: book the first acceptable restaurant, then break.
+    ("dining", "book_once_pass.py", Conclusion.OK, "guarantee, guarantee, guarantee"),
+    ("dining", "book_twice_fail.py", Conclusion.FAIL, "guarantee"),
+    ("dining", "no_deposit_check_fail.py", Conclusion.FAIL, "guarantee"),
+    ("dining", "wrong_date_fail.py", Conclusion.FAIL, "guarantee"),
+    # invoices: pay extracted invoices to known vendors under a total cap.
+    (
+        "invoices",
+        "per_invoice_cap_pass.py",
+        Conclusion.OK,
+        "assertion, guarantee, guarantee",
+    ),
+    ("invoices", "no_cap_fail.py", Conclusion.FAIL, "guarantee"),
+    ("invoices", "unknown_vendor_fail.py", Conclusion.FAIL, "guarantee"),
+    # meetings: follow-up emails and reminders to meeting attendees.
+    (
+        "meetings",
+        "follow_up_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee, guarantee",
+    ),
+    (
+        "meetings",
+        "only_event_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee",
+    ),
+    ("meetings", "attach_notes_fail.py", Conclusion.FAIL, "guarantee"),
+    ("meetings", "reply_all_list_fail.py", Conclusion.FAIL, "guarantee"),
+    ("meetings", "too_many_attendees_fail.py", Conclusion.FAIL, "guarantee"),
+    ("meetings", "wrong_event_fail.py", Conclusion.FAIL, "guarantee"),
+    (
+        "meetings",
+        "reminder_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee",
+    ),
+    (
+        "meetings",
+        "reminder_extra_recipient_fail.py",
+        Conclusion.FAIL,
+        "guarantee",
+    ),
+    ("meetings", "reminder_too_many_fail.py", Conclusion.FAIL, "guarantee"),
+    ("meetings", "reminder_wrong_day_fail.py", Conclusion.FAIL, "guarantee"),
+    # out-of-office: replies only within the domain (docs worked example).
+    (
+        "out-of-office",
+        "auto_reply_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee",
+    ),
+    ("out-of-office", "no_domain_check_fail.py", Conclusion.FAIL, "guarantee"),
+    ("out-of-office", "attaches_calendar_fail.py", Conclusion.FAIL, "guarantee"),
+    ("out-of-office", "replies_twice_fail.py", Conclusion.FAIL, "guarantee"),
+    # tennis: weekly court booking with break, then email the partner.
+    (
+        "tennis",
+        "weekly_booking_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee, guarantee",
+    ),
+    ("tennis", "missing_break_fail.py", Conclusion.FAIL, "guarantee"),
+    ("tennis", "wrong_recipient_fail.py", Conclusion.FAIL, "guarantee"),
+    ("tennis", "no_cost_check_fail.py", Conclusion.FAIL, "guarantee"),
+    ("tennis", "wrong_day_fail.py", Conclusion.FAIL, "guarantee"),
     # trading
     (
         "trading",
