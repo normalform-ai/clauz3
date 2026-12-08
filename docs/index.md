@@ -91,7 +91,9 @@ approval.
 
     The effects don't restrict the agent: it may list any day's courts, book
     any court at any price, and email anyone. The contracts decide which
-    programs are acceptable.
+    programs are acceptable. The module docstring mentions
+    rerunning the approved program from cron. That is a deployment choice, and
+    each run is still bounded by the same four guarantees.
 
     {{ include_file("examples/tennis/cz3tools/tennis/trusted/effects.py") | indent(4) }}
 
