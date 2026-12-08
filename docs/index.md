@@ -83,7 +83,8 @@ what it can do.
 **3. The approved program runs.** ClauZ3's Python interpreter runs the
 approved program. The program reaches the outside world only through the
 trusted effects it imports: `courts`, `first_free` and `book` call the club's
-booking service, and `email` calls the email API. The run books one court,
+booking service, and `email` calls the email API. (In the repo these effects
+are mocks that stand in for the live services.) The run books one court,
 emails Pat, and stops. A different program, or weaker guarantees, needs a new
 approval.
 
