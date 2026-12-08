@@ -1,8 +1,10 @@
 """Macros for inlining repo files into the mkdocs site.
 
-Four primitives, all callable from any .md page via ``{{ ... }}``:
+Five primitives, all callable from any .md page via ``{{ ... }}``:
 
 - ``include_file(path)`` — inline one file in a fenced block.
+- ``include_lines(path, prefix)`` — inline only the lines that start with
+  ``prefix`` (ignoring indentation), such as a case's guarantee decorators.
 - ``include_markdown(path)`` — inline a markdown file as rendered markdown
   (no fence). Use this to surface a tool's ``README.md`` on a doc page.
 - ``list_dir(path, glob="**/*")`` — bulleted listing of matching files.
@@ -66,6 +68,16 @@ def _matching_files(directory: Path, glob: str) -> list[Path]:
     )
 
 
+def lines_starting_with(text: str, prefix: str) -> list[str]:
+    r"""Return the lines of ``text`` whose stripped form starts with ``prefix``.
+
+    >>> source = "import x\n@g(1)\n@g(2)\ndef main():\n    @g(3)\n"
+    >>> lines_starting_with(source, "@g(")
+    ['@g(1)', '@g(2)', '    @g(3)']
+    """
+    return [line for line in text.splitlines() if line.lstrip().startswith(prefix)]
+
+
 def define_env(env):  # type: ignore[no-untyped-def]
     root = Path(env.project_dir).resolve()
 
@@ -77,6 +89,17 @@ def define_env(env):  # type: ignore[no-untyped-def]
         rel = target.relative_to(root)
         fence = f"```{lang}" if lang else "```"
         return f"`{rel}`\n\n{fence}\n{body.rstrip()}\n```"
+
+    @env.macro  # type: ignore[misc]
+    def include_lines(path: str, prefix: str, language: str | None = None) -> str:
+        """Inline the lines of ``path`` that start with ``prefix``, fenced."""
+        target = _resolve(root, path)
+        lines = lines_starting_with(target.read_text(), prefix)
+        if not lines:
+            raise ValueError(f"macros: no line in {path!r} starts with {prefix!r}")
+        lang = language if language is not None else _language_for(target)
+        body = "\n".join(lines)
+        return f"```{lang}\n{body}\n```"
 
     @env.macro  # type: ignore[misc]
     def include_markdown(path: str) -> str:

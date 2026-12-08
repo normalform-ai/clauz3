@@ -50,17 +50,74 @@ New here? [How ClauZ3 compares](explanation/comparison.md) sets it against
 permission prompts, sandboxes, guardrails, and runtime policy monitors on one
 page.
 
-## Example
+## Example: book a tennis court
 
-The user asks for a bill to be paid (capped); the agent
-writes a program that looks up the outstanding balance and pays
-`min(balance, $500)`; ClauZ3 proves the spend stays under the cap on *every*
-branch and that only the named account is touched; the user approves the
-*guarantees*, not the code; only then does the runtime execute it.
+The user asks: *"Book me a court on Saturday morning, $30 max, and tell Pat."*
 
 <p align="center">
-  <img src="assets/figure-sequence.png" alt="UML sequence diagram of a ClauZ3 run: the user asks the agent to pay a card bill capped at $500; the agent submits code plus guarantees to the ClauZ3 gate as one tool call; the prover proves the spend stays under $500 on both branches and only the card is paid; the user approves only the guarantees; the runtime then executes and the agent reports success." width="900">
+  <img src="assets/figure-tennis.svg" alt="UML sequence diagram of a ClauZ3 run for the tennis booking. The user asks the agent to book a Saturday-morning court for at most $30 and tell Pat. The agent submits a short program with four guarantees; ClauZ3 proves them for any list of courts. The approval card shows only the four guarantees; the user approves and ClauZ3 verifies the signed receipt. The Python interpreter then runs the program, calling the court booking service to list courts, find a free slot and book one court, and the email API to send one email. The result returns to the agent and the user." width="900">
 </p>
+
+**1. The agent writes a short program.** It loops over Saturday's courts,
+books the first free one that costs at most $30, emails Pat, and stops. It
+attaches four guarantees about the program's side effects:
+
+{{ include_file("examples/tennis/cases/weekly_booking_pass.py") }}
+
+**2. You approve the guarantees, not the code.** The prover checks the
+guarantees against *every* list of courts the club could return, before
+anything runs. The approval card shows only these four lines, each with the
+sentence its contract's author wrote ("Guarantee at most n courts are
+booked."):
+
+{{ include_lines("examples/tennis/cases/weekly_booking_pass.py", "@clauz3.guarantee(") }}
+
+- at most one booking;
+- no booking authorises more than $30;
+- every booking is on Saturday;
+- every email goes to Pat.
+
+The program is there to inspect, but you don't need to read its loop to know
+what it can do.
+
+**3. The approved program runs.** ClauZ3's Python interpreter runs the
+approved program. The program reaches the outside world only through the
+trusted effects it imports: `courts`, `first_free` and `book` call the club's
+booking service, and `email` calls the email API. The run books one court,
+emails Pat, and stops. A different program, or weaker guarantees, needs a new
+approval.
+
+??? note "The trusted layer behind these guarantees"
+
+    The effects don't restrict the agent: it may list any day's courts, book
+    any court at any price, and email anyone. The contracts decide which
+    programs are acceptable.
+
+    {{ include_file("examples/tennis/cz3tools/tennis/trusted/effects.py") | indent(4) }}
+
+    {{ include_file("examples/tennis/cz3tools/tennis/trusted/contracts.py") | indent(4) }}
+
+### What if the agent got it wrong?
+
+Suppose the agent forgets the `break`, so the loop books every free court it
+finds:
+
+{{ include_file("examples/tennis/cases/missing_break_fail.py") }}
+
+The prover rejects it with a counterexample: a club with two courts, both free
+and both within budget, so both are booked and `max_bookings(1)` fails.
+
+```console
+$ cd examples/tennis
+$ clauz3 prove --trusted-root cz3tools/tennis/trusted cases/missing_break_fail.py
+main: failed guarantee. Example: courts_result_0=[Court(name='\x01', cost=-1), Court(name='\x01', cost=-1)].
+```
+
+(The costs are negative because the layer does not declare that costs are
+non-negative; Z3 picks any values that work.) Nothing runs and nothing reaches
+you for approval. The [other failing cases](https://github.com/normalform-ai/clauz3/tree/main/examples/tennis/cases)
+drop the price check, book Sunday, or email the club's list, and each breaks
+one guarantee.
 
 ## How it fits together
 
