@@ -2,7 +2,7 @@
 
 The witness values and the variable suffix depend on Z3 and on earlier proofs
 in the process, so only the command, the verdict and the shape of the
-counterexample (two courts) are pinned.
+counterexample (at least two courts) are pinned.
 """
 
 from pathlib import Path
@@ -32,6 +32,8 @@ def test_home_page_counterexample_matches_prover(
     assert main(["prove", "--trusted-root", TRUSTED, CASE]) == 1
     output = capsys.readouterr().out.strip()
     quoted = _quoted_output()
-    for line in (output, quoted):
-        assert line.startswith(PREFIX)
-        assert line.count("Court(") == 2
+    assert output.startswith(PREFIX)
+    assert quoted.startswith(PREFIX)
+    # Any club with two or more bookable courts refutes max_bookings(1).
+    assert output.count("Court(") >= 2
+    assert quoted.count("Court(") == 2
