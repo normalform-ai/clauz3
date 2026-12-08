@@ -113,8 +113,8 @@ $ clauz3 prove --trusted-root cz3tools/tennis/trusted cases/missing_break_fail.p
 main: failed guarantee. Example: courts_result_0=[Court(name='\x01', cost=-1), Court(name='\x01', cost=-1)].
 ```
 
-(The costs are negative because the layer does not declare that costs are
-non-negative; Z3 picks any values that work.) Nothing runs and nothing reaches
+(Z3 picks any values that work, so the exact witness can vary. The costs are
+negative here because the layer does not declare that costs are non-negative.) Nothing runs and nothing reaches
 you for approval. The [other failing cases](https://github.com/normalform-ai/clauz3/tree/main/examples/tennis/cases)
 drop the price check, book Sunday, or email the club's list, and each breaks
 one guarantee.

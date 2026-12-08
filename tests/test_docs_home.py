@@ -1,4 +1,9 @@
-"""The docs home page quotes the prover's real output for the tennis example."""
+"""The docs home page quotes the prover's output for the tennis example.
+
+The witness values and the variable suffix depend on Z3 and on earlier proofs
+in the process, so only the command, the verdict and the shape of the
+counterexample (two courts) are pinned.
+"""
 
 from pathlib import Path
 
@@ -8,16 +13,25 @@ from clauz3.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
 TENNIS = ROOT / "examples" / "tennis"
+TRUSTED = "cz3tools/tennis/trusted"
+CASE = "cases/missing_break_fail.py"
+PREFIX = "main: failed guarantee. Example: courts_result_"
+
+
+def _quoted_output() -> str:
+    """Return the output line the home page quotes under the prove command."""
+    lines = (ROOT / "docs" / "index.md").read_text().splitlines()
+    command = f"$ clauz3 prove --trusted-root {TRUSTED} {CASE}"
+    return lines[lines.index(command) + 1]
 
 
 def test_home_page_counterexample_matches_prover(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(TENNIS)
-    trusted = "cz3tools/tennis/trusted"
-    case = "cases/missing_break_fail.py"
-    assert main(["prove", "--trusted-root", trusted, case]) == 1
+    assert main(["prove", "--trusted-root", TRUSTED, CASE]) == 1
     output = capsys.readouterr().out.strip()
-    assert output.startswith("main: failed guarantee. Example:")
-    home = (ROOT / "docs" / "index.md").read_text()
-    assert f"$ clauz3 prove --trusted-root {trusted} {case}\n{output}\n" in home
+    quoted = _quoted_output()
+    for line in (output, quoted):
+        assert line.startswith(PREFIX)
+        assert line.count("Court(") == 2

@@ -5,6 +5,7 @@ Five primitives, all callable from any .md page via ``{{ ... }}``:
 - ``include_file(path)`` — inline one file in a fenced block.
 - ``include_lines(path, prefix)`` — inline only the lines that start with
   ``prefix`` (ignoring indentation), such as a case's guarantee decorators.
+  Unlike ``include_file`` it emits no path header.
 - ``include_markdown(path)`` — inline a markdown file as rendered markdown
   (no fence). Use this to surface a tool's ``README.md`` on a doc page.
 - ``list_dir(path, glob="**/*")`` — bulleted listing of matching files.
