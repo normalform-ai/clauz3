@@ -92,7 +92,8 @@ approval.
 
     The effects don't restrict the agent: it may list any day's courts, book
     any court at any price, and email anyone. The contracts decide which
-    programs are acceptable. The module docstring mentions
+    programs are acceptable. The one promise the layer makes is that `courts`
+    returns at most 10 courts, and the proof relies on it. The module docstring mentions
     rerunning the approved program from cron. That is a deployment choice, and
     each run is still bounded by the same four guarantees.
 
