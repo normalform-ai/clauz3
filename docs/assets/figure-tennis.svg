@@ -1,0 +1,248 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1260 1530" font-size="16" role="img"
+     aria-label="UML sequence diagram for ClauZ3, tennis booking. Lifelines: User, Agent, ClauZ3 gate with its approval service, Python interpreter, court booking service, email API. 1) The user asks the agent to book a tennis court on Saturday morning, at most $30, and to tell Pat. 2) The agent submits a program: loop over Saturday's courts, book the first free one costing at most 30, email pat@example.com, then break; with four guarantees max_bookings(1), max_cost(30), only_day(saturday), only_email(pat@example.com). ClauZ3 proves all four. 3) ClauZ3, through the out-of-band approval service, shows the four guarantees as the approval card. 4) The user approves, and the service returns a signed receipt, which ClauZ3 verifies. 5) The Python interpreter runs main(): through the trusted effects it lists Saturday's courts and finds a free slot at the booking service, books one court, and sends one email through the email API. 6-8) Results return to ClauZ3, the agent, and the user.">
+  <title>ClauZ3 — sequence diagram (tennis booking)</title>
+
+  <defs>
+    <style>
+      .cs   { font-family: 'Comic Sans MS', 'Comic Neue', 'Chalkboard SE', cursive; }
+      .mono { font-family: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Courier New', monospace; }
+      .sym  { font-family: 'DejaVu Sans', 'Segoe UI Symbol', 'Arial Unicode MS', sans-serif; }
+    </style>
+    <marker id="call" markerWidth="11" markerHeight="11" refX="8" refY="3.5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L9,3.5 L0,7 Z" fill="#4f46e5"/>
+    </marker>
+    <marker id="callP" markerWidth="11" markerHeight="11" refX="8" refY="3.5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L9,3.5 L0,7 Z" fill="#3776ab"/>
+    </marker>
+    <marker id="ret" markerWidth="13" markerHeight="11" refX="9" refY="3.5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L9,3.5 L0,7" fill="none" stroke="#16a34a" stroke-width="1.4"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1260" height="1530" fill="#fbfbff"/>
+  <rect x="1" y="1" width="1258" height="1528" fill="none" stroke="#e5e7eb" stroke-width="2"/>
+
+  <!-- ===================== LIFELINES ===================== -->
+  <g stroke="#b9b9d6" stroke-width="2" stroke-dasharray="3 6">
+    <line x1="90"   y1="112" x2="90"   y2="1516"/>
+    <line x1="330"  y1="112" x2="330"  y2="1516"/>
+    <line x1="660"  y1="112" x2="660"  y2="1516"/>
+    <line x1="850"  y1="112" x2="850"  y2="1516"/>
+    <line x1="1030" y1="112" x2="1030" y2="1516"/>
+    <line x1="1190" y1="112" x2="1190" y2="1516"/>
+  </g>
+
+  <!-- ===================== ACTIVATION BARS ===================== -->
+  <g fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2">
+    <rect x="84" y="184" width="12" height="26"/>      <!-- user: asks -->
+    <rect x="324" y="190" width="12" height="1322"/>   <!-- agent: blocked on the one tool call -->
+    <rect x="654" y="590" width="12" height="852"/>    <!-- gate -->
+    <rect x="84" y="916" width="12" height="40"/>      <!-- user: approves -->
+    <rect x="84" y="1492" width="12" height="18"/>     <!-- user: summary -->
+  </g>
+  <g fill="#e8f1fa" stroke="#3776ab" stroke-width="1.2">
+    <rect x="844" y="1080" width="12" height="334"/>   <!-- interpreter -->
+    <rect x="1024" y="1110" width="12" height="32"/>   <!-- booking: courts -->
+    <rect x="1024" y="1186" width="12" height="32"/>   <!-- booking: first_free -->
+    <rect x="1024" y="1262" width="12" height="32"/>   <!-- booking: book -->
+    <rect x="1184" y="1338" width="12" height="32"/>   <!-- email -->
+  </g>
+
+  <!-- ===================== HEADERS ===================== -->
+  <rect x="34" y="14" width="112" height="96" rx="14" fill="#ffffff" stroke="#4f46e5" stroke-width="2"/>
+  <path d="M78,46 C80,34 100,34 102,46 C95,40 85,40 78,46 Z" fill="#1e1b4b"/>
+  <g stroke="#1e1b4b" stroke-width="2">
+    <path d="M72,72 C72,56 82,49 90,49 C98,49 108,56 108,72 Z" fill="#6366f1"/>
+    <circle cx="90" cy="50" r="13" fill="#f6c89f"/>
+  </g>
+  <circle cx="85" cy="49" r="1.6" fill="#1e1b4b"/><circle cx="95" cy="49" r="1.6" fill="#1e1b4b"/>
+  <path d="M85,55 Q90,59 95,55" fill="none" stroke="#1e1b4b" stroke-width="1.4"/>
+  <text class="cs" x="90" y="98" text-anchor="middle" font-size="18" font-weight="bold" fill="#1e1b4b">USER</text>
+
+  <rect x="274" y="14" width="112" height="96" rx="14" fill="#ffffff" stroke="#4f46e5" stroke-width="2"/>
+  <g stroke="#4f46e5" stroke-width="2">
+    <line x1="330" y1="34" x2="330" y2="26"/>
+    <circle cx="330" cy="23" r="3" fill="#f59e0b"/>
+    <rect x="306" y="34" width="48" height="36" rx="9" fill="#e0e7ff"/>
+  </g>
+  <circle cx="319" cy="50" r="4.5" fill="#4f46e5"/><circle cx="341" cy="50" r="4.5" fill="#4f46e5"/>
+  <rect x="318" y="60" width="24" height="4" rx="2" fill="#4f46e5"/>
+  <text class="cs" x="330" y="98" text-anchor="middle" font-size="18" font-weight="bold" fill="#1e1b4b">AGENT</text>
+
+  <rect x="548" y="14" width="224" height="96" rx="14" fill="#ffffff" stroke="#4f46e5" stroke-width="2"/>
+  <g transform="translate(577,22) scale(0.52)">
+    <g fill="none" stroke="#4f46e5" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 38,18 c -10,0 -14,5 -14,14 l 0,14 c 0,7 -4,8 -8,8 c 4,0 8,1 8,8 l 0,14 c 0,9 4,14 14,14"/>
+      <path d="M 282,18 c 10,0 14,5 14,14 l 0,14 c 0,7 4,8 8,8 c -4,0 -8,1 -8,8 l 0,14 c 0,9 -4,14 -14,14"/>
+    </g>
+    <text x="84" y="65" font-family="Inter, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="700" font-size="44">
+      <tspan fill="#1e1b4b">Clau</tspan><tspan fill="#4f46e5">Z3</tspan>
+    </text>
+  </g>
+  <text class="cs" x="660" y="98" text-anchor="middle" font-size="16" font-weight="bold" fill="#1e1b4b">gate + approval service</text>
+
+  <!-- Python interpreter -->
+  <rect x="784" y="14" width="132" height="96" rx="14" fill="#ffffff" stroke="#3776ab" stroke-width="2"/>
+  <g transform="translate(836,24)">
+    <path d="M12,4 q0,-4 4,-4 h6 q4,0 4,4 v3 h-9 q-4,0 -4,4 v3 q0,4 -4,4 h-1 q-4,0 -4,-4 v-6 q0,-4 4,-4 z" fill="#3776ab"/>
+    <path d="M24,16 q0,4 -4,4 h-6 q-4,0 -4,-4 v-3 h9 q4,0 4,-4 v-3 q0,-4 4,-4 h1 q4,0 4,4 v6 q0,4 -4,4 z" fill="#ffd43b"/>
+  </g>
+  <text class="cs" x="850" y="76" text-anchor="middle" font-size="16" font-weight="bold" fill="#1e3a5f">Python</text>
+  <text class="cs" x="850" y="98" text-anchor="middle" font-size="16" font-weight="bold" fill="#1e3a5f">interpreter</text>
+
+  <!-- Court booking service -->
+  <rect x="962" y="14" width="136" height="96" rx="14" fill="#ffffff" stroke="#4d7c0f" stroke-width="2"/>
+  <g transform="translate(1030,38)">
+    <circle cx="0" cy="0" r="13" fill="#d9f99d" stroke="#4d7c0f" stroke-width="2"/>
+    <path d="M-9,-9 C-2,-4 -2,4 -9,9 M9,-9 C2,-4 2,4 9,9" fill="none" stroke="#4d7c0f" stroke-width="1.8"/>
+  </g>
+  <text class="cs" x="1030" y="76" text-anchor="middle" font-size="16" font-weight="bold" fill="#365314">Court</text>
+  <text class="cs" x="1030" y="98" text-anchor="middle" font-size="16" font-weight="bold" fill="#365314">booking</text>
+
+  <!-- Email API -->
+  <rect x="1128" y="14" width="124" height="96" rx="14" fill="#ffffff" stroke="#b45309" stroke-width="2"/>
+  <g transform="translate(1190,38)">
+    <rect x="-16" y="-11" width="32" height="22" rx="3" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>
+    <path d="M-16,-10 L0,3 L16,-10" fill="none" stroke="#b45309" stroke-width="2"/>
+  </g>
+  <text class="cs" x="1190" y="76" text-anchor="middle" font-size="16" font-weight="bold" fill="#78350f">Email</text>
+  <text class="cs" x="1190" y="98" text-anchor="middle" font-size="16" font-weight="bold" fill="#78350f">API</text>
+
+  <!-- ===================== MESSAGES ===================== -->
+
+  <!-- 1: request -->
+  <rect x="116" y="120" width="420" height="56" rx="16" fill="#ffffff" stroke="#4f46e5" stroke-width="2.2"/>
+  <path d="M136,176 L104,192 L170,176" fill="#ffffff" stroke="#4f46e5" stroke-width="2.2"/>
+  <text class="cs" x="326" y="143" text-anchor="middle" font-size="17" fill="#1e1b4b">Book me a court on Saturday morning,</text>
+  <text class="cs" x="326" y="166" text-anchor="middle" font-size="17" fill="#1e1b4b">$30 max, and tell Pat.</text>
+  <line x1="96" y1="198" x2="316" y2="198" stroke="#4f46e5" stroke-width="2.6" marker-end="url(#call)"/>
+  <circle cx="150" cy="198" r="12" fill="#4f46e5"/>
+  <text class="cs" x="150" y="203" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">1</text>
+
+  <!-- 2: the program (examples/tennis/cases/weekly_booking_pass.py, two lines wrapped) -->
+  <rect x="110" y="212" width="524" height="356" rx="11" fill="#14122e" stroke="#4f46e5" stroke-width="2"/>
+  <path d="M110,224 a11,11 0 0 1 11,-11 h502 a11,11 0 0 1 11,11 v14 h-524 Z" fill="#2a2748"/>
+  <circle cx="128" cy="228" r="4.5" fill="#ff5f56"/><circle cx="144" cy="228" r="4.5" fill="#ffbd2e"/><circle cx="160" cy="228" r="4.5" fill="#27c93f"/>
+  <text class="mono" x="620" y="233" text-anchor="end" font-size="14" fill="#9aa0c0">booking.py</text>
+  <g class="mono" font-size="14" fill="#d6deeb" xml:space="preserve">
+    <text x="124" y="262"><tspan fill="#c792ea">from</tspan> cz3tools.tennis.trusted <tspan fill="#c792ea">import</tspan> contracts <tspan fill="#c792ea">as</tspan> tennis</text>
+    <text x="124" y="281"><tspan fill="#c792ea">from</tspan> cz3tools.tennis.trusted.effects <tspan fill="#c792ea">import</tspan> (</text>
+    <text x="124" y="300">&#160;&#160;&#160;&#160;book, courts, email, first_free)</text>
+    <text x="124" y="319"><tspan fill="#c792ea">import</tspan> clauz3</text>
+    <text x="124" y="345" fill="#ffcb6b">@clauz3.guarantee(tennis.max_bookings(<tspan fill="#f78c6c">1</tspan>))</text>
+    <text x="124" y="364" fill="#ffcb6b">@clauz3.guarantee(tennis.max_cost(<tspan fill="#f78c6c">30</tspan>))</text>
+    <text x="124" y="383" fill="#ffcb6b">@clauz3.guarantee(tennis.only_day(<tspan fill="#c3e88d">"saturday"</tspan>))</text>
+    <text x="124" y="402" fill="#ffcb6b">@clauz3.guarantee(tennis.only_email(<tspan fill="#c3e88d">"pat@example.com"</tspan>))</text>
+    <text x="124" y="421"><tspan fill="#c792ea">def</tspan> <tspan fill="#82aaff">main</tspan>() -&gt; <tspan fill="#c792ea">None</tspan>:</text>
+    <text x="124" y="440">&#160;&#160;&#160;&#160;<tspan fill="#c792ea">for</tspan> c <tspan fill="#c792ea">in</tspan> courts(<tspan fill="#c3e88d">"saturday"</tspan>):</text>
+    <text x="124" y="459">&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;slot = first_free(c, <tspan fill="#c3e88d">"saturday"</tspan>, <tspan fill="#c3e88d">"08:00"</tspan>, <tspan fill="#c3e88d">"12:00"</tspan>)</text>
+    <text x="124" y="478">&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#c792ea">if</tspan> slot != <tspan fill="#c3e88d">""</tspan> <tspan fill="#c792ea">and</tspan> c.cost &lt;= <tspan fill="#f78c6c">30</tspan>:</text>
+    <text x="124" y="497">&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;book(c, <tspan fill="#c3e88d">"saturday"</tspan>, slot, cost=c.cost)</text>
+    <text x="124" y="516">&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;email(<tspan fill="#c3e88d">"pat@example.com"</tspan>,</text>
+    <text x="124" y="535">&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#c3e88d">"Tennis Saturday at "</tspan> + slot)</text>
+    <text x="124" y="554">&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<tspan fill="#c792ea">break</tspan></text>
+  </g>
+  <line x1="336" y1="590" x2="650" y2="590" stroke="#4f46e5" stroke-width="2.6" marker-end="url(#call)"/>
+  <circle cx="370" cy="590" r="12" fill="#4f46e5"/>
+  <text class="cs" x="370" y="595" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">2</text>
+  <text class="cs" x="392" y="585" font-size="16" fill="#4f46e5">submits program + guarantees</text>
+
+  <!-- prove() -->
+  <path d="M666,606 C716,606 716,634 672,634" fill="none" stroke="#4f46e5" stroke-width="2.4" marker-end="url(#call)"/>
+  <text class="cs" x="722" y="626" font-size="16" fill="#4f46e5">prove()</text>
+  <rect x="216" y="606" width="434" height="160" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="2"/>
+  <circle cx="242" cy="632" r="12" fill="#16a34a"/>
+  <path d="M235,632 l4.5,4.5 l8,-10" fill="none" stroke="#ffffff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text class="cs" x="262" y="639" font-size="19" font-weight="bold" fill="#16a34a">Proved, for any list of courts.</text>
+  <g class="sym" font-size="16" fill="#1e1b4b">
+    <text x="234" y="670">≤ 1 book(): the loop breaks after it <tspan fill="#16a34a" font-weight="bold">✓</tspan></text>
+    <text x="234" y="696">every booking: cost ≤ 30 <tspan fill="#16a34a" font-weight="bold">✓</tspan></text>
+    <text x="234" y="722">every booking: day = "saturday" <tspan fill="#16a34a" font-weight="bold">✓</tspan></text>
+    <text x="234" y="748">every email: to = "pat@example.com" <tspan fill="#16a34a" font-weight="bold">✓</tspan></text>
+  </g>
+
+  <!-- 3: approval card -->
+  <rect x="110" y="782" width="540" height="120" rx="12" fill="#eef2ff" stroke="#4f46e5" stroke-width="2"/>
+  <text class="cs" x="128" y="806" font-size="16" fill="#4b5563">Approve these guarantees (the code need not be read):</text>
+  <rect x="128" y="816" width="176" height="32" rx="16" fill="#ffffff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text class="mono" x="216" y="837" text-anchor="middle" font-size="16" fill="#1e1b4b">max_bookings(1)</text>
+  <rect x="316" y="816" width="226" height="32" rx="16" fill="#ffffff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text class="mono" x="429" y="837" text-anchor="middle" font-size="16" fill="#1e1b4b">only_day("saturday")</text>
+  <rect x="128" y="858" width="150" height="32" rx="16" fill="#ffffff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text class="mono" x="203" y="879" text-anchor="middle" font-size="16" fill="#1e1b4b">max_cost(30)</text>
+  <rect x="290" y="858" width="320" height="32" rx="16" fill="#ffffff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text class="mono" x="450" y="879" text-anchor="middle" font-size="16" fill="#1e1b4b">only_email("pat@example.com")</text>
+  <rect x="552" y="816" width="86" height="32" rx="8" fill="#4f46e5"/>
+  <text class="cs" x="595" y="838" text-anchor="middle" font-size="16" font-weight="bold" fill="#ffffff">Approve</text>
+  <line x1="652" y1="922" x2="98" y2="922" stroke="#4f46e5" stroke-width="2.6" marker-end="url(#call)"/>
+  <circle cx="610" cy="922" r="12" fill="#4f46e5"/>
+  <text class="cs" x="610" y="927" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">3</text>
+
+  <!-- 4: approve -> receipt -->
+  <line x1="98" y1="950" x2="650" y2="950" stroke="#16a34a" stroke-width="2.4" stroke-dasharray="7 5" marker-end="url(#ret)"/>
+  <circle cx="150" cy="950" r="12" fill="#16a34a"/>
+  <text class="cs" x="150" y="955" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">4</text>
+  <text class="cs sym" x="440" y="974" text-anchor="middle" font-size="16" font-weight="bold" fill="#16a34a">approve → signed receipt ✓</text>
+
+  <!-- verify_receipt() -->
+  <path d="M666,986 C716,986 716,1014 672,1014" fill="none" stroke="#4f46e5" stroke-width="2.4" marker-end="url(#call)"/>
+  <text class="cs" x="720" y="1006" font-size="15" fill="#4f46e5">verify_receipt()</text>
+  <rect x="256" y="984" width="394" height="78" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="2"/>
+  <text class="cs" x="272" y="1008" font-size="18" font-weight="bold" fill="#16a34a">Receipt verified.</text>
+  <g class="sym" font-size="15" fill="#1e1b4b">
+    <text x="272" y="1031">Ed25519 signature, unexpired, nonce unused</text>
+    <text x="272" y="1052">binds request · program hash · guarantees</text>
+  </g>
+
+  <!-- 5: run -->
+  <line x1="666" y1="1080" x2="842" y2="1080" stroke="#4f46e5" stroke-width="2.6" marker-end="url(#call)"/>
+  <circle cx="690" cy="1080" r="12" fill="#4f46e5"/>
+  <text class="cs" x="690" y="1085" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">5</text>
+  <text class="cs" x="770" y="1073" text-anchor="middle" font-size="16" fill="#4f46e5">run main()</text>
+
+  <!-- interpreter -> external services, through the trusted effects -->
+  <g class="mono" font-size="14">
+    <line x1="856" y1="1112" x2="1022" y2="1112" stroke="#3776ab" stroke-width="2.2" marker-end="url(#callP)"/>
+    <text x="864" y="1105" fill="#1e3a5f">courts("saturday")</text>
+    <line x1="1024" y1="1140" x2="858" y2="1140" stroke="#16a34a" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ret)"/>
+    <text x="864" y="1158" fill="#166534">[court 1, court 2]</text>
+
+    <line x1="856" y1="1188" x2="1022" y2="1188" stroke="#3776ab" stroke-width="2.2" marker-end="url(#callP)"/>
+    <text x="864" y="1181" fill="#1e3a5f">first_free(…)</text>
+    <line x1="1024" y1="1216" x2="858" y2="1216" stroke="#16a34a" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ret)"/>
+    <text x="864" y="1234" fill="#166534">"09:00"</text>
+
+    <line x1="856" y1="1264" x2="1022" y2="1264" stroke="#3776ab" stroke-width="2.2" marker-end="url(#callP)"/>
+    <text x="864" y="1257" fill="#1e3a5f">book(…, cost=25)</text>
+    <line x1="1024" y1="1292" x2="858" y2="1292" stroke="#16a34a" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ret)"/>
+    <text x="864" y="1310" fill="#166534">booked</text>
+
+    <line x1="856" y1="1340" x2="1182" y2="1340" stroke="#3776ab" stroke-width="2.2" marker-end="url(#callP)"/>
+    <text x="1060" y="1333" fill="#1e3a5f">email(…)</text>
+    <line x1="1184" y1="1368" x2="858" y2="1368" stroke="#16a34a" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ret)"/>
+    <text x="1060" y="1386" fill="#166534">sent</text>
+  </g>
+
+  <!-- 6: done -->
+  <line x1="842" y1="1412" x2="668" y2="1412" stroke="#16a34a" stroke-width="2.4" stroke-dasharray="7 5" marker-end="url(#ret)"/>
+  <circle cx="810" cy="1412" r="12" fill="#16a34a"/>
+  <text class="cs" x="810" y="1417" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">6</text>
+  <text class="cs sym" x="740" y="1404" text-anchor="middle" font-size="15" font-weight="bold" fill="#16a34a">done ✓</text>
+
+  <!-- 7: tool call returns -->
+  <line x1="654" y1="1442" x2="336" y2="1442" stroke="#16a34a" stroke-width="2.4" stroke-dasharray="7 5" marker-end="url(#ret)"/>
+  <circle cx="610" cy="1442" r="12" fill="#16a34a"/>
+  <text class="cs" x="610" y="1447" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">7</text>
+  <text class="cs sym" x="358" y="1434" font-size="15" font-weight="bold" fill="#16a34a">result + proof summary</text>
+
+  <!-- 8: summary -->
+  <rect x="104" y="1418" width="212" height="58" rx="14" fill="#eef2ff" stroke="#4f46e5" stroke-width="2.2"/>
+  <path d="M290,1476 L322,1492 L310,1476" fill="#eef2ff" stroke="#4f46e5" stroke-width="2.2"/>
+  <text class="cs" x="116" y="1442" font-size="15" fill="#312e81">
+    <tspan x="116" dy="0">Booked court 2, 9:00.</tspan>
+    <tspan x="116" dy="20">Pat has been emailed.</tspan>
+  </text>
+  <line x1="324" y1="1502" x2="98" y2="1502" stroke="#16a34a" stroke-width="2.4" stroke-dasharray="7 5" marker-end="url(#ret)"/>
+  <circle cx="150" cy="1502" r="12" fill="#16a34a"/>
+  <text class="cs" x="150" y="1507" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">8</text>
+</svg>
