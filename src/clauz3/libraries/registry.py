@@ -19,6 +19,7 @@ or a local path, which must exist); ``CLAUZ3_REGISTRY_URL=off`` disables the
 registry.
 """
 
+import datetime
 import http.client
 import os
 import re
@@ -26,11 +27,12 @@ import time
 import urllib.error
 import urllib.request
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from clauz3.libraries.manifest import MAX_METADATA_BYTES, ManifestError, load_yaml
@@ -94,12 +96,21 @@ def _record(value: object, label: str) -> dict[str, Any] | None:
         return None
     if not isinstance(value, dict):
         raise ManifestError(f"{label}: accreditation must be a mapping")
-    if value.get("status") not in _STATUSES:
+    status = value.get("status")
+    if not isinstance(status, str) or status not in _STATUSES:
         raise ManifestError(f"{label}: unknown accreditation status")
+    record = dict(value)
     for key in ("clauz3", "date"):
-        if not isinstance(value.get(key), str) or not _REF.fullmatch(value[key]):
+        field = record.get(key)
+        # Unquoted YAML reads 2026-12-09 as a date and 0.3 as a number.
+        if isinstance(field, datetime.date):
+            field = field.isoformat()
+        elif isinstance(field, int | float) and not isinstance(field, bool):
+            field = str(field)
+        if not isinstance(field, str) or not _REF.fullmatch(field):
             raise ManifestError(f"{label}: accreditation {key} must be a plain string")
-    return value
+        record[key] = field
+    return record
 
 
 def parse_registry(text: str, label: str) -> list[RegistryEntry]:
@@ -148,26 +159,40 @@ def _local_path(url: str) -> Path | None:
 
     >>> _local_path("file:///tmp/my%20registry.yaml").as_posix()
     '/tmp/my registry.yaml'
+    >>> _local_path("file:///tmp/a%2520b.yaml").as_posix()
+    '/tmp/a%20b.yaml'
     >>> _local_path("https://example.com/registry.yaml") is None
     True
     """
     parsed = urlparse(url)
     if parsed.scheme == "file":
-        return Path(urllib.request.url2pathname(unquote(parsed.path)))
+        return Path(urllib.request.url2pathname(parsed.path))
     # A Windows drive letter parses as a one-letter scheme.
     if parsed.scheme == "" or len(parsed.scheme) == 1:
         return Path(url)
     return None
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, so a token is never resent to another origin."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 def _download(url: str) -> str | None:
-    """The registry text at an https URL, or ``None`` when it cannot be fetched."""
-    request = urllib.request.Request(url)  # noqa: S310 - the scheme is checked
+    """The registry text at ``url``, or ``None`` when it cannot be fetched.
+
+    A redirect counts as a failure; the GitHub token is sent only to
+    raw.githubusercontent.com.
+    """
+    request = urllib.request.Request(url)
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token and urlparse(url).hostname == "raw.githubusercontent.com":
         request.add_header("Authorization", f"token {token}")
+    opener = urllib.request.build_opener(_NoRedirects)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310
+        with opener.open(request, timeout=TIMEOUT) as response:
             body: bytes = response.read(MAX_METADATA_BYTES + 1)
         return body.decode("utf-8")
     except (OSError, http.client.HTTPException, UnicodeDecodeError):
@@ -218,12 +243,28 @@ def registry_entries(cache_dir: Path) -> list[RegistryEntry] | None:
         return cached()
     text = _download(url)
     entries = None if text is None else _parsed_or_none(text, url)
-    cache_dir.mkdir(parents=True, exist_ok=True)
     if text is None or entries is None:
-        failed.touch()
+        _write_cache(cache_dir, failed.touch)
         return cached()
-    failed.unlink(missing_ok=True)
-    temporary = cache.with_suffix(f".{uuid4().hex}.tmp")
-    temporary.write_text(text)
-    temporary.replace(cache)
+
+    def store() -> None:
+        failed.unlink(missing_ok=True)
+        temporary = cache.with_suffix(f".{uuid4().hex}.tmp")
+        temporary.write_text(text)
+        temporary.replace(cache)
+
+    _write_cache(cache_dir, store)
     return entries
+
+
+def _write_cache(cache_dir: Path, write: Callable[[], None]) -> None:
+    """Update the cache if the user store is writable.
+
+    The cache only saves fetches: a read-only store (a container, a sandbox)
+    must not stop listing or a project install, so it is skipped silently.
+    """
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        write()
+    except OSError:
+        return
