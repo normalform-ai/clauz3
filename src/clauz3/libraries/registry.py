@@ -201,10 +201,26 @@ def _download(url: str) -> str | None:
             if urlparse(response.url).scheme != urlparse(url).scheme:
                 return None
             body: bytes = response.read(MAX_METADATA_BYTES + 1)
+    except (OSError, http.client.HTTPException):
+        # Offline, not found, refused redirect, or a broken response: the
+        # caller uses its fallback. (URLError and timeouts are OSErrors.)
+        return None
+    # Checked before decoding, so a cut inside a multi-byte character reads as
+    # "too large" like any other oversized body, not as a network failure.
+    if len(body) > MAX_METADATA_BYTES:
+        warnings.warn(
+            f"ignoring the shared registry: {url} is larger than "
+            f"{MAX_METADATA_BYTES} bytes (too large)",
+            RegistryWarning,
+            2,
+        )
+        return None
+    try:
         return body.decode("utf-8")
-    except (OSError, http.client.HTTPException, UnicodeDecodeError):
-        # Offline, not found, or a broken response:
-        # the caller uses its fallback. (URLError and timeouts are OSErrors.)
+    except UnicodeDecodeError:
+        warnings.warn(
+            f"ignoring the shared registry: {url} is not UTF-8", RegistryWarning, 2
+        )
         return None
 
 

@@ -269,6 +269,7 @@ def test_unwritable_store_still_lists_and_installs(
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     seen: ClassVar[list[str | None]] = []
+    body: ClassVar[bytes] = b""
 
     def do_GET(self) -> None:
         _Handler.seen.append(self.headers.get("Authorization"))
@@ -278,6 +279,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{port}/registry.yaml")
             self.end_headers()
+            return
+        if self.path == "/big.yaml":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(_Handler.body)
             return
         self.send_response(200 if self.path == "/registry.yaml" else 404)
         self.end_headers()
@@ -412,3 +418,80 @@ def test_oversized_registry_is_refused(
     with pytest.warns(registry.RegistryWarning, match="too large"):
         assert repository_sources() == {BUILT_IN: ("", "")}
     assert not list((isolated_store / "catalog").glob("registry-*.yaml"))
+
+
+HOME_REF = "f9b84875becfb4b5d70bd71b962c14886a111978"
+
+
+def home_checkout(root: Path) -> Path:
+    """A minimal clauz3-tools-home source with one manifest-described domain."""
+    domain = root / "cz3tools" / "hue"
+    (domain / "trusted").mkdir(parents=True)
+    (domain / "trusted" / "effects.py").write_text(
+        "raise AssertionError('never imported')\n"
+    )
+    (domain / "clauz3.yaml").write_text(
+        "schema_version: 1\nname: hue\ntitle: Hue\nsummary: Lights.\n"
+        "description: Lights.\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_installing_the_suggested_pinned_ref_keeps_one_accredited_record(
+    tmp_path: Path,
+    shared_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    checkout = home_checkout(tmp_path / "checkout")
+    monkeypatch.setattr(
+        "clauz3.libraries.install.resolve_remote_source", lambda source: checkout
+    )
+    assert main(["libraries", "home", "--json"]) == 0
+    [suggested] = json.loads(capsys.readouterr().out)
+    command = suggested["install_command"].split()
+    assert command[-1] == f"gh:normalform-ai/clauz3-tools-home@{HOME_REF}"
+
+    assert main(command[1:]) == 0
+    capsys.readouterr()
+    assert main(["libraries", "home", "--json"]) == 0
+    [record] = json.loads(capsys.readouterr().out)
+    assert record["installed"] is True
+    assert record["domains"] == ["hue"]
+    assert record["ref"] == HOME_REF
+    assert record["accreditation"] == "accredited against clauz3 0.3.1 on 2026-12-09"
+    assert record["install_command"] == " ".join(command)
+    sources = WorkspaceLibraries(tmp_path, tmp_path / "storage", []).sources()
+    assert [s for s in sources if "clauz3-tools-home" in s] == [command[-1]]
+
+
+def test_installing_another_ref_is_not_the_accredited_entry(
+    tmp_path: Path,
+    shared_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    checkout = home_checkout(tmp_path / "checkout")
+    monkeypatch.setattr(
+        "clauz3.libraries.install.resolve_remote_source", lambda source: checkout
+    )
+    assert main(["install", "gh:normalform-ai/clauz3-tools-home@main"]) == 0
+    capsys.readouterr()
+    assert main(["libraries", "home", "--json"]) == 0
+    records = {r["source"]: r for r in json.loads(capsys.readouterr().out)}
+    assert records["gh:normalform-ai/clauz3-tools-home"]["installed"] is False
+    assert records["gh:normalform-ai/clauz3-tools-home@main"].get("accreditation") in (
+        None,
+        "",
+    )
+
+
+def test_download_size_cap_is_checked_before_decoding(
+    server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cut inside a multi-byte character is still 'too large', not 'offline'."""
+    body = ("#" * MAX_METADATA_BYTES + "合").encode()
+    monkeypatch.setattr(_Handler, "body", body)
+    with pytest.warns(registry.RegistryWarning, match="too large"):
+        assert registry._download(f"{server}/big.yaml") is None

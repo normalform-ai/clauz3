@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 from uuid import uuid4
 
 from clauz3.libraries.layout import (
@@ -123,8 +123,9 @@ class LibraryRecord(TypedDict):
     manifests: list[dict[str, Any]]
     warnings: list[str]
     problems: list[str]
-    ref: str
-    accreditation: str
+    # Absent from records built by embedders before the shared registry.
+    ref: NotRequired[str]
+    accreditation: NotRequired[str]
 
 
 def global_library_root() -> Path:
@@ -403,6 +404,58 @@ def _domains(tools: Path) -> set[str]:
     }
 
 
+def reconcile_registry(
+    catalogue: list[Library], local: list[Library]
+) -> tuple[list[Library], list[Library]]:
+    """Treat a library installed from a registry entry's pinned ref as that entry.
+
+    ``clauz3 install gh:org/repo@<ref>`` (the listing's suggestion) records
+    the installed copy under the pinned source. When that ref is the one the
+    registry accredits, the installed copy keeps the entry's ref and
+    accreditation and the catalogue drops the duplicate entry. A copy
+    installed from any other ref stays separate: it is not what was accredited.
+
+    >>> entry = Library("gh:o/r", "", (), ref="abc", accreditation="accredited")
+    >>> copy = Library("gh:o/r@abc", "", ("d",), visibility="project")
+    >>> catalogue, local = reconcile_registry([entry], [copy])
+    >>> catalogue, local[0].accreditation
+    ([], 'accredited')
+    >>> other = Library("gh:o/r@def", "", ("d",), visibility="project")
+    >>> len(reconcile_registry([entry], [other])[0])
+    1
+    """
+    pinned = {f"{lib.source}@{lib.ref}": lib for lib in catalogue if lib.ref}
+    local = [
+        replace(
+            lib,
+            ref=pinned[lib.source].ref,
+            accreditation=pinned[lib.source].accreditation,
+        )
+        if lib.source in pinned
+        else lib
+        for lib in local
+    ]
+    installed = {lib.source for lib in local}
+    catalogue = [
+        lib
+        for lib in catalogue
+        if not lib.ref or f"{lib.source}@{lib.ref}" not in installed
+    ]
+    return catalogue, local
+
+
+def install_command(library: Library) -> str:
+    """The suggested install command, pinned to the registry ref if any.
+
+    >>> install_command(Library("gh:o/r", "", (), ref="abc"))
+    'clauz3 install gh:o/r@abc'
+    >>> install_command(Library("gh:o/r@abc", "", (), ref="abc"))
+    'clauz3 install gh:o/r@abc'
+    """
+    pinned = library.ref and not library.source.endswith(f"@{library.ref}")
+    return f"clauz3 install {library.source}" + (f"@{library.ref}" if pinned else "")
+
+
 def library_records(
     project: Path,
     query: str = "",
@@ -422,11 +475,11 @@ def library_records(
     problems = problems or {}
     installed = installed_domains(project)
     result: list[LibraryRecord] = []
-    local = installed_libraries(project)
+    catalogue, local = reconcile_registry(
+        catalog(fetch=fetch), installed_libraries(project)
+    )
     described = {domain for library in local for domain in library.domains}
-    available = [
-        lib for lib in catalog(fetch=fetch) if not (set(lib.domains) & described)
-    ]
+    available = [lib for lib in catalogue if not (set(lib.domains) & described)]
     choices = {lib.source: lib for lib in [*available, *global_catalog(), *local]}
     for library in choices.values():
         text = json.dumps(asdict(library)).casefold()
@@ -442,8 +495,7 @@ def library_records(
             "visibility": library.visibility,
             "installed": bool(library.domains)
             and all(domain in installed for domain in library.domains),
-            "install_command": f"clauz3 install {library.source}"
-            + (f"@{library.ref}" if library.ref else ""),
+            "install_command": install_command(library),
             "origin": library.origin or library.source,
             "title": library.title or ", ".join(library.domains) or library.source,
             "manifests": list(library.manifests),
