@@ -16,10 +16,14 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import z3
 from _pytest.capture import CaptureFixture
 
 import clauz3
 from clauz3._vendor.deal_solver import Conclusion
+from clauz3._vendor.deal_solver._domains import value_domain
+from clauz3._vendor.deal_solver._proxies._row import RowSort, z3_datatype_for_row
+from clauz3._vendor.deal_solver._strings import string_sort
 from clauz3.cli import main as cli_main
 from clauz3.differential_contracts import check_contract
 from clauz3.events import Event, performs
@@ -423,3 +427,33 @@ def test_cli_proves_the_datagate_cases(
     )
     assert result == status
     assert message in capsys.readouterr().out
+
+
+class Pair(clauz3.Row):
+    left: str
+    right: str
+    n: int
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "expected"),
+    [([0x41], [0x10FFFF], z3.sat), ([0x41], [0x110000], z3.unsat), ([], [], z3.sat)],
+)
+def test_one_quantifier_bounds_every_text_field(
+    left: list[int], right: list[int], expected: z3.CheckSatResult
+) -> None:
+    """A row's Unicode domain shares one bound index across its ``str`` fields."""
+    datatype = z3_datatype_for_row(Pair)
+
+    def text(points: list[int]) -> z3.SeqRef:
+        units = [z3.Unit(z3.BitVecVal(p, 21)) for p in points]
+        if not units:
+            return z3.Empty(string_sort())
+        return units[0] if len(units) == 1 else z3.Concat(*units)
+
+    row = datatype.constructor(0)(text(left), text(right), z3.IntVal(0))
+    domain = value_domain(RowSort(schema=Pair, expr=row))
+    assert z3.is_quantifier(domain)
+    solver = z3.Solver()
+    solver.add(domain)
+    assert solver.check() == expected

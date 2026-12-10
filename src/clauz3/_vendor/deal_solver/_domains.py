@@ -73,10 +73,30 @@ def value_domain(value: ProxySort) -> z3.BoolRef:
 
 
 def _row_domain(expr: z3.ExprRef, schema: type) -> z3.BoolRef:
+    """The Unicode domain of every ``str`` field, under one quantifier.
+
+    One ``string_domain`` per field would give the solver one quantifier per
+    field; a row with several text fields then costs several times as much to
+    refute. Sharing the bound index is equivalent: each field's conjunct is
+    guarded by that field's own length.
+    """
     datatype = z3_datatype_for_row(schema)
-    domains = [
-        string_domain(datatype.accessor(0, index)(expr))
+    fields = [
+        datatype.accessor(0, index)(expr)
         for index, field_type in enumerate(schema.__annotations__.values())
         if field_type is str
     ]
-    return z3.And(*domains) if domains else z3.BoolVal(True, ctx=expr.ctx)
+    if not fields:
+        return z3.BoolVal(True, ctx=expr.ctx)
+    if len(fields) == 1:
+        return string_domain(fields[0])
+    index = z3.FreshInt('string_index', ctx=expr.ctx)
+    return z3.ForAll(index, z3.And(*(_code_point_at(field, index) for field in fields)))
+
+
+def _code_point_at(text: z3.SeqRef, index: z3.ArithRef) -> z3.BoolRef:
+    """``text[index]`` is a Unicode code point whenever ``index`` is in range."""
+    return z3.Implies(
+        z3.And(index >= 0, index < z3.Length(text)),
+        z3.ULE(text[index], z3.BitVecVal(0x10FFFF, 21, ctx=text.ctx)),
+    )

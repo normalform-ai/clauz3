@@ -40,6 +40,14 @@ that changes.
   `ensures` constrain the result through the existing guarded-postcondition
   path, and the Unicode domain is added for every `str` field, as for one
   element of a `list[S]`.
+- **Row domains share one quantifier.** A row's Unicode domain used to be
+  one `∀` per `str` field; it is now a single `∀ i` whose body bounds every
+  field at `i` (each conjunct guarded by its own field's length). This is
+  equivalent, applies to query rows too, and makes refutations over rows
+  with several text fields cheaper. An `ensures` that fixes a text field to
+  a literal (`result.kind == "released"`) still costs the solver something
+  here; on the data-use cases a failing proof spends roughly 0.5 s more in
+  Z3 than the one-element-list version, which had no such field.
 - **Sealing** adds no solver terms. It is an admission rule: the symbolic
   executor refuses the constructor call `S(...)` for a sealed `S`, and the
   interpreter refuses it at run time. Trusted bodies are never symbolically
