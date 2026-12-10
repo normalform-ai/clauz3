@@ -59,19 +59,60 @@ Want to try it first? The browser-first quickstarts walk through
 [real file work](docs/quickstarts/real-files.md), with prompts, approval checks,
 expected results, and terminal alternatives.
 
-A run, end to end. The user asks for a bill to be paid (capped); the agent
-writes a small program that looks up the outstanding balance and pays
-`min(balance, $500)`; ClauZ3 proves the spend stays under the cap on *every*
-branch and that only the named account is touched; the user approves the
-*guarantees*, not the code; only then does the runtime execute it.
+A run, end to end. The user asks: *"Book me a court on Saturday morning, $30
+max, and tell Pat."* The agent writes a short program that books the first free
+court costing at most $30, emails Pat, and stops. ClauZ3 proves its guarantees
+for *every* list of courts the club could return; the user approves the
+*guarantees*, not the code; only then does the Python interpreter run it,
+calling the court booking service and the email API.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/normalform-ai/clauz3/main/docs/assets/figure-sequence.png"
-       alt="UML sequence diagram of a ClauZ3 run. Lifelines: User, Agent, ClauZ3 gate, Python runtime. The User asks the Agent to pay a card bill capped at $500. The Agent submits a program plus guarantees to the ClauZ3 gate as a single tool call. The prover proves spending stays under $500 in both branches and that only the card account is paid, then presents only the two guarantees to the User, who approves. ClauZ3 invokes the Python runtime to execute the program; the result returns up through the agent, which summarizes success in plain English."
+  <img src="https://raw.githubusercontent.com/normalform-ai/clauz3/main/docs/assets/figure-tennis.svg"
+       alt="UML sequence diagram of a ClauZ3 run for the tennis booking. The user asks the agent to book a Saturday-morning court for at most $30 and tell Pat. The agent submits a short program with four guarantees; ClauZ3 proves them for any list of courts. The approval card shows only the four guarantees; the user approves and ClauZ3 verifies the signed receipt. The Python interpreter then runs the program, calling the court booking service to list courts, find a free slot and book one court, and the email API to send one email. The result returns to the agent and the user."
        width="900">
 </p>
 
-<sub>Editable vector source: <a href="docs/assets/figure-sequence.svg">docs/assets/figure-sequence.svg</a>.</sub>
+The program is [`examples/tennis/cases/weekly_booking_pass.py`](examples/tennis/cases/weekly_booking_pass.py):
+
+```python
+from cz3tools.tennis.trusted import contracts as tennis
+from cz3tools.tennis.trusted.effects import book, courts, email, first_free
+
+import clauz3
+
+
+# Book the first free court, tell my partner, then stop.
+@clauz3.guarantee(tennis.max_bookings(1))
+@clauz3.guarantee(tennis.max_cost(30))
+@clauz3.guarantee(tennis.only_day("saturday"))
+@clauz3.guarantee(tennis.only_email("pat@example.com"))
+def main() -> None:
+    for c in courts("saturday"):
+        slot = first_free(c, "saturday", "08:00", "12:00")
+        if slot != "" and c.cost <= 30:
+            book(c, "saturday", slot, cost=c.cost)
+            email("pat@example.com", "Tennis Saturday at " + slot)
+            break
+```
+
+The approval card shows only its four guarantees: at most one booking, no
+booking over $30, Saturday only, and email only to Pat.
+
+```python
+@clauz3.guarantee(tennis.max_bookings(1))
+@clauz3.guarantee(tennis.max_cost(30))
+@clauz3.guarantee(tennis.only_day("saturday"))
+@clauz3.guarantee(tennis.only_email("pat@example.com"))
+```
+
+If the agent forgets the `break`, the loop books every free court it finds, and
+the prover rejects the program with a counterexample: a club with two free
+courts within budget
+([`missing_break_fail.py`](examples/tennis/cases/missing_break_fail.py)).
+Nothing runs. The [docs home page](https://normalform-ai.github.io/clauz3/)
+walks through the example.
+
+<sub>Editable vector source: <a href="docs/assets/figure-tennis.svg">docs/assets/figure-tennis.svg</a>.</sub>
 
 ## Current Shape
 

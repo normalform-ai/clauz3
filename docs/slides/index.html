@@ -295,7 +295,7 @@ for r in recipients:
   <ul class="spaced">
     <li>Will this email anyone other than the address I named?</li>
     <li>Will this email the same person twice?</li>
-    <li>Will this withdraw more than $5 total?</li>
+    <li>Will this book more than one court?</li>
     <li>Will this write outside the sandbox?</li>
     <li>Will this read any file under <code>~/.ssh</code>?</li>
   </ul>
@@ -380,13 +380,41 @@ def read_preview(path: str) -> str:
 
 <section class="center">
   <h2>One run, end to end</h2>
-  <img src="../assets/figure-sequence.svg"
-       alt="UML sequence diagram: the user asks the agent to pay a card bill capped at $500; the agent submits a program plus guarantees to the ClauZ3 gate as a single tool call; the prover proves the spend stays under $500 on both branches and only the card is paid; the user approves only the guarantees; the runtime executes; the result returns up through the agent, which summarizes success."
-       style="max-height: 620px; width: auto; box-shadow: 0 4px 14px rgba(0,0,0,0.08); border-radius: 10px;">
+  <img src="../assets/figure-tennis.svg"
+       alt="UML sequence diagram of a ClauZ3 run for the tennis booking. The user asks the agent to book a Saturday-morning court for at most $30 and tell Pat. The agent submits a short program with four guarantees; ClauZ3 proves them for any list of courts. The approval card shows only the four guarantees; the user approves and ClauZ3 verifies the signed receipt. The Python interpreter then runs the program, calling the court booking service to list courts, find a free slot and book one court, and the email API to send one email. The result returns to the agent and the user."
+       style="max-height: 640px; width: auto; box-shadow: 0 4px 14px rgba(0,0,0,0.08); border-radius: 10px;">
   <p class="note" style="text-align: center;">
-    One agentic tool call: the agent writes the code, the gate proves the
-    guarantees, you approve the <em>guarantees</em> (not the code), then it runs.
+    “Book me a court on Saturday morning, $30 max, and tell Pat.” The agent
+    writes the code, the gate proves the guarantees, you approve the
+    <em>guarantees</em> (not the code), then it runs.
   </p>
+</section>
+
+<section>
+  <h2>The program, and what you approve</h2>
+  <p style="font-size: 0.7em; margin-bottom: 0.2em;"><code>examples/tennis/cases/weekly_booking_pass.py</code></p>
+  <pre><code class="language-python" data-trim>
+from cz3tools.tennis.trusted import contracts as tennis
+from cz3tools.tennis.trusted.effects import book, courts, email, first_free
+
+import clauz3
+
+
+# Book the first free court, tell my partner, then stop.
+@clauz3.guarantee(tennis.max_bookings(1))
+@clauz3.guarantee(tennis.max_cost(30))
+@clauz3.guarantee(tennis.only_day("saturday"))
+@clauz3.guarantee(tennis.only_email("pat@example.com"))
+def main() -&gt; None:
+    for c in courts("saturday"):
+        slot = first_free(c, "saturday", "08:00", "12:00")
+        if slot != "" and c.cost &lt;= 30:
+            book(c, "saturday", slot, cost=c.cost)
+            email("pat@example.com", "Tennis Saturday at " + slot)
+            break
+  </code></pre>
+  <p class="note">The approval card shows only the four guarantees: at most
+    one booking, nothing over $30, Saturday only, email only to Pat.</p>
 </section>
 
 <section>
@@ -581,21 +609,29 @@ $ cat plan.py | clauz3 run
 </section>
 
 <section>
-  <h2>7 · Aggregates: a bank example</h2>
+  <h2>7 · Aggregates: counting bookings</h2>
+  <p style="font-size: 0.8em;">With the <code>break</code>, <code>max_bookings(1)</code>
+    is <span class="verdict pass">PROVED</span>. Forget the <code>break</code>:</p>
   <pre><code class="language-python" data-trim>
-@clauz3.guarantee(bank.max_spend(5))
-def main() -> None:
-    withdraw("checking", 2)
-    withdraw("checking", 3)
+from cz3tools.tennis.trusted import contracts as tennis
+from cz3tools.tennis.trusted.effects import book, courts, email, first_free
+
+import clauz3
+
+
+# No `break`: every free court is booked.
+@clauz3.guarantee(tennis.max_bookings(1))
+@clauz3.guarantee(tennis.max_cost(30))
+@clauz3.guarantee(tennis.only_day("saturday"))
+@clauz3.guarantee(tennis.only_email("pat@example.com"))
+def main() -&gt; None:
+    for c in courts("saturday"):
+        slot = first_free(c, "saturday", "08:00", "12:00")
+        if slot != "" and c.cost &lt;= 30:
+            book(c, "saturday", slot, cost=c.cost)
+            email("pat@example.com", "Tennis Saturday at " + slot)
   </code></pre>
-  <p><span class="verdict pass">PROVED</span> sum is exactly 5, so <code>sum &le; 5</code> holds.</p>
-  <pre><code class="language-python" data-trim>
-@clauz3.guarantee(bank.max_spend(5))
-def main() -> None:
-    withdraw("checking", 2)
-    withdraw("checking", 4)
-  </code></pre>
-  <p><span class="verdict fail">REFUSED</span> sum is 6.</p>
+  <p style="font-size: 0.8em;"><span class="verdict fail">REFUSED</span> two free courts within budget: both booked.</p>
 </section>
 
 <section>
@@ -705,7 +741,7 @@ POLICY = domain_policy(
     <li><code>clauz3 run</code> — prove · approve · execute</li>
     <li><code>clauz3 approval-service</code> — localhost UI, REST endpoints</li>
     <li><code>clauz3 install</code> — copy a trusted layer into another project</li>
-    <li>Worked examples: <code>email</code>, <code>bank</code>, <code>email-from-db</code></li>
+    <li>Worked examples: <code>tennis</code>, <code>email</code>, <code>bank</code>, <code>email-from-db</code></li>
     <li>Symbolic iteration over typed query rows</li>
     <li>Coverage policies surfaced in the approval UI</li>
   </ul>
