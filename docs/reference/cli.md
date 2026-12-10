@@ -458,6 +458,54 @@ approval queue remains empty. Restart with the current code for the default
 30-second proof deadline; resubmitting to the old session can start another
 expensive proof without making an approval appear.
 
+### Workspace edit
+
+Status: the protected-path check below is implemented in the bridge
+(`--protected-snapshot`). The session flags that start agents in this tier
+follow per agent; see the [design](../todos/workspace-edit.md).
+
+A workspace-edit session is a tier between restricted and unrestricted. It
+promises:
+
+> The agent can create and edit files inside the project folder with its own
+> editor. It cannot run commands, read or write outside the project, or use any
+> tool besides that editor and the six Clauz3 tools. It cannot change Clauz3's
+> configuration, the trusted layers, git metadata, or anything else Clauz3 or
+> its trusted code reads as trusted. Everything else, and anything that leaves
+> this machine, still needs a proof and, where the policy says so, a signed
+> approval.
+
+It does not promise that the project's files stay as they were (use version
+control), that file contents are safe (the agent's edits are untrusted input),
+or protection from the build: a file the agent edits can run code later, when
+you, CI or a proved Clauz3 effect runs it.
+
+**Protected paths.** The agent's editor is denied these paths, and Clauz3 does
+not rely on that alone. Before the agent starts, the launcher snapshots them
+outside the project. The bridge compares the workspace against that snapshot
+before every proof and again just before every approval request, and refuses
+the run if anything protected was added, removed or changed:
+
+| Path | Why |
+| --- | --- |
+| `.clauz3/`, `cz3tools/`, legacy `tools/` | installed libraries, policies, trusted layers |
+| every top-level `*.py` (and other module files), every top-level folder's `__init__` file, every top-level symlink | the project root is an import root of trusted code; a planted `requests.py` would shadow the real package |
+| `.git/config`, `.git/config.worktree`, `.git/hooks/`, `.git/info/`, a `.git` file, a `core.hooksPath` folder inside the project, `.gitmodules` | git runs hooks and filters with your authority |
+| `--policy` files and `--skills-dir` folders inside the project | they control approval and the agent's instructions |
+| `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.pi/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` | agent runtimes load hooks, MCP servers and instructions from them |
+| `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `conftest.py`, `.envrc` | run later by people or CI with more authority |
+
+Top-level names match case-insensitively. Git's object store, refs and index
+are not protected: they are data, and ordinary git commands rewrite them.
+
+The check also refuses a run after any new or changed symlink anywhere in the
+project that resolves outside it, since an editor could write outside the
+project through it. Paths with `..` are caught by where they land.
+
+The snapshot is fixed for the session, so a change made by an approved Clauz3
+effect, or by you in another terminal, also stops further runs. Review or
+revert the change and start a new session.
+
 ### Selected skill documentation
 
 ```bash

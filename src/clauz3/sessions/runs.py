@@ -25,6 +25,7 @@ from clauz3.approvals.client import (
 )
 from clauz3.diagnostics.proof import DEADLINE_EXCEEDED, HEARTBEAT
 from clauz3.libraries.layout import expand_import_roots
+from clauz3.sessions.protected import ProtectedPathsChanged, Snapshot, changes
 
 #: The proof's CPU-time budget, in seconds of the worker's CPU time.
 PROOF_TIMEOUT_ENV = "CLAUZ3_PROOF_TIMEOUT_SECONDS"
@@ -137,10 +138,17 @@ def _load_average() -> float | None:
 
 class Runs:
     def __init__(
-        self, cwd: Path, roots: list[Path], *, status_file: Path | None = None
+        self,
+        cwd: Path,
+        roots: list[Path],
+        *,
+        status_file: Path | None = None,
+        protected: Snapshot | None = None,
     ) -> None:
         self.cwd = cwd
         self.roots = roots
+        # A workspace-edit session's startup snapshot of its protected paths.
+        self.protected = protected
         self.timeout = proof_timeout()
         self.wall_timeout = proof_wall_timeout()
         self.records: dict[str, dict[str, object]] = {}
@@ -157,6 +165,17 @@ class Runs:
                 )
             result.append(copy)
         return result
+
+    def _write_status(self) -> None:
+        if self.status_file is not None:
+            # The launcher owns this path in a private temporary directory.
+            # Atomic replacement lets the UI observe real worker progress
+            # independently of ACP's optional MCP progress forwarding.
+            # Display failures must not interrupt approved execution.
+            with suppress(OSError):
+                temporary = self.status_file.with_suffix(".tmp")
+                temporary.write_text(json.dumps(self.status()))
+                temporary.replace(self.status_file)
 
     async def run(
         self, source: str, notify: Callable[[dict[str, object]], Awaitable[None]]
@@ -184,10 +203,15 @@ class Runs:
         }
         self.records[run_id] = record
         self.started[run_id] = started
+        if self.protected is not None:
+            found = await asyncio.to_thread(changes, self.protected)
+            if found:
+                return self._protected_refusal(run_id, record, found)
         finished_proving = asyncio.Event()
         approval_requested_at = 0.0
         timed_out = False
         cpu_expired = False
+        protected_changes: list[str] = []
         execution_started = False
         process: asyncio.subprocess.Process | None = None
         tasks: list[asyncio.Task[None]] = []
@@ -213,15 +237,7 @@ class Runs:
                     record.pop(key, None)
             record.update(event)
             record["elapsed_seconds"] = round(time.monotonic() - started, 3)
-            if self.status_file is not None:
-                # The launcher owns this path in a private temporary directory.
-                # Atomic replacement lets the UI observe real worker progress
-                # independently of ACP's optional MCP progress forwarding.
-                # Display failures must not interrupt approved execution.
-                with suppress(OSError):
-                    temporary = self.status_file.with_suffix(".tmp")
-                    temporary.write_text(json.dumps(self.status()))
-                    temporary.replace(self.status_file)
+            self._write_status()
             # A slow/disconnected MCP consumer must not block supervision.
             if notifications.full():
                 notifications.get_nowait()
@@ -253,6 +269,14 @@ class Runs:
                     update({k: v for k, v in event.items() if k != "phase"})
                     continue
                 if phase == "submitting_approval":
+                    if self.protected is not None and process is not None:
+                        # Again before approval: the agent may have edited
+                        # while the proof ran. The worker waits at the gate.
+                        found = await asyncio.to_thread(changes, self.protected)
+                        if found:
+                            protected_changes.extend(found)
+                            _kill(process)
+                            return
                     if timed_out or cpu_expired or time.monotonic() >= deadline:
                         continue
                     # This synchronous transition wins or loses against the
@@ -369,6 +393,8 @@ class Runs:
                 output_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await output_task
+            if protected_changes:
+                return self._protected_refusal(run_id, record, protected_changes)
             if timed_out or cpu_expired:
                 kind = "cpu" if cpu_expired else "wall"
                 message = deadline_message(
@@ -449,6 +475,21 @@ class Runs:
             ):
                 if fd != -1:
                     os.close(fd)
+
+    def _protected_refusal(
+        self, run_id: str, record: dict[str, object], found: list[str]
+    ) -> str:
+        message = str(ProtectedPathsChanged(found))
+        record.update(
+            {
+                "phase": "refused",
+                "protected_paths_changed": found,
+                "reason": message,
+                "exit_code": 2,
+            }
+        )
+        self._write_status()
+        return f"run id: {run_id}\nphase: refused\nexit code: 2\n{message}"
 
 
 def _kill(process: asyncio.subprocess.Process) -> None:

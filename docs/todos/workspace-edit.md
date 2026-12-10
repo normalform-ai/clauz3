@@ -1,6 +1,8 @@
 # Workspace-edit tier: design and per-agent status
 
-Status: **designed, not implemented.** Research snapshot: 2026-12-03, with
+Status: **in progress.** The agent-independent protected-path check is in
+`src/clauz3/sessions/protected.py` and documented under
+[Workspace edit](../reference/cli.md#workspace-edit). Research snapshot: 2026-12-03, with
 `codex-cli 0.172.0`, `agy 1.5.21` (it auto-updated from 1.5.18 during the work),
 Claude Code `2.1.325` and Pi `0.82.1`. See the
 [Codex investigation](codex-launcher.md) for the Codex evidence.

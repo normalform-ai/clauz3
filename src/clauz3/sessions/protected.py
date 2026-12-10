@@ -1,0 +1,309 @@
+"""Refuse proofs after a native change to a protected path.
+
+A workspace-edit session lets the agent edit project files with its own editor.
+The runtime's deny rules should keep that editor away from the paths Clauz3,
+git, CI and agent runtimes treat as trusted. This module is the backstop that
+does not rely on those rules: the launcher snapshots the protected paths before
+the agent starts, and the bridge compares the workspace against that snapshot
+before every proof and again before every approval request.
+
+The snapshot covers:
+
+* whole folders: ``.clauz3/``, ``cz3tools/``, legacy ``tools/``, the agent
+  runtimes' folders (``.agents/``, ``.agent/``, ``.claude/``, ``.codex/``,
+  ``.pi/``), ``.github/``, and git's ``hooks/`` and ``info/`` (plus a
+  ``core.hooksPath`` folder inside the project);
+* single files: git's ``config``, a ``.git`` file, agent instruction files,
+  build and CI files (``Justfile``, ``Makefile``, ``pyproject.toml`` ...);
+* everything the project root offers as an import: the project root is an
+  import root of trusted code, so a top-level ``requests.py`` or
+  ``requests/__init__.py`` would shadow a real package. Every top-level module
+  file, every top-level folder's ``__init__`` file and every top-level symlink
+  is protected;
+* explicit extra paths (an operator's ``--policy`` file and ``--skills-dir``
+  folders inside the project);
+* every symlink in the project: a new or changed symlink that resolves outside
+  the project lets an editor write outside it.
+
+Top-level names match case-insensitively, as they do on macOS.
+
+Changes made by approved Clauz3 effects count too. The baseline is fixed for
+the session; restart the session to accept them.
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+#: Folders protected with everything below them, relative to the project.
+PROTECTED_DIRS = (
+    ".clauz3",
+    "cz3tools",
+    "tools",
+    ".agents",
+    ".agent",
+    ".claude",
+    ".codex",
+    ".pi",
+    ".github",
+    ".git/hooks",
+    ".git/info",
+)
+
+#: Single protected files, relative to the project. A ``.git`` file (a
+#: worktree's pointer to its git folder) is protected too.
+PROTECTED_FILES = (
+    ".git/config",
+    ".git/config.worktree",
+    "AGENTS.md",
+    "GEMINI.md",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".mcp.json",
+    "Justfile",
+    ".justfile",
+    "Makefile",
+    "GNUmakefile",
+    ".gitlab-ci.yml",
+    ".gitmodules",
+    "pyproject.toml",
+    "uv.lock",
+    "conftest.py",
+    ".envrc",
+)
+
+#: Suffixes Python imports a top-level module from.
+MODULE_SUFFIXES = (".py", ".pyc", ".pyw", ".so", ".pyd")
+
+#: Folders not searched for symlinks: their contents are protected already or
+#: belong to git.
+_UNSCANNED = (".git",)
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """Fingerprints of the protected paths and of every symlink in a project.
+
+    ``entries`` maps a project-relative path to its fingerprint: ``"dir"``,
+    ``"link:<target>"`` or ``"file:<mode>:<sha256>"``. ``links`` maps each
+    symlink anywhere in the project to its target.
+    """
+
+    project: Path
+    extra: tuple[str, ...]
+    entries: dict[str, str]
+    links: dict[str, str]
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "project": str(self.project),
+                "extra": list(self.extra),
+                "entries": self.entries,
+                "links": self.links,
+            },
+            sort_keys=True,
+        )
+
+    @classmethod
+    def from_json(cls, text: str) -> "Snapshot":
+        data = json.loads(text)
+        return cls(
+            Path(data["project"]),
+            tuple(data["extra"]),
+            dict(data["entries"]),
+            dict(data["links"]),
+        )
+
+
+class ProtectedPathsChanged(Exception):
+    """A protected path changed natively since the session started."""
+
+    def __init__(self, changes: list[str]) -> None:
+        self.changes = changes
+        shown = changes[:10]
+        more = len(changes) - len(shown)
+        listing = "\n".join(f"  {change}" for change in shown)
+        if more:
+            listing += f"\n  ... and {more} more"
+        super().__init__(
+            "Refused: protected paths changed since this session started:\n"
+            f"{listing}\n"
+            "Native edits may not touch Clauz3's configuration, the trusted "
+            "layers, git metadata, agent configuration, build or CI files, "
+            "top-level importable modules, or anything outside the project "
+            "(including through symlinks). Clauz3 will not prove or request "
+            "approval against changed trusted inputs. Ask the user to review "
+            "or revert the change and start a new session. See "
+            "https://normalform-ai.github.io/clauz3/reference/cli/#workspace-edit"
+        )
+
+
+def relative_extras(project: Path, paths: Iterable[Path]) -> tuple[str, ...]:
+    """Project-relative forms of the given paths that lie inside the project.
+
+    >>> relative_extras(Path("/p"), [Path("/p/policy.yaml"), Path("/elsewhere")])
+    ('policy.yaml',)
+    """
+    result = []
+    for path in paths:
+        if path.is_relative_to(project):
+            result.append(path.relative_to(project).as_posix())
+    return tuple(result)
+
+
+def take_snapshot(project: Path, extra: Iterable[str] = ()) -> Snapshot:
+    """Fingerprint the protected paths of ``project`` (an absolute, real path)."""
+    extra = tuple(extra)
+    entries: dict[str, str] = {}
+    for relative in _protected_roots(project, extra):
+        for path in _walk(project / relative):
+            entries[path.relative_to(project).as_posix()] = _fingerprint(path)
+    links = {
+        path.relative_to(project).as_posix(): os.readlink(path)
+        for path in _symlinks(project)
+    }
+    return Snapshot(project, extra, entries, links)
+
+
+def changes(before: Snapshot) -> list[str]:
+    """Describe how the workspace's protected paths differ from ``before``.
+
+    An empty list means nothing protected changed.
+    """
+    project = before.project
+    after = take_snapshot(project, before.extra)
+    found = []
+    for path in sorted(before.entries.keys() | after.entries.keys()):
+        old, new = before.entries.get(path), after.entries.get(path)
+        if old == new:
+            continue
+        if old is None:
+            found.append(f"added: {path}")
+        elif new is None:
+            found.append(f"removed: {path}")
+        else:
+            found.append(f"changed: {path}")
+    for path, target in sorted(after.links.items()):
+        if before.links.get(path) == target:
+            continue
+        resolved = (project / path).resolve()
+        if not resolved.is_relative_to(project):
+            found.append(f"symlink out of the project: {path} -> {target}")
+    return found
+
+
+def check(before: Snapshot) -> None:
+    """Raise :class:`ProtectedPathsChanged` if a protected path changed."""
+    if found := changes(before):
+        raise ProtectedPathsChanged(found)
+
+
+def _protected_roots(project: Path, extra: tuple[str, ...]) -> list[str]:
+    """Project-relative paths whose whole subtree is fingerprinted."""
+    roots: list[str] = [*PROTECTED_DIRS, *PROTECTED_FILES, *extra]
+    hooks = _hooks_path(project)
+    if hooks is not None:
+        roots.append(hooks)
+    top = {name.casefold() for name in roots if "/" not in name}
+    for entry in _listing(project):
+        name = entry.name
+        if name == ".git" and not entry.is_symlink() and entry.is_dir():
+            continue  # Only its config, hooks and info carry authority.
+        if entry.is_symlink() or name == ".git" or name.casefold() in top:
+            # Whatever the case on disk; a symlink is fingerprinted, not followed.
+            roots.append(name)
+        elif entry.is_file() and name.endswith(MODULE_SUFFIXES):
+            roots.append(name)
+        elif entry.is_dir():
+            roots.extend(
+                f"{name}/{child.name}"
+                for child in _listing(entry)
+                if child.name.split(".", 1)[0] == "__init__"
+            )
+    # Nested names under a top-level folder, matched case-insensitively.
+    resolved = []
+    for name in dict.fromkeys(roots):
+        head, _, rest = name.partition("/")
+        actual = _actual_name(project, head) or head
+        resolved.append(f"{actual}/{rest}" if rest else actual)
+    return list(dict.fromkeys(resolved))
+
+
+def _actual_name(project: Path, name: str) -> str | None:
+    for entry in _listing(project):
+        if entry.name.casefold() == name.casefold():
+            return entry.name
+    return None
+
+
+def _listing(folder: Path) -> list[Path]:
+    if folder.is_symlink() or not folder.is_dir():
+        return []
+    return sorted(folder.iterdir())
+
+
+def _walk(path: Path) -> Iterator[Path]:
+    """The path and, for a real folder, everything below it; links not followed."""
+    if not path.is_symlink() and not path.exists():
+        return
+    yield path
+    if path.is_symlink() or not path.is_dir():
+        return
+    for folder, dirs, files in os.walk(path, followlinks=False):
+        dirs.sort()
+        for name in [*dirs, *sorted(files)]:
+            yield Path(folder) / name
+
+
+def _fingerprint(path: Path) -> str:
+    """``dir``, ``link:<target>`` or ``file:<mode>:<sha256>`` for ``path``."""
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        return f"link:{os.readlink(path)}"
+    if stat.S_ISDIR(info.st_mode):
+        return "dir"
+    digest = hashlib.sha256()
+    if stat.S_ISREG(info.st_mode):
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(block)
+    return f"file:{stat.S_IMODE(info.st_mode):o}:{digest.hexdigest()}"
+
+
+def _symlinks(project: Path) -> Iterator[Path]:
+    for folder, dirs, files in os.walk(project, followlinks=False):
+        here = Path(folder)
+        if here == project:
+            dirs[:] = [name for name in dirs if name not in _UNSCANNED]
+        for name in [*dirs, *files]:
+            path = here / name
+            if path.is_symlink():
+                yield path
+
+
+def _hooks_path(project: Path) -> str | None:
+    """A ``core.hooksPath`` folder inside the project, relative to it."""
+    git = shutil.which("git")
+    if git is None or not (project / ".git").exists():
+        return None
+    result = subprocess.run(
+        [git, "-C", str(project), "config", "--get", "core.hooksPath"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    value = result.stdout.strip()
+    if result.returncode or not value:
+        return None
+    hooks = (project / Path(value).expanduser()).resolve()
+    if not hooks.is_relative_to(project):
+        return None
+    # A hooks path at the project root protects the whole project.
+    return hooks.relative_to(project).as_posix()
