@@ -6,6 +6,7 @@ receipt names it.
 """
 
 import doctest
+import shutil
 from pathlib import Path
 from types import ModuleType
 
@@ -24,6 +25,7 @@ from clauz3.approvals.policy import (
     approval_policy_from_dict,
     evaluate_policy,
 )
+from clauz3.approvals.profiles.store import ProfileStore
 from clauz3.approvals.receipts import (
     ReceiptError,
     generate_keypair,
@@ -31,6 +33,8 @@ from clauz3.approvals.receipts import (
     sign_receipt,
 )
 from clauz3.approvals.service import create_approval_app
+from clauz3.prover import prove_text
+from clauz3.runner import build_approval_request
 
 ROOT = Path(__file__).resolve().parents[1]
 EMAIL_ROOT = ROOT / "examples/email"
@@ -228,7 +232,10 @@ def test_an_asker_change_during_verification_is_refused(
 
     monkeypatch.setattr(service_module, "request_id_from_payload", switch_mid_request)
     assert _post_request(client, "clr_switch") == 409
-    assert _record(client, "clr_switch").get("status") != "auto_approved"
+    response = client.get(
+        "/api/requests/clr_switch", headers={"Authorization": f"Bearer {DECIDE}"}
+    )
+    assert response.status_code == 404
 
 
 def test_the_shared_token_cannot_set_the_asker() -> None:
@@ -287,3 +294,86 @@ def test_a_receipt_names_only_an_asker_it_was_given() -> None:
 def test_doctests(module: ModuleType) -> None:
     result = doctest.testmod(module)
     assert result.failed == 0
+
+
+def test_re_attesting_the_same_asker_never_fails_a_request_in_flight(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host re-asserts the asker before each run; a parallel run's request
+    # mid-verification must not be refused for it.
+    assert _set_asker(client, {"kind": "bot"}) == 200
+
+    def reassert_mid_request(payload: dict[str, object]) -> str:
+        assert _set_asker(client, {"kind": "bot"}) == 200
+        return request_id_from_payload(payload)
+
+    monkeypatch.setattr(service_module, "request_id_from_payload", reassert_mid_request)
+    assert _post_request(client, "clr_same") == 503
+    assert _record(client, "clr_same")["asker"] == {"kind": "bot"}
+
+
+@pytest.mark.parametrize("body", [{}, {"askr": DANA}, {"asker": DANA, "extra": 1}])
+def test_the_asker_body_is_exact(client: TestClient, body: dict[str, object]) -> None:
+    # A missing or misspelled key must not clear attribution silently.
+    assert _set_asker(client, DANA) == 200
+    response = client.post(
+        "/api/asker", json=body, headers={"Authorization": f"Bearer {DECIDE}"}
+    )
+    assert response.status_code == 400
+    assert _post_request(client, "clr_kept") == 200  # still Dana: auto-approved
+    assert _record(client, "clr_kept")["asker"] == DANA
+
+
+def test_a_remembered_request_never_moves_to_a_later_asker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Profile mode: the bot's request is approved and remembered; posting the
+    # same request again in Dana's turn must not mint a receipt naming Dana.
+    signing, _verifying = generate_keypair()
+    monkeypatch.setenv("CLAUZ3_APPROVAL_SIGNING_KEY", signing)
+    project = tmp_path / "project"
+    shutil.copytree(EMAIL_ROOT / "cz3tools", project / "cz3tools")
+    layer = ApprovedLayer((project / "cz3tools/email/trusted",), (project,))
+    source = (
+        "import clauz3\n"
+        "from cz3tools.email.trusted import contracts as emails\n"
+        "from cz3tools.email.trusted.effects import send_email\n\n"
+        '@clauz3.guarantee(emails.only(["bob@example.com"]))\n'
+        "def main() -> None:\n"
+        '    send_email("bob@example.com", "hello")\n'
+    )
+    payload = build_approval_request(
+        source=source,
+        source_name="<test>",
+        target="main",
+        proofs=prove_text(
+            source, trusted_roots=layer.trusted_roots, import_paths=layer.import_roots
+        ),
+        trusted_roots=layer.trusted_roots,
+        import_roots=layer.import_roots,
+    )
+    api = TestClient(
+        create_approval_app(
+            profile=ProfileStore(tmp_path / "history.sqlite", project=project),
+            authorized_layers=(layer,),
+            auth_token=SUBMIT,
+            decision_token=DECIDE,
+            max_wait_seconds=0.01,
+        )
+    )
+    submit = {"Authorization": f"Bearer {SUBMIT}"}
+    assert _set_asker(api, {"kind": "bot"}) == 200
+    assert api.post("/api/requests", json=payload, headers=submit).status_code == 503
+    decided = api.post(
+        f"/api/requests/{payload['request_id']}/decision",
+        json={"decision": "approved_once", "remember": True},
+        headers={"Authorization": f"Bearer {DECIDE}"},
+    )
+    assert decided.status_code == 200, decided.text
+    # The same asker may run it again: the remembered rule approves it.
+    again = api.post("/api/requests", json=payload, headers=submit)
+    assert again.status_code == 200, again.text
+    assert receipt_asker(again.json()["receipt"]) == {"kind": "bot"}
+    assert _set_asker(api, DANA) == 200
+    assert api.post("/api/requests", json=payload, headers=submit).status_code == 409
+    assert _record(api, str(payload["request_id"]))["asker"] == {"kind": "bot"}

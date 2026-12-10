@@ -636,14 +636,23 @@ def create_approval_app(
                 detail="setting the asker requires a distinct decision_token",
             )
         _check_approver(authorization, session, request.scope)
-        raw = payload.get("asker")
+        # The key is required: a missing or misspelled one must not clear
+        # attribution silently.
+        if set(payload) != {"asker"}:
+            raise HTTPException(
+                status_code=400, detail='body must be {"asker": <asker or null>}'
+            )
+        raw = payload["asker"]
         try:
             asker = None if raw is None else asker_from_dict(raw).record()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         with condition:
-            current_asker = asker
-            asker_generation += 1
+            # Only a change moves the generation: a host re-asserting the
+            # same asker (before each run) must not fail requests in flight.
+            if asker != current_asker:
+                current_asker = asker
+                asker_generation += 1
         return {"asker": asker}
 
     @app.post("/requests")
@@ -727,6 +736,11 @@ def create_approval_app(
             if request_asker_generation != asker_generation:
                 raise HTTPException(409, "Asker changed during verification")
             previous = records.get(request_id)
+            if previous is not None and previous.get("asker") != request_asker:
+                # A resubmission belongs to the turn that first asked for it,
+                # decided or not: it never moves to a later asker or re-runs
+                # policy or remembered rules as them.
+                raise HTTPException(409, "request ID already belongs to another asker")
             if profile is not None and previous is not None:
                 fields = (
                     "program",
@@ -751,10 +765,6 @@ def create_approval_app(
                     raise HTTPException(
                         409, "verification context changed for a pending request"
                     )
-            if previous is not None and previous.get("asker") != request_asker:
-                # A resubmission belongs to the turn that first asked for it;
-                # it never moves to a later asker or re-runs policy as them.
-                raise HTTPException(409, "request ID already belongs to another asker")
             previous_approval = (
                 previous.get("approval") if previous is not None else None
             )

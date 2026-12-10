@@ -372,7 +372,16 @@ and the signed receipt names it (`clauz3.approvals.receipts.receipt_asker`).
 A request keeps the asker it was first submitted under. If the host changes the
 asker while a request is being verified, or a request ID that is already
 recorded is posted again under a different asker, the service answers 409
-rather than attribute the work to the later turn or re-run policy as them.
+rather than attribute the work to the later turn or re-run policy or a
+remembered rule as them, whether or not the request was already decided.
+Re-attesting the same asker changes nothing, so a host may set it before every
+run. The body must be exactly `{"asker": ...}`; any other shape is refused
+(400) rather than read as clearing it.
+
+The asker is one value for the whole service: the host must run one turn at a
+time. An agent from an earlier turn that submits after the host attested a
+later turn's asker is stamped with the later one; only a change while a request
+is being verified is caught.
 
 Policy rules can select on it with `asker`, one kind or a list. A rule with
 `asker` never applies to a request whose asker was not attested, and a rule
