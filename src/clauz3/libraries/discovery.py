@@ -213,11 +213,9 @@ def catalog() -> list[Library]:
         or len(set(sources)) != len(sources)
     ):
         raise ManifestError("library registry must contain a unique list of sources")
-    shared = {
-        entry.source: entry
-        for entry in registry_entries(global_library_root() / "catalog") or []
-    }
-    if shared:
+    entries = registry_entries(global_library_root() / "catalog")
+    shared = {entry.source: entry for entry in entries or []}
+    if entries is not None:
         bundled = [source for source in sources if source.startswith("stdlib:")]
         sources = [*bundled, *(s for s in shared if s not in bundled)]
     result = []

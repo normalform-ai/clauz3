@@ -37,8 +37,9 @@ gh:normalform-ai/clauz3-tools-home [repository; not installed]
 
 The suggested install command pins the accredited ref. When the registry cannot
 be fetched (offline, or the private repository without `GH_TOKEN` or
-`GITHUB_TOKEN` in the environment), the last cached copy is used, and failing
-that the built-in `src/clauz3/library_registry.yaml`. `CLAUZ3_REGISTRY_URL`
+`GITHUB_TOKEN` in the environment) or is malformed, the last good cached copy
+is used, and failing that the built-in `src/clauz3/library_registry.yaml`; a
+failed fetch is not retried for five minutes, and a malformed one also warns. `CLAUZ3_REGISTRY_URL`
 points at another copy (an `https://` or `file://` URL, or a path), and
 `CLAUZ3_REGISTRY_URL=off` uses only the built-in list.
 

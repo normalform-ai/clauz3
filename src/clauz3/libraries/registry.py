@@ -6,29 +6,34 @@ when it accredited that ref: the library's own proof cases and tests passed
 (or not) against a stated clauz3. Descriptions stay in each library's
 manifests, never in the registry.
 
-Reading it fetches one YAML file over HTTPS (with a short timeout) and never
-clones or executes library code. A fetched copy is cached under the
-user-wide store for :data:`MAX_AGE` seconds. When the registry cannot be
-fetched (offline, or a private repository without a token), the cached copy
-is used, and failing that the caller falls back to the built-in
-``library_registry.yaml``.
+Reading it fetches one YAML file over HTTPS (with a short timeout and a size
+cap) and never clones or executes library code. A fetched copy is cached under
+the user-wide store for :data:`MAX_AGE` seconds, and a failed fetch is not
+retried for :data:`RETRY_AFTER` seconds. When the registry cannot be fetched
+(offline, or a private repository without a token) or is malformed, the last
+good cached copy is used, and failing that the caller falls back to the
+built-in ``library_registry.yaml``; a malformed registry also warns.
 
 ``CLAUZ3_REGISTRY_URL`` overrides the URL (an ``https://`` or ``file://`` URL
-or a local path); ``CLAUZ3_REGISTRY_URL=off`` disables the registry.
+or a local path, which must exist); ``CLAUZ3_REGISTRY_URL=off`` disables the
+registry.
 """
 
+import http.client
 import os
+import re
 import time
 import urllib.error
 import urllib.request
+import warnings
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
-from clauz3.libraries.manifest import ManifestError, load_yaml
+from clauz3.libraries.manifest import MAX_METADATA_BYTES, ManifestError, load_yaml
 
 #: The registry's git ref that this clauz3 reads.
 REGISTRY_REF = "main"
@@ -38,19 +43,28 @@ REGISTRY_URL = (
 )
 #: Seconds a fetched copy is reused before fetching again.
 MAX_AGE = 3600
+#: Seconds after a failed fetch before trying the network again.
+RETRY_AFTER = 300
 TIMEOUT = 3.0
+
+_SOURCE = re.compile(r"gh:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_REF = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_./-]*")
+_STATUSES = {"accredited", "failed", "credentials-required"}
+
+
+class RegistryWarning(UserWarning):
+    """The shared registry is malformed; the fallback is used instead."""
 
 
 @dataclass(frozen=True)
 class RegistryEntry:
     source: str
     ref: str
-    visibility: str
     accreditation: str
 
 
 def accreditation_summary(record: dict[str, Any] | None) -> str:
-    """One line describing an accreditation record.
+    """One line describing a validated accreditation record.
 
     >>> accreditation_summary({"status": "accredited", "clauz3": "0.3.1",
     ...                        "date": "2026-12-09"})
@@ -74,8 +88,22 @@ def accreditation_summary(record: dict[str, Any] | None) -> str:
     return f"not accredited: its tests need credentials ({date})"
 
 
+def _record(value: object, label: str) -> dict[str, Any] | None:
+    """Validate the fields of an accreditation record that clauz3 displays."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ManifestError(f"{label}: accreditation must be a mapping")
+    if value.get("status") not in _STATUSES:
+        raise ManifestError(f"{label}: unknown accreditation status")
+    for key in ("clauz3", "date"):
+        if not isinstance(value.get(key), str) or not _REF.fullmatch(value[key]):
+            raise ManifestError(f"{label}: accreditation {key} must be a plain string")
+    return value
+
+
 def parse_registry(text: str, label: str) -> list[RegistryEntry]:
-    """Entries of a registry document.
+    """Entries of a registry document; anything malformed is a ManifestError.
 
     >>> parse_registry('''
     ... schema_version: 1
@@ -94,23 +122,18 @@ def parse_registry(text: str, label: str) -> list[RegistryEntry]:
         raise ManifestError(f"{label}: expected schema_version 1 and a libraries list")
     entries = []
     for library in libraries:
-        if not isinstance(library, dict) or not all(
-            isinstance(library.get(key), str) for key in ("source", "ref", "visibility")
-        ):
-            raise ManifestError(f"{label}: each entry needs source, ref and visibility")
-        if not library["source"].startswith("gh:"):
-            raise ManifestError(f"{label}: registry sources must be gh:org/repo")
-        record = library.get("accreditation")
-        if record is not None and not isinstance(record, dict):
-            raise ManifestError(f"{label}: accreditation must be a mapping")
-        entries.append(
-            RegistryEntry(
-                source=library["source"],
-                ref=library["ref"],
-                visibility=library["visibility"],
-                accreditation=accreditation_summary(record),
-            )
-        )
+        if not isinstance(library, dict):
+            raise ManifestError(f"{label}: each entry must be a mapping")
+        source, ref = library.get("source"), library.get("ref")
+        if not isinstance(source, str) or not _SOURCE.fullmatch(source):
+            raise ManifestError(f"{label}: each source must be gh:org/repo")
+        if not isinstance(ref, str) or not _REF.fullmatch(ref):
+            raise ManifestError(f"{label}: {source}: ref must be a tag, branch or sha")
+        record = _record(library.get("accreditation"), f"{label}: {source}")
+        entries.append(RegistryEntry(source, ref, accreditation_summary(record)))
+    sources = [entry.source for entry in entries]
+    if len(set(sources)) != len(sources):
+        raise ManifestError(f"{label}: duplicate sources")
     return entries
 
 
@@ -118,6 +141,23 @@ def registry_url() -> str | None:
     """The configured registry URL, or ``None`` when it is disabled."""
     url = os.environ.get("CLAUZ3_REGISTRY_URL", REGISTRY_URL)
     return None if url in {"", "off"} else url
+
+
+def _local_path(url: str) -> Path | None:
+    """The file a local registry URL names, or ``None`` for a remote URL.
+
+    >>> _local_path("file:///tmp/my%20registry.yaml").as_posix()
+    '/tmp/my registry.yaml'
+    >>> _local_path("https://example.com/registry.yaml") is None
+    True
+    """
+    parsed = urlparse(url)
+    if parsed.scheme == "file":
+        return Path(urllib.request.url2pathname(unquote(parsed.path)))
+    # A Windows drive letter parses as a one-letter scheme.
+    if parsed.scheme == "" or len(parsed.scheme) == 1:
+        return Path(url)
+    return None
 
 
 def _download(url: str) -> str | None:
@@ -128,37 +168,61 @@ def _download(url: str) -> str | None:
         request.add_header("Authorization", f"token {token}")
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310
-            return str(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, ConnectionError):
-        # Offline, not found, or private without a token: use the fallback.
+            body: bytes = response.read(MAX_METADATA_BYTES + 1)
+        return body.decode("utf-8")
+    except (OSError, http.client.HTTPException, UnicodeDecodeError):
+        # Offline, not found, private without a token, or a broken response:
+        # the caller uses its fallback. (URLError and timeouts are OSErrors.)
+        return None
+
+
+def _parsed_or_none(text: str, label: str) -> list[RegistryEntry] | None:
+    """Parse a fetched or cached registry; a malformed one warns and is ignored."""
+    try:
+        return parse_registry(text, label)
+    except ManifestError as exc:
+        warnings.warn(f"ignoring the shared registry: {exc}", RegistryWarning, 2)
         return None
 
 
 def registry_entries(cache_dir: Path) -> list[RegistryEntry] | None:
     """The registry's entries, or ``None`` when it is disabled or unavailable.
 
-    A local registry (a path or ``file://`` URL) is read directly. A fetched
-    one is cached in ``cache_dir``, keyed by its URL.
+    A local registry (a path or ``file://`` URL) is read directly and must
+    exist and be valid. A fetched one is cached in ``cache_dir``, keyed by its
+    URL; a malformed fetch is never cached and falls back with a warning.
     """
     url = registry_url()
     if url is None:
         return None
-    parsed = urlparse(url)
-    if parsed.scheme in {"", "file"}:
-        path = Path(parsed.path if parsed.scheme else url)
-        return parse_registry(path.read_text(), str(path)) if path.is_file() else None
-    if parsed.scheme != "https":
+    path = _local_path(url)
+    if path is not None:
+        if not path.is_file():
+            raise ManifestError(f"CLAUZ3_REGISTRY_URL names no file: {path}")
+        return parse_registry(path.read_text(), str(path))
+    if urlparse(url).scheme != "https":
         raise ManifestError(f"CLAUZ3_REGISTRY_URL must be https, file or a path: {url}")
-    cache = cache_dir / f"registry-{sha256(url.encode()).hexdigest()[:16]}.yaml"
-    if cache.is_file() and time.time() - cache.stat().st_mtime < MAX_AGE:
-        return parse_registry(cache.read_text(), str(cache))
+    key = sha256(url.encode()).hexdigest()[:16]
+    cache = cache_dir / f"registry-{key}.yaml"
+    failed = cache_dir / f"registry-{key}.failed"
+    now = time.time()
+
+    def cached() -> list[RegistryEntry] | None:
+        if not cache.is_file():
+            return None
+        return _parsed_or_none(cache.read_text(), str(cache))
+
+    if cache.is_file() and now - cache.stat().st_mtime < MAX_AGE:
+        return cached()
+    if failed.is_file() and now - failed.stat().st_mtime < RETRY_AFTER:
+        return cached()
     text = _download(url)
-    if text is None:
-        return (
-            parse_registry(cache.read_text(), str(cache)) if cache.is_file() else None
-        )
-    entries = parse_registry(text, url)
+    entries = None if text is None else _parsed_or_none(text, url)
     cache_dir.mkdir(parents=True, exist_ok=True)
+    if text is None or entries is None:
+        failed.touch()
+        return cached()
+    failed.unlink(missing_ok=True)
     temporary = cache.with_suffix(f".{uuid4().hex}.tmp")
     temporary.write_text(text)
     temporary.replace(cache)
