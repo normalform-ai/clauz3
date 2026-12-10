@@ -37,19 +37,25 @@ gh:normalform-ai/clauz3-tools-home [repository; not installed]
   Install: clauz3 install gh:normalform-ai/clauz3-tools-home@f9b84875becfb4b5d70bd71b962c14886a111978
 ```
 
-The suggested install command pins the accredited ref. When the registry cannot
-be fetched (offline, or the private repository without `GH_TOKEN` or
-`GITHUB_TOKEN` in the environment) or is malformed, the last good cached copy
+The suggested install command pins the accredited ref. The registry repository
+is public, so the fetch is a plain HTTPS request with no token. When the
+registry cannot be fetched (offline) or is malformed, the last good cached copy
 is used, and failing that the built-in `src/clauz3/library_registry.yaml`; a
-failed fetch is not retried for five minutes, and a malformed one also warns. `CLAUZ3_REGISTRY_URL`
-points at another copy (an `https://` or `file://` URL, or a path), and
-`CLAUZ3_REGISTRY_URL=off` uses only the built-in list.
+failed fetch is not retried for five minutes, and a malformed one also warns.
+`CLAUZ3_REGISTRY_URL` points at another copy (an `https://` or `file://` URL,
+or a path), and `CLAUZ3_REGISTRY_URL=off` uses only the built-in list.
+
+The registry's schema is LinkML (`schema/registry.linkml.yaml` in
+clauz3-registry), from which its JSON Schema is generated. clauz3 does not need
+either: it checks, in plain Python, the fields it displays (sources, refs and
+accreditation status, version and date), so LinkML is never imported here.
 
 Reading the registry fetches one YAML file. Listing never clones or executes
 code. Bundled and installed libraries provide their own
 [manifests](reference/library-manifests.md); external metadata is cached during
 explicit installation or review, after which domain names and descriptions are
-searchable too. Private repositories require your Git credentials to have access.
+searchable too. Installing a private library still requires your Git credentials to have
+access to it.
 
 Search with `clauz3 libraries email` or `clauz3 libraries autolabs`. Pin to a
 tag, branch, or commit sha for reproducibility:

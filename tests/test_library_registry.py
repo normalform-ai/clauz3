@@ -5,8 +5,6 @@ import json
 import os
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from typing import ClassVar
@@ -274,14 +272,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         _Handler.seen.append(self.headers.get("Authorization"))
-        if self.path == "/redirect":
-            self.send_response(302)
-            self.send_header("Location", "/registry.yaml")
-            self.end_headers()
-            return
-        self.send_response(200)
+        self.send_response(200 if self.path == "/registry.yaml" else 404)
         self.end_headers()
-        self.wfile.write(SHARED.encode())
+        if self.path == "/registry.yaml":
+            self.wfile.write(SHARED.encode())
 
     def log_message(self, *args: object) -> None:
         return
@@ -297,13 +291,15 @@ def server() -> Iterator[str]:
     httpd.shutdown()
 
 
-def test_download_refuses_redirects_and_keeps_the_token_home(
+def test_download_needs_and_sends_no_token(
     server: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The registry is public: a plain request, never the user's GitHub token."""
     monkeypatch.setenv("GH_TOKEN", "secret")
+    monkeypatch.setenv("GITHUB_TOKEN", "secret")
     assert registry._download(f"{server}/registry.yaml") == SHARED
-    assert registry._download(f"{server}/redirect") is None
-    assert _Handler.seen == [None, None], "only raw.githubusercontent.com gets it"
+    assert registry._download(f"{server}/missing.yaml") is None
+    assert _Handler.seen == [None, None]
 
 
 def test_only_listing_fetches(
@@ -332,21 +328,3 @@ def test_only_listing_fetches(
     os.utime(cache, (stale, stale))
     assert "gh:normalform-ai/clauz3-tools-home" in {lib.source for lib in catalog()}
     assert len(fetched) == 1
-
-
-def test_token_is_sent_to_raw_githubusercontent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("GH_TOKEN", "secret")
-    sent: list[str | None] = []
-
-    class Opener:
-        def open(self, request: urllib.request.Request, timeout: float) -> object:
-            sent.append(request.get_header("Authorization"))
-            raise urllib.error.URLError("offline")
-
-    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
-    url = "https://raw.githubusercontent.com/normalform-ai/clauz3-registry/main/registry.yaml"
-    assert registry._download(url) is None
-    assert registry._download("https://example.com/registry.yaml") is None
-    assert sent == ["token secret", None]

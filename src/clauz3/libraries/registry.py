@@ -10,7 +10,7 @@ Reading it fetches one YAML file over HTTPS (with a short timeout and a size
 cap) and never clones or executes library code. A fetched copy is cached under
 the user-wide store for :data:`MAX_AGE` seconds, and a failed fetch is not
 retried for :data:`RETRY_AFTER` seconds. When the registry cannot be fetched
-(offline, or a private repository without a token) or is malformed, the last
+(offline, or not reachable) or is malformed, the last
 good cached copy is used, and failing that the caller falls back to the
 built-in ``library_registry.yaml``; a malformed registry also warns.
 
@@ -172,30 +172,17 @@ def _local_path(url: str) -> Path | None:
     return None
 
 
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects, so a token is never resent to another origin."""
-
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-
 def _download(url: str) -> str | None:
     """The registry text at ``url``, or ``None`` when it cannot be fetched.
 
-    A redirect counts as a failure; the GitHub token is sent only to
-    raw.githubusercontent.com.
+    The registry repository is public, so the request carries no credentials.
     """
-    request = urllib.request.Request(url)
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if token and urlparse(url).hostname == "raw.githubusercontent.com":
-        request.add_header("Authorization", f"token {token}")
-    opener = urllib.request.build_opener(_NoRedirects)
     try:
-        with opener.open(request, timeout=TIMEOUT) as response:
+        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:  # noqa: S310
             body: bytes = response.read(MAX_METADATA_BYTES + 1)
         return body.decode("utf-8")
     except (OSError, http.client.HTTPException, UnicodeDecodeError):
-        # Offline, not found, private without a token, or a broken response:
+        # Offline, not found, or a broken response:
         # the caller uses its fallback. (URLError and timeouts are OSErrors.)
         return None
 
