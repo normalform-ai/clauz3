@@ -547,8 +547,13 @@ project `__pycache__/`; those caches are protected as well.
 **Claude.** Claude runs with `--restricted --tools Read,Edit,Write
 --permission-mode dontAsk`, no setting sources, the session settings that turn
 off hooks, plugins and connectors, and an `Edit(...)` deny rule (matched in
-any case) for every protected path. `--restricted` confines the file tools to
-the project. The rules name the project by its absolute path, so a project
+any case) for every protected path, plus hidden top-level modules, bytecode
+caches and agent instruction files (`AGENTS.md`, `CLAUDE.md`, ...) at any
+depth, which the snapshot protects too. `--restricted` confines the file tools
+(reads included) to the project. Workspace edit needs Claude Code 2.1.325 or
+newer, the version its deny-rule matching is checked with in CI. Programs are
+looked up on a `PATH` without entries inside the project (`.` and relative
+entries included). The rules name the project by its absolute path, so a project
 whose path contains a glob character (`*?[]{}()!\`) is refused at startup,
 as is an extra protected path (`--policy`, `--skills-dir`, `core.hooksPath`)
 containing one. Before the session starts, the launcher runs the same command

@@ -16,8 +16,11 @@ confined; see the [design notes](../todos/workspace-edit.md).
 
 ## What the agent can and cannot do
 
-The agent can create, edit and delete files inside the project with Claude's
-`Read`, `Edit` and `Write`. It cannot:
+The agent can read, create and edit files inside the project with Claude's
+`Read`, `Edit` and `Write` (there is no delete tool). Reading includes any
+unprotected secret in the project, such as `.env`, `*.pem` or `.npmrc`, which
+a restricted session keeps behind a proved `run`: keep secrets out of the
+project, or use a restricted session. It cannot:
 
 - run commands (there is no shell tool), fetch web pages or use other tools;
 - read or write outside the project, including through symlinks or `..`;

@@ -373,7 +373,9 @@ def test_bridge_probe_timeout_does_not_launch_agent(
 ) -> None:
     fake_agent(tmp_path, monkeypatch, "raise AssertionError('must not launch')\n")
     # Exercise the bridge deadline, independently of the CLI version probe.
-    monkeypatch.setattr(launcher, "_check_claude_version", lambda executable: None)
+    monkeypatch.setattr(
+        launcher, "_check_claude_version", lambda executable, required=None: None
+    )
     monkeypatch.setattr(launcher, "STARTUP_TIMEOUT", 0.1)
     monkeypatch.setattr(
         launcher,

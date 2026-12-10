@@ -91,6 +91,10 @@ PROTECTED_FILES = (
     "noxfile.py",
 )
 
+#: Agent instruction files, protected wherever they are: runtimes load nested
+#: ones (src/CLAUDE.md) when they work in that folder.
+INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md")
+
 #: Suffixes Python imports a top-level module from.
 MODULE_SUFFIXES = (".py", ".pyc", ".pyw", ".so", ".pyd")
 
@@ -219,10 +223,13 @@ def take_snapshot(project: Path, extra: Iterable[str] = ()) -> Snapshot:
             visit(path, relative, follow=package)
         else:
             visit(path, relative, follow=False)
-    links = {
-        path.relative_to(project).as_posix(): os.readlink(path)
-        for path in _symlinks(project)
-    }
+    links: dict[str, str] = {}
+    for path in _scan(project):
+        relative = path.relative_to(project).as_posix()
+        if path.is_symlink():
+            links[relative] = os.readlink(path)
+        else:
+            entries.setdefault(relative, _fingerprint(path))
     return Snapshot(project, extra, entries, links)
 
 
@@ -457,13 +464,15 @@ def _fingerprint(path: Path) -> str:
     return f"file:{stat.S_IMODE(info.st_mode):o}:{digest.hexdigest()}"
 
 
-def _symlinks(project: Path) -> Iterator[Path]:
+def _scan(project: Path) -> Iterator[Path]:
+    """Every symlink in the project, and every nested instruction file."""
+    names = {name.casefold() for name in INSTRUCTION_FILES}
     git_objects = project / ".git" / "objects"
     for folder, dirs, files in os.walk(project, followlinks=False):
         here = Path(folder)
         for name in [*dirs, *files]:
             path = here / name
-            if path.is_symlink():
+            if path.is_symlink() or (name in files and name.casefold() in names):
                 yield path
         if here == git_objects:
             # Content-addressed and often huge: links at its top level are

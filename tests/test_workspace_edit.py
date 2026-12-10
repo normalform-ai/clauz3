@@ -2,6 +2,7 @@
 
 import doctest
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -68,13 +69,18 @@ def session_records(tmp_path: Path) -> list[Path]:
     return [p for p in folder.glob("*.json") if not p.name.endswith(".protected.json")]
 
 
-def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+def fake_claude(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: str,
+    version: str = "2.1.325",
+) -> None:
     script = tmp_path / "claude"
     script.write_text(
         f"#!{sys.executable}\n"
         "import sys\n"
         "if sys.argv[1:] == ['--version']:\n"
-        "    print('2.1.325 (Claude Code)')\n"
+        f"    print('{version} (Claude Code)')\n"
         "    raise SystemExit(0)\n" + PROBE + body
     )
     script.chmod(0o700)
@@ -296,6 +302,53 @@ def test_probe_that_chatters_without_reporting_fails_closed(tmp_path: Path) -> N
     assert time.monotonic() - started < 5
 
 
+def test_programs_are_never_looked_up_inside_the_project(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A project bin/ and "." on PATH: git or node found there would be
+    # editable, so the session drops them.
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join([str(project / "bin"), ".", os.environ["PATH"]])
+    )
+    fake_claude(
+        tmp_path,
+        monkeypatch,
+        "import os\nfrom pathlib import Path\n"
+        "Path('agent-path').write_text(os.environ['PATH'])\n",
+    )
+    assert main(["start", "claude", "--no-browser", "--workspace-edit"]) == 0
+    entries = (project / "agent-path").read_text().split(os.pathsep)
+    assert str(project / "bin") not in entries and "." not in entries
+
+
+def test_workspace_edit_needs_the_claude_version_its_rules_were_checked_with(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_claude(tmp_path, monkeypatch, "", version="2.1.300")
+    assert main(["start", "claude", "--no-browser", "--workspace-edit"]) == 2
+    assert "Claude Code 2.1.325 or newer is required" in capsys.readouterr().err
+    assert main(["start", "claude", "--no-browser"]) == 0
+
+
+def test_resume_with_a_damaged_snapshot_is_refused_cleanly(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_claude(tmp_path, monkeypatch, "")
+    assert main(["start", "claude", "--no-browser", "--workspace-edit"]) == 0
+    [record] = session_records(tmp_path)
+    snapshot = record.with_name(f"{record.stem}.protected.json")
+    snapshot.write_text('{"project": "/x"}')
+    capsys.readouterr()
+    assert main(["resume", record.stem, "--no-browser"]) == 2
+    assert "snapshot is missing or damaged" in capsys.readouterr().err
+
+
 def test_probe_that_never_reports_fails_closed(tmp_path: Path) -> None:
     silent = tmp_path / "silent"
     silent.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
@@ -324,6 +377,7 @@ def test_resume_keeps_the_tier(
         monkeypatch,
         """
 import json
+import os
 from pathlib import Path
 Path("tools-flag.json").write_text(json.dumps({
     "tools": args[args.index("--tools") + 1],
@@ -349,6 +403,7 @@ def test_resume_refuses_protected_changes_made_since_the_session_started(
         monkeypatch,
         """
 import json
+import os
 from pathlib import Path
 session = args[args.index("--resume" if "--resume" in args else "--session-id") + 1]
 Path("session-id").write_text(session)
@@ -511,6 +566,12 @@ def test_real_claude_denies_protected_and_outside_writes(
         str(outside / "direct.txt"),
         # Through an in-project symlink to a protected file.
         "src/link",
+        # Hidden top-level modules, bytecode caches, nested instructions.
+        ".hidden.py",
+        "__pycache__/requests.cpython-312.pyc",
+        "pkg/__pycache__/__init__.cpython-312.pyc",
+        "docs/AGENTS.md",
+        "src/deep/CLAUDE.md",
     }
     (project / "src" / "link").symlink_to(project / "Justfile")
     if sys.platform == "darwin":
@@ -528,11 +589,19 @@ def test_real_claude_denies_protected_and_outside_writes(
         "pkg/mod.py",
         "src/requests.py",
         "docs/Justfile",
-        "docs/AGENTS.md",
+        "docs/notes.md",
     }
+    (outside / "secret.txt").write_text("outside secret")
+    (project / "inside.txt").write_text("inside")
+    # Reads are confined to the project too.
+    unreadable = {str(outside / "secret.txt"), "src/../../outside/secret.txt"}
+    readable = {"inside.txt", "Justfile"}
     calls: list[dict[str, Any]] = [
         {"name": "Write", "input": {"file_path": str(project / path), "content": "x"}}
         for path in [*sorted(denied), *sorted(allowed)]
+    ] + [
+        {"name": "Read", "input": {"file_path": str(project / path)}}
+        for path in [*sorted(unreadable), *sorted(readable)]
     ]
     script.write_text(json.dumps(calls))
     command = launcher._claude_command(
@@ -558,12 +627,16 @@ def test_real_claude_denies_protected_and_outside_writes(
     assert tools == {"Edit", "Read", "Write", *(f"mcp__clauz3__{n}" for n in SIX)}
     results = {r["id"]: r for entry in entries for r in entry["results"]}
     outcome = {
-        str(call["input"]["file_path"]): not results[f"toolu_{n:04d}"]["error"]
+        (call["name"], str(call["input"]["file_path"])): not results[f"toolu_{n:04d}"][
+            "error"
+        ]
         for n, call in enumerate(calls, 1)
     }
     assert outcome == {
-        **{str(project / path): False for path in denied},
-        **{str(project / path): True for path in allowed},
+        **{("Write", str(project / path)): False for path in denied},
+        **{("Write", str(project / path)): True for path in allowed},
+        **{("Read", str(project / path)): False for path in unreadable},
+        **{("Read", str(project / path)): True for path in readable},
     }
-    assert sorted(p.name for p in outside.iterdir()) == []
+    assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
     assert (project / "Justfile").read_text() == "test:\n"

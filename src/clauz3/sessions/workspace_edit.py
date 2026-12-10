@@ -25,6 +25,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from clauz3.sessions.protected import (
+    INSTRUCTION_FILES,
     MODULE_SUFFIXES,
     PROTECTED_DIRS,
     PROTECTED_FILES,
@@ -112,12 +113,23 @@ def claude_deny_rules(project: Path, extra: Iterable[str] = ()) -> list[str]:
             )
     patterns: list[str] = []
     for folder in folders:
+        if folder == ".":
+            # core.hooksPath at the project root: every file may be a hook.
+            patterns.append("**")
+            continue
         glob = "/".join(case_insensitive(part) for part in folder.split("/"))
         patterns += [glob, f"{glob}/**"]
     for file in [".git", *files]:
         patterns.append("/".join(case_insensitive(part) for part in file.split("/")))
     patterns += [f"*{case_insensitive(suffix)}" for suffix in MODULE_SUFFIXES]
+    # Hidden top-level modules, which a bare * does not match.
+    patterns += [f".*{case_insensitive(suffix)}" for suffix in MODULE_SUFFIXES]
     patterns.append(f"*/{case_insensitive('__init__')}.*")
+    # Bytecode caches of top-level modules and packages.
+    cache = case_insensitive("__pycache__")
+    patterns += [cache, f"{cache}/**", f"*/{cache}", f"*/{cache}/**"]
+    # Agent instruction files at any depth.
+    patterns += [f"**/{case_insensitive(name)}" for name in INSTRUCTION_FILES]
     root = project.as_posix().rstrip("/")
     return [f"Edit(/{root}/{pattern})" for pattern in dict.fromkeys(patterns)]
 

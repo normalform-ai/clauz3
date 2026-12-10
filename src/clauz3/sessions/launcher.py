@@ -89,6 +89,9 @@ STARTUP_TIMEOUT = 15.0
 WORKSPACE_EDIT_AGENTS = ("claude",)
 # The native-command configuration below was verified with this CLI version.
 MIN_CLAUDE_VERSION = (2, 1, 283)
+# Workspace edit also relies on Claude's permission-rule matching (deny-rule
+# globs, gitignore folder semantics), verified with this version in CI.
+WORKSPACE_EDIT_MIN_CLAUDE_VERSION = (2, 1, 325)
 SESSION_INSTRUCTIONS = """You are running inside a clauz3 session.
 First read_skill(id="builtin:clauz3-authoring") for the supported Python subset
 and submission workflow. Use list_skills for previews of tested recipes and
@@ -306,8 +309,10 @@ class _Terminated(BaseException):
     pass
 
 
-def _check_claude_version(executable: str) -> None:
-    minimum = ".".join(map(str, MIN_CLAUDE_VERSION))
+def _check_claude_version(
+    executable: str, required: tuple[int, int, int] = MIN_CLAUDE_VERSION
+) -> None:
+    minimum = ".".join(map(str, required))
     try:
         result = subprocess.run(
             [executable, "--version"],
@@ -324,10 +329,11 @@ def _check_claude_version(executable: str) -> None:
         raise StartError(
             f"could not identify Claude Code version; {minimum} or newer is required"
         )
-    if tuple(map(int, match.groups())) < MIN_CLAUDE_VERSION:
+    if tuple(map(int, match.groups())) < required:
         raise StartError(
-            f"Claude Code {minimum} or newer is required for restricted native "
-            f"commands; found {match.group(0)}. Update Claude Code and retry."
+            f"Claude Code {minimum} or newer is required for this session's "
+            f"native-command and permission-rule handling; found "
+            f"{match.group(0)}. Update Claude Code and retry."
         )
 
 
@@ -740,6 +746,9 @@ def start_session(
         load_approval_policy(policy)
     cwd = Path.cwd().resolve()
     if workspace_edit:
+        # This process and everything it starts look programs up outside the
+        # project only.
+        os.environ["PATH"] = outside_path(cwd, os.environ.get("PATH", ""))
         _check_runtime_outside(cwd, [] if executable is None else [executable])
     if tutorial and (not browser_ui or unrestricted):
         raise StartError("The tutorial requires a restricted browser UI session")
@@ -792,7 +801,10 @@ def start_session(
                 + " changed; use clauz3 start to review a new session selection"
             )
     if not use_acp and not embedded:
-        _check_claude_version(executable)
+        _check_claude_version(
+            executable,
+            WORKSPACE_EDIT_MIN_CLAUDE_VERSION if workspace_edit else MIN_CLAUDE_VERSION,
+        )
     record = _resume or SessionRecord(
         session_id=str(uuid4()),
         cwd=str(cwd),
@@ -882,9 +894,16 @@ def start_session(
                 if _resume is not None:
                     # A resume continues the original session: protected
                     # changes made since it started are not silently accepted.
-                    original = Snapshot.from_json(
-                        load_protected_snapshot(record.session_id)
-                    )
+                    try:
+                        original = Snapshot.from_json(
+                            load_protected_snapshot(record.session_id)
+                        )
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        raise StartError(
+                            "cannot resume: this session's protected-path snapshot "
+                            "is missing or damaged; use clauz3 start for a new "
+                            "session"
+                        ) from exc
                     if found := changes(original):
                         raise StartError(
                             "cannot resume: protected paths changed since this "
@@ -1205,6 +1224,24 @@ def start_session(
                 os.close(fd)
 
 
+def outside_path(project: Path, path: str) -> str:
+    """``path`` without the entries that resolve inside ``project``.
+
+    Programs found by name (git, node) must not be files the agent may edit;
+    ``.`` and relative entries resolve against the project.
+
+    >>> outside_path(Path("/p"), os.pathsep.join(["/usr/bin", ".", "/p/bin", "bin"]))
+    '/usr/bin'
+    """
+    kept = [
+        entry
+        for entry in path.split(os.pathsep)
+        if entry
+        and not (project / os.path.expanduser(entry)).resolve().is_relative_to(project)
+    ]
+    return os.pathsep.join(kept)
+
+
 def _check_runtime_outside(project: Path, executables: list[str]) -> None:
     """Refuse workspace edit when the agent could edit what runs Clauz3.
 
@@ -1238,6 +1275,8 @@ def _check_runtime_outside(project: Path, executables: list[str]) -> None:
             for entry in os.environ.get(name, "").split(os.pathsep)
             if entry
         ),
+        # Temporary files (PATH is cleaned instead; see outside_path).
+        Path(tempfile.gettempdir()),
         # Session records (their fingerprints guard resume) and Claude's own
         # configuration.
         global_library_root(),
