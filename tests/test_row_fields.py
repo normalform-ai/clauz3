@@ -684,10 +684,11 @@ def test_the_interpreter_resolves_postponed_row_annotations() -> None:
 
     annotation = inspect.signature(ship).parameters["value"].annotation
     assert annotation == "Box"
-    assert _row_schemas(annotation, ship) == ([Box], False)
-    assert _row_schemas("Box | None", ship) == ([Box], True)
-    assert _row_schemas("str", ship) == ([], False)
-    assert _row_schemas(clauz3.Row, ship) == ([], False)
+    assert _row_schemas(annotation, ship) == ([Box], False, False)
+    assert _row_schemas("Box | None", ship) == ([Box], True, False)
+    assert _row_schemas("str", ship) == ([], False, False)
+    assert _row_schemas(clauz3.Row, ship) == ([], False, False)
+    assert _row_schemas("Optional[Phantom]", ship) == ([], True, True)
 
 
 @pytest.mark.parametrize(
@@ -710,11 +711,12 @@ def test_differential_runs_bare_row_returns(case: str) -> None:
 GHOST = """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional, Union
 
 import clauz3
 
 if TYPE_CHECKING:
+    import no_such_module_anywhere as phantoms
     from no_such_module_anywhere import Phantom
 
 
@@ -726,7 +728,43 @@ def haunt(value: Phantom) -> None:
 
 @clauz3.trusted
 @clauz3.mock
+def haunt_optional(value: Optional[Phantom] = None) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def haunt_union(value: Phantom | None = None) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def haunt_typing_union(value: Union[Phantom, None] = None) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def haunt_quoted(value: "Phantom") -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def haunt_dotted(value: phantoms.Phantom) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
 def unbound(value: Nowhere) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def builtin(value: str) -> None:
     pass
 
 
@@ -744,7 +782,19 @@ def garbled(value: "Public |") -> None:
         ("haunt", '"x"', None),
         # but a row argument to it is refused rather than let through,
         ("haunt", 'publish(read("a"), 11)', "cannot be resolved"),
-        ("unbound", 'publish(read("a"), 11)', "annotation"),
+        # also when the unresolvable name sits inside Optional, a union, a
+        # quoted string or a dotted name (review on #98),
+        ("haunt_optional", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_union", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_typing_union", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_quoted", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_dotted", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_optional", '"x"', None),
+        # and an unbound name behaves the same way in both engines.
+        ("unbound", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("unbound", '"x"', None),
+        # A builtin annotation resolves: a row passed to it is not refused.
+        ("builtin", 'publish(read("a"), 11)', None),
         # and an unparsable annotation refuses instead of crashing.
         ("garbled", 'publish(read("a"), 11)', "annotation"),
     ],
