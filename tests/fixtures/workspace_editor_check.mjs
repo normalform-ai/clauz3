@@ -54,6 +54,14 @@ await refused(read, { path: "src/out/secret.txt" }, /outside the project through
 await refused(write, { path: "src/dangling", content: "x" }, /broken symlink/);
 await refused(write, { path: "src/dangling/x", content: "x" }, /broken symlink/);
 await refused(write, { path: "a\0b", content: "x" }, /file path/);
+// A nested repository's git metadata.
+await refused(write, { path: "vendor/lib/.git/hooks/pre-commit", content: "x" }, /protected path/);
+// File system errors name only the requested path.
+await assert.rejects(call(write, { path: "notes.md/x", content: "x" }), error => {
+  assert.ok(error instanceof WorkspacePathError);
+  assert.equal(error.message, "notes.md/x cannot be used (ENOTDIR).");
+  return true;
+});
 assert.deepEqual(readFileSync(join(outside, "secret.txt"), "utf8"), "outside secret");
 assert.ok(!existsSync(join(outside, "x.txt")));
 assert.equal(readFileSync(join(root, "Justfile"), "utf8"), "test:\n");

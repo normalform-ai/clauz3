@@ -753,8 +753,9 @@ def start_session(
         _check_runtime_outside(
             cwd,
             [
-                # Its executables, not its flags.
-                *[part for part in agent_command if os.path.isabs(part)],
+                # The interpreter or executable that starts the agent and, for
+                # Pi and Antigravity, the native CLI it wraps (its last part).
+                *([agent_command[0], agent_command[-1]] if agent_command else []),
                 *([executable] if executable else []),
                 # Restricted Pi runs its SDK under Node.
                 *([node] if agent == "pi" and (node := shutil.which("node")) else []),

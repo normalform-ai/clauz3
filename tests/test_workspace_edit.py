@@ -283,6 +283,29 @@ def test_start_refuses_a_runtime_inside_the_project(
     assert not (project / "started").exists()
 
 
+@pytest.mark.parametrize("relative", [False, True])
+def test_start_pi_refuses_a_pi_runtime_inside_the_project(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    relative: bool,
+) -> None:
+    from clauz3.sessions import providers
+
+    local = project / "node_modules" / ".bin" / "pi"
+    local.parent.mkdir(parents=True)
+    local.write_text("")
+    # shutil.which returns a relative path for a relative PATH entry.
+    found = "node_modules/.bin/pi" if relative else str(local)
+    command = [sys.executable, "-P", "-m", "clauz3.sessions.native_adapter", "pi"]
+    monkeypatch.setattr(providers, "command", lambda _name: [*command, found])
+    monkeypatch.setattr(providers, "check_runtime", lambda *_args: None)
+    assert main(["start", "pi", "--no-browser", "--workspace-edit"]) == 2
+    error = capsys.readouterr().err
+    assert "outside the project" in error
+    assert "Approval service" not in error
+
+
 def test_deny_rules_refuse_extra_paths_with_glob_characters(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="skills"):
         claude_deny_rules(tmp_path, ["skills{a,b}"])

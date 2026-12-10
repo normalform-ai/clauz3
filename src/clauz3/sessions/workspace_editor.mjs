@@ -28,6 +28,8 @@ export function isProtected(rules, rel) {
   const parts = path.split("/");
   // A rule for the project root itself (core.hooksPath = .) covers everything.
   if (rules.dirs.some(d => d === "." || d === "")) return true;
+  // Git metadata anywhere, a nested repository's included.
+  if (parts.includes(".git")) return true;
   if (rules.dirs.some(d => path === d.toLowerCase() || path.startsWith(d.toLowerCase() + "/"))) {
     return true;
   }
@@ -48,10 +50,11 @@ export function resolvePath(root, rules, requested, { write }) {
   if (!inside(project, lexical)) {
     throw new WorkspacePathError(`${requested} is outside the project.`);
   }
-  // Resolve symlinks in the part of the path that exists.
+  // Resolve symlinks in the part of the path that exists. A file system
+  // error is reported by the requested path only, never a host path.
   let existing = lexical;
   const missing = [];
-  while (!lstatSync(existing, { throwIfNoEntry: false })) {
+  while (!fsQuietly(() => lstatSync(existing, { throwIfNoEntry: false }), requested)) {
     missing.unshift(basename(existing));
     existing = dirname(existing);
   }
@@ -59,7 +62,7 @@ export function resolvePath(root, rules, requested, { write }) {
   if (!existsSync(existing)) {
     throw new WorkspacePathError(`${requested} goes through a broken symlink.`);
   }
-  const real = join(realpathSync(existing), ...missing);
+  const real = join(fsQuietly(() => realpathSync(existing), requested), ...missing);
   if (!inside(project, real)) {
     throw new WorkspacePathError(`${requested} leads outside the project through a symlink.`);
   }
@@ -74,6 +77,14 @@ export function resolvePath(root, rules, requested, { write }) {
     }
   }
   return real;
+}
+
+function fsQuietly(operation, requested) {
+  try {
+    return operation();
+  } catch (error) {
+    throw new WorkspacePathError(`${requested} cannot be used (${error.code ?? "error"}).`);
+  }
 }
 
 function readText(path, requested) {

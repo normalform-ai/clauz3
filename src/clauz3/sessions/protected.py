@@ -178,21 +178,24 @@ def relative_extras(project: Path, paths: Iterable[Path]) -> tuple[str, ...]:
 def editor_rules(project: Path, extra: Iterable[str] = ()) -> dict[str, list[str]]:
     """What a Clauz3-owned editor must refuse to write, for the Pi editor.
 
-    Stricter than the snapshot: all of ``.git`` is refused. Folders cover
-    everything below them; files match exactly; ``moduleSuffixes`` apply at
-    the top level; every top-level folder's ``__init__`` file is refused too.
-    All matching ignores case.
+    At least as strict as the snapshot: everything it fingerprints now
+    (including the real locations behind symlinks under protected paths),
+    plus all of ``.git``. Folders cover everything below them; files match
+    exactly; ``moduleSuffixes`` apply at the top level; every top-level
+    folder's ``__init__`` file is refused too. All matching ignores case.
 
-    >>> rules = editor_rules(Path("/p"), ["policy.yaml"])
+    >>> rules = editor_rules(Path("/nonexistent"), ["policy.yaml"])
     >>> ".git" in rules["dirs"], "policy.yaml" in rules["files"]
     (True, True)
     """
+    extra = tuple(extra)
     dirs = [".git", *PROTECTED_DIRS]
     files = [*PROTECTED_FILES]
-    if (hooks := hooks_path(project)) is not None:
-        dirs.append(hooks)
-    for path in extra:
+    for path in [*extra, *git_paths(project)]:
         (dirs if (project / path).is_dir() else files).append(path)
+    if project.is_dir():
+        for path, fingerprint in take_snapshot(project, extra).entries.items():
+            (dirs if fingerprint == "dir" else files).append(path)
     return {
         "dirs": list(dict.fromkeys(dirs)),
         "files": list(dict.fromkeys(files)),

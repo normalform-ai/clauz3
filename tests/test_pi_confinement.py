@@ -431,3 +431,16 @@ def test_installed_pi_must_attest_every_editor_tool(
             await adapter.close()
 
     asyncio.run(check())
+
+
+def test_editor_rules_cover_what_the_snapshot_protects(tmp_path: Path) -> None:
+    from clauz3.sessions.protected import editor_rules
+
+    project = (tmp_path / "project").resolve()
+    (project / "src" / "mydomain" / "trusted").mkdir(parents=True)
+    (project / ".clauz3" / "cz3tools").mkdir(parents=True)
+    (project / ".clauz3" / "cz3tools" / "mydomain").symlink_to(
+        project / "src" / "mydomain"
+    )
+    rules = editor_rules(project)
+    assert "src/mydomain" in rules["dirs"]
