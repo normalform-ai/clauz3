@@ -298,7 +298,7 @@ provider and conversation with fresh bridge credentials.
 | `--skills-dir DIR` | Select inert skill documents from a folder; repeat for additional folders. |
 | `--setup` | Reopen the library chooser for a project that already has tools. |
 | `--unrestricted` | Enable native tools that can bypass Clauz3. Required for Codex, Antigravity, and OpenCode; optional debug mode for Claude and Pi. |
-| `--workspace-edit` | Let the agent edit files inside the project with its own editor, except [protected paths](#workspace-edit); everything else still needs a proof. Claude only, for now. |
+| `--workspace-edit` | Let the agent edit files inside the project with its own editor, except [protected paths](#workspace-edit); everything else still needs a proof. Claude and restricted Pi. |
 
 The launcher creates fresh signing keys and separate submission and approver
 tokens. The agent receives only the submission token and public verifying key;
@@ -463,10 +463,11 @@ expensive proof without making an approval appear.
 
 ```bash
 clauz3 start claude --workspace-edit
+clauz3 start pi --workspace-edit
 ```
 
-Supported: Claude Code in `clauz3 start`. Not yet: Pi, the browser workspace,
-`--embedded`; Codex and Antigravity cannot be confined yet (see the
+Supported: Claude Code and restricted Pi in `clauz3 start`. Not yet: the
+browser workspace, `--embedded`; Codex and Antigravity cannot be confined yet (see the
 [design](../todos/workspace-edit.md)). `--workspace-edit` cannot be combined
 with `--unrestricted`. The walkthrough is in
 [Let the agent edit project files](../how-to/workspace-edit.md).
@@ -567,6 +568,18 @@ folders. Resume keeps the tier and checks the tools again. The first
 snapshot is kept in the session store, and resume refuses if a protected
 path changed since the session started; revert the change or start a new
 session.
+
+**Pi.** Pi's native `read`, `edit` and `write` do not confine paths, so a
+workspace-edit Pi session uses a Clauz3-owned editor instead:
+`read_file`, `write_file` and `edit_file` (exact, unique replacement). Each
+path is resolved against the real project folder; a path outside it, by `..`,
+an absolute path or a symlink, or through a broken symlink, is refused, and
+writes to a protected path (all of `.git` included) are refused before
+anything is written. The pinned SDK's exact allowlist is the six bridge tools
+plus these three, and the session's ready file must attest exactly those nine
+before the conversation starts. Pi's own tools stay unavailable. A
+conversation cannot switch between restricted and workspace-edit Pi; resume
+keeps the tier.
 
 The check also refuses a run after any new or changed symlink anywhere in the
 project, `.git` included, that resolves outside it, since an editor could write outside the

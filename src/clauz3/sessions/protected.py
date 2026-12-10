@@ -175,6 +175,31 @@ def relative_extras(project: Path, paths: Iterable[Path]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(result))
 
 
+def editor_rules(project: Path, extra: Iterable[str] = ()) -> dict[str, list[str]]:
+    """What a Clauz3-owned editor must refuse to write, for the Pi editor.
+
+    Stricter than the snapshot: all of ``.git`` is refused. Folders cover
+    everything below them; files match exactly; ``moduleSuffixes`` apply at
+    the top level; every top-level folder's ``__init__`` file is refused too.
+    All matching ignores case.
+
+    >>> rules = editor_rules(Path("/p"), ["policy.yaml"])
+    >>> ".git" in rules["dirs"], "policy.yaml" in rules["files"]
+    (True, True)
+    """
+    dirs = [".git", *PROTECTED_DIRS]
+    files = [*PROTECTED_FILES]
+    if (hooks := hooks_path(project)) is not None:
+        dirs.append(hooks)
+    for path in extra:
+        (dirs if (project / path).is_dir() else files).append(path)
+    return {
+        "dirs": list(dict.fromkeys(dirs)),
+        "files": list(dict.fromkeys(files)),
+        "moduleSuffixes": list(MODULE_SUFFIXES),
+    }
+
+
 def take_snapshot(project: Path, extra: Iterable[str] = ()) -> Snapshot:
     """Fingerprint the protected paths of ``project`` (an absolute, real path).
 

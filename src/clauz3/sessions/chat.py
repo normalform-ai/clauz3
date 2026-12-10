@@ -98,6 +98,8 @@ class ChatConfig(BaseModel):
     tutorial: bool = False
     agent: str = "claude"
     unrestricted: bool = False
+    # A workspace-edit Pi session's protected-path rules for its editor.
+    workspace_edit: dict[str, list[str]] | None = None
     select_provider: bool = False
     command: list[str]
     cwd: str
@@ -230,13 +232,17 @@ def session_parameters(
         # The existing Claude browser contract remains restricted.
         parameters["_meta"] = {"claudeCode": {"options": options}}
     elif config.agent in {"agy", "pi"}:
-        parameters["_meta"] = {
-            "clauz3": {
-                "model": config.model,
-                "instructions": SESSION_INSTRUCTIONS,
-                "unrestricted": config.unrestricted,
-            }
+        meta: dict[str, Any] = {
+            "model": config.model,
+            "instructions": SESSION_INSTRUCTIONS,
+            "unrestricted": config.unrestricted,
         }
+        if config.workspace_edit is not None:
+            from clauz3.sessions.workspace_edit import PI_INSTRUCTIONS
+
+            meta["workspace_edit"] = config.workspace_edit
+            meta["instructions"] = SESSION_INSTRUCTIONS + PI_INSTRUCTIONS
+        parameters["_meta"] = {"clauz3": meta}
     return parameters
 
 

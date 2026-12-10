@@ -52,6 +52,7 @@ from clauz3.sessions.bridges import enabled_bridge_names
 from clauz3.sessions.protected import (
     Snapshot,
     changes,
+    editor_rules,
     relative_extras,
     take_snapshot,
 )
@@ -86,7 +87,7 @@ from clauz3.sessions.workspace_edit import (
 
 STARTUP_TIMEOUT = 15.0
 # Agents whose workspace-edit tier is implemented (docs/todos/workspace-edit.md).
-WORKSPACE_EDIT_AGENTS = ("claude",)
+WORKSPACE_EDIT_AGENTS = ("claude", "pi")
 # The native-command configuration below was verified with this CLI version.
 MIN_CLAUDE_VERSION = (2, 1, 283)
 # Workspace edit also relies on Claude's permission-rule matching (deny-rule
@@ -970,11 +971,14 @@ def start_session(
                             "tutorial": tutorial,
                             "agent": agent,
                             "unrestricted": unrestricted,
+                            "workspace_edit": editor_rules(cwd, protected_extra)
+                            if workspace_edit
+                            else None,
                             "select_provider": browser_ui,
                             "command": agent_command,
                             "cwd": str(cwd),
                             "bridge": _session_bridge_command(
-                                cwd, roots, skills_snapshot
+                                cwd, roots, skills_snapshot, protected_snapshot
                             ),
                             "runner_env": runner_env,
                             "model": model,

@@ -8,19 +8,22 @@ everything else behind Clauz3 proofs and approvals.
 
 ```bash
 clauz3 start claude --workspace-edit
+clauz3 start pi --workspace-edit
 ```
 
-Supported agents: Claude Code, in `clauz3 start`. Pi is next. Codex and
+Supported agents: Claude Code and Pi, in `clauz3 start`. Codex and
 Antigravity are not supported yet, because their tool surface cannot be
 confined; see the [design notes](../todos/workspace-edit.md).
 
 ## What the agent can and cannot do
 
-The agent can read, create and edit files inside the project with Claude's
-`Read`, `Edit` and `Write` (there is no delete tool). Reading includes any
-unprotected secret in the project, such as `.env`, `*.pem` or `.npmrc`, which
-a restricted session keeps behind a proved `run`: keep secrets out of the
-project, or use a restricted session. It cannot:
+The agent can read, create and edit files inside the project with its editor:
+Claude's own `Read`, `Edit` and `Write`, or for Pi, Clauz3's `read_file`,
+`write_file` and `edit_file`, which check every path themselves. There is no
+delete tool. Reading includes any unprotected secret in the project, such as
+`.env`, `*.pem` or `.npmrc`, which a restricted session keeps behind a proved
+`run`: keep secrets out of the project, or use a restricted session. It
+cannot:
 
 - run commands (there is no shell tool), fetch web pages or use other tools;
 - read or write outside the project, including through symlinks or `..`;
@@ -46,6 +49,10 @@ workspace-edit session refuses to start when either lives inside the project
 (a project `.venv` or `node_modules`), because the agent could edit them.
 
 ## What happens at startup
+
+For Pi, the launcher snapshots the protected paths the same way, and the Pi
+session must attest exactly the six Clauz3 tools and the three editor tools
+before the conversation starts. The rest of this section describes Claude.
 
 ```text
 $ clauz3 start claude --workspace-edit

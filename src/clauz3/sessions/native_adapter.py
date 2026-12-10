@@ -23,6 +23,8 @@ PI_TOOLS = [
     f"mcp__clauz3__{name}"
     for name in ("run", "status", "tools", "libraries", "list_skills", "read_skill")
 ]
+# The Clauz3-owned editor a workspace-edit Pi session adds (workspace_editor.mjs).
+PI_EDITOR_TOOLS = ["read_file", "write_file", "edit_file"]
 
 
 def restricted_pi_environment() -> dict[str, str]:
@@ -78,6 +80,7 @@ class NativeAdapter:
         self.native_id: str | None = None
         self.turn = 0
         self.restricted = False
+        self.workspace_edit = False
 
     async def send(self, value: dict[str, Any]) -> None:
         assert self.process and self.process.stdin
@@ -123,6 +126,9 @@ class NativeAdapter:
         self.session_id = params["sessionId"] if resume else str(uuid4())
         meta = params.get("_meta", {}).get("clauz3", {})
         self.restricted = self.agent == "pi" and meta.get("unrestricted") is not True
+        # Protected-path rules for the editor; None outside workspace edit.
+        workspace_edit = meta.get("workspace_edit") if self.restricted else None
+        self.workspace_edit = workspace_edit is not None
         path = session_path(self.session_id)
         if resume:
             state = json.loads(path.read_text())
@@ -130,7 +136,10 @@ class NativeAdapter:
                 raise ValueError(
                     "Native session belongs to a different agent or project"
                 )
-            if bool(state.get("restricted")) != self.restricted:
+            if (
+                bool(state.get("restricted")) != self.restricted
+                or bool(state.get("workspace_edit")) != self.workspace_edit
+            ):
                 raise ValueError(
                     "Start a new conversation to change Pi confinement mode"
                 )
@@ -189,6 +198,7 @@ class NativeAdapter:
                 "model": model,
                 "bridge": bridge,
                 "ready": str(ready),
+                "workspaceEdit": workspace_edit,
                 **{
                     k: v
                     for k in ("defaultProvider", "defaultModel")
@@ -283,7 +293,9 @@ class NativeAdapter:
                 attestation = json.loads(ready.read_text())
                 if attestation.get("version") != PI_VERSION or sorted(
                     attestation.get("tools", [])
-                ) != sorted(PI_TOOLS):
+                ) != sorted(
+                    PI_TOOLS + (PI_EDITOR_TOOLS if self.workspace_edit else [])
+                ):
                     raise ValueError(
                         "Restricted Pi did not confirm the exact Clauz3 tool allowlist"
                     )
@@ -301,6 +313,7 @@ class NativeAdapter:
                     "cwd": cwd,
                     "native_id": self.native_id,
                     "restricted": self.restricted,
+                    "workspace_edit": self.workspace_edit,
                 }
             )
         )
