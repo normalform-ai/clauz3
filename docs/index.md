@@ -93,12 +93,11 @@ approval.
 
     The effects don't restrict the agent: it may list any day's free slots,
     book any slot on any day, and email anyone. The contracts decide which
-    programs are acceptable. The proof relies on one promise from the layer:
-    `free_slots` returns at most 10 slots. A `Slot` is also sealed, so only
-    the club's service can make one: a different program that invents a
-    cheaper slot is refused before proving. The loop reads one row of a single
-    query per iteration, which is the shape the paper's soundness theorem
-    covers. The module docstring mentions
+    programs are acceptable. `free_slots` promises at most 10 slots, though
+    this proof holds for a list of any length. A `Slot` is sealed, so only the
+    club's service can make one: the prover refuses a program that invents a
+    cheaper slot. The loop reads one row of a single query per iteration,
+    which is the shape the paper's soundness theorem covers. The module docstring mentions
     rerunning the approved program from cron. That is a deployment choice, and
     each run is still bounded by the same four guarantees.
 
