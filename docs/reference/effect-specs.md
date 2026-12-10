@@ -270,7 +270,9 @@ Supported today:
 
 - constants: `bool`, `int`, `str`
 - list literals and captured lists
-- row attributes: `e.addr`, `w.amount`
+- fact fields: `e.addr`, `w.amount`
+- fields of a row-typed fact field: `e.value.kind`, `b.r.deposit` (see
+  [Row fields](#row-fields))
 - comparisons: `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`
 - boolean operators: `and`, `or`, `not`
 - numeric `+` and `-`
@@ -304,6 +306,67 @@ arbitrary function calls inside relation lambdas (other than `len(...)` and the
 whitelisted string methods above), loops, mutation, and dynamic attribute
 access are not supported in the spec layer yet. See
 [ClauZ3 Python Subset](python-subset.md) for the full current subset.
+
+## Row fields
+
+A trusted function's parameter, and an event field, may be a `clauz3.Row`.
+A relation lambda then reads that row's fields by projecting through it:
+
+```python
+class Released(clauz3.Row, sealed=True):
+    kind: str
+    k: int
+
+
+class Egress(Event):
+    destination: str
+    value: Released
+
+
+@contract
+def released_only() -> ContractSpec:
+    return Egress.all(lambda e: e.value.kind == "released")
+
+
+@contract
+def min_cell_size(k: int) -> ContractSpec:
+    return Egress.all(lambda e: e.value.k >= k)
+```
+
+Projection works in every relation operator: `all`, `where`, `empty`,
+`count`, `sum`, `distinct` and `shares_value`, over events and over
+`effect(...)` relations alike (`Book.all(lambda b: b.r.name in names)`).
+
+A row is a value of its schema's Z3 datatype, with one constructor and one
+selector per field, so `e.value.kind` is the selector `kind` applied to the
+argument's term. That is the same term the program's own `value.kind`
+denotes and the same one the producing function's `ensures` constrains, so a
+branch such as `if v.kind == "released": send(..., v)` discharges the
+guarantee, and so does a value returned by a trusted function whose
+`ensures` fixes the field. The schema is the value's own, not the parameter's
+annotation, because Python reads the attribute off whatever row was passed;
+a field the value's schema lacks is refused with `UnsupportedError`. Row
+fields are `str`, `int` or `bool`, so projection is one level deep.
+
+A trusted parameter annotated with a Row schema accepts only a row of
+exactly that schema, in the prover and in the interpreter. The schema may be
+spelled `Data`, `Data | None`, `Optional[Data]`, `Union[...]` or as a
+postponed string; a `None` argument is accepted only where the annotation
+allows it. A parameter typed `clauz3.Row` itself names no schema and
+accepts any row. A row of another
+schema, including a look-alike the program declares with the same fields,
+is refused at the call.
+
+A field of a row only says where the row came from if the program cannot
+build one itself. Declare such a schema **sealed**: `class Data(Row,
+sealed=True)`. The prover and the interpreter both refuse to construct a
+sealed row in a program, so a program holds one only as a trusted function's
+result. In `examples/datagate/`, `read_dataset` and `release` both return a
+sealed `Data` row, with `ensures` fixing `kind` to `"sensitive"` and
+`"released"`, and `send(destination, value: Data)` performs the egress.
+`released_only()` then proves that nothing but the output of `release` is
+egressed, and a program that sends the handle from `read_dataset` fails with
+a counterexample.
 
 ## What Is Still Trusted
 

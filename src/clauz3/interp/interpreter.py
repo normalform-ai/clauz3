@@ -26,12 +26,16 @@ Status: prototype. See ``docs/todos/subset-interpreter.md``.
 
 from __future__ import annotations
 
+import ast
 import builtins
 import functools
+import inspect
 import math
 import ntpath
 import posixpath
 import sys
+import types
+import typing
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -44,7 +48,7 @@ import astroid
 import clauz3
 from clauz3 import decorators as decorators_mod
 from clauz3.imports_policy import ImportPolicy
-from clauz3.row import Row
+from clauz3.row import Row, is_sealed
 
 from . import methods as subset_methods
 from .builtins import BUILTINS
@@ -1033,6 +1037,7 @@ def call(
             key: marshal_out(val, origin=value.qualname) for key, val in kwargs.items()
         }
         if value.trusted:
+            _check_row_arguments(value, out_args, out_kwargs)
             # Only trusted-layer calls are effects. ``math.sin`` and
             # ``clauz3.guarantee`` reach CPython through the same branch, but
             # recording them here would put entries in ``Outcome.effects`` that
@@ -1069,6 +1074,12 @@ def call(
             ) from exc
 
     if isinstance(value, RowClass):
+        if is_sealed(value.schema):
+            # The prover refuses this too (``RowClassSort.construct``); a
+            # sealed row reaches a program only from a trusted function.
+            raise UnsupportedNode(
+                f"{value.name} is a sealed Row: only trusted code may construct it",
+            )
         if args:
             raise UnsupportedNode(
                 f"{value.name}() takes keyword arguments only in the subset",
@@ -1128,6 +1139,97 @@ def call(
         return eval_expr(value.node.body, inner)
 
     raise UnsupportedNode(f"{type_name(value)} is not callable in the subset")
+
+
+def _check_row_arguments(
+    value: TrustedCallable, args: Sequence[Any], kwargs: dict[str, Any]
+) -> None:
+    """Refuse a trusted argument that is not a row of its parameter's schema.
+
+    The prover refuses the same call (``_check_row_arguments`` in the solver):
+    a parameter annotated with a ``clauz3.Row`` schema, alone or in a union
+    such as ``Data | None``, takes a row of exactly that schema, so a
+    program-declared look-alike cannot stand in for a sealed row a trusted
+    function produced.
+    """
+    signature = inspect.signature(value.func)
+    bound = signature.bind_partial(*args, **kwargs)
+    target = inspect.unwrap(value.func)
+    for name, argument in bound.arguments.items():
+        schemas, allows_none = _row_schemas(
+            signature.parameters[name].annotation, target
+        )
+        if not schemas or (argument is None and allows_none):
+            continue
+        if not any(type(argument) is schema for schema in schemas):
+            wanted = " or ".join(schema.__name__ for schema in schemas)
+            raise UnsupportedNode(
+                f"{value.qualname}() parameter {name!r} requires a "
+                f"{wanted} row, not {type_name(argument)}",
+            )
+
+
+def _row_schemas(annotation: Any, func: Any) -> tuple[list[type[Row]], bool]:
+    """The Row schemas a parameter annotation names, and whether it admits None.
+
+    A postponed annotation (``from __future__ import annotations``) is parsed
+    and its names looked up in the trusted function's own module, the same
+    bindings the prover's inference finds. ``X | None``, ``Optional[X]`` and
+    ``Union[...]`` are looked through. ``clauz3.Row`` itself names no schema.
+    """
+    if isinstance(annotation, str):
+        module = sys.modules.get(func.__module__)
+        return _row_schemas_in_source(ast.parse(annotation, mode="eval").body, module)
+    if annotation is None or annotation is type(None):
+        return [], True
+    members = typing.get_args(annotation)
+    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+        found = [_row_schemas(member, func) for member in members]
+        return (
+            [schema for schemas, _ in found for schema in schemas],
+            any(allows for _, allows in found),
+        )
+    if isinstance(annotation, type) and issubclass(annotation, Row):
+        return ([] if annotation is Row else [annotation]), False
+    return [], False
+
+
+def _row_schemas_in_source(node: ast.expr, module: Any) -> tuple[list[type[Row]], bool]:
+    """``_row_schemas`` for a postponed annotation's parsed expression."""
+    if isinstance(node, ast.Constant) and node.value is None:
+        return [], True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        left, left_none = _row_schemas_in_source(node.left, module)
+        right, right_none = _row_schemas_in_source(node.right, module)
+        return [*left, *right], left_none or right_none
+    if isinstance(node, ast.Subscript):
+        origin = (
+            node.value.attr
+            if isinstance(node.value, ast.Attribute)
+            else (node.value.id if isinstance(node.value, ast.Name) else "")
+        )
+        if origin not in {"Optional", "Union"}:
+            return [], False
+        members = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        found = [_row_schemas_in_source(member, module) for member in members]
+        return (
+            [schema for schemas, _ in found for schema in schemas],
+            origin == "Optional" or any(allows for _, allows in found),
+        )
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        resolved = _resolve_dotted(node, module)
+        if isinstance(resolved, type) and issubclass(resolved, Row):
+            return ([] if resolved is Row else [resolved]), False
+    return [], False
+
+
+def _resolve_dotted(node: ast.expr, module: Any) -> Any:
+    """The object a dotted name (``schemas.Data``) denotes in ``module``."""
+    if isinstance(node, ast.Name):
+        return getattr(module, node.id, None)
+    if isinstance(node, ast.Attribute):
+        return getattr(_resolve_dotted(node.value, module), node.attr, None)
+    return None
 
 
 def _apply_boundary(

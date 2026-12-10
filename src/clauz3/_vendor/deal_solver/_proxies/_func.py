@@ -172,6 +172,7 @@ class FuncSort(ProxySort):
                 )
             if any(isinstance(arg, NoneSort) for arg in bound_args.values()):
                 raise UnsupportedError('unsupported operation on None', 'trusted arguments')
+            _check_row_arguments(node=node, bound_args=bound_args)
             # clauz3 extension: @clauz3.trusted marks a trusted boundary
             # (as does a legacy @deal.has(...) carrying markers).
             # We require the trusted function preconditions, record the call
@@ -406,6 +407,45 @@ def _bind_args(
     return dict(bound.arguments)
 
 
+def _check_row_arguments(
+    *,
+    node: astroid.FunctionDef,
+    bound_args: dict[str, ProxySort],
+) -> None:
+    """Refuse a trusted argument that is not a row of its parameter's schema.
+
+    clauz3 extension. A parameter annotated with a ``clauz3.Row`` schema
+    must receive a row of exactly that schema. Guarantees read such an
+    argument's fields (``e.value.kind``), and a sealed schema's fields state
+    where the row came from; a look-alike schema declared by the program, or
+    a row of another schema, would let a program-built value pass for one a
+    trusted function produced. The interpreter checks the same at run time.
+    """
+    from ._row import RowSort
+
+    arguments = node.args
+    parameters = [
+        *zip(arguments.posonlyargs, arguments.posonlyargs_annotations),
+        *zip(arguments.args, arguments.annotations),
+        *zip(arguments.kwonlyargs, arguments.kwonlyargs_annotations),
+    ]
+    for arg, annotation in parameters:
+        if annotation is None or arg.name not in bound_args:
+            continue
+        schemas, _allows_none = _row_schemas_in_annotation(annotation)
+        if not schemas:
+            continue
+        # A None argument is refused for every trusted call above.
+        value = bound_args[arg.name]
+        if not (isinstance(value, RowSort) and any(value.schema is s for s in schemas)):
+            got = value.schema.__name__ if isinstance(value, RowSort) else value.type_name
+            wanted = ' or '.join(schema.__name__ for schema in schemas)
+            raise UnsupportedError(
+                f'{node.name}() parameter {arg.name!r} requires a {wanted} '
+                f'row, not {got}',
+            )
+
+
 def _trusted_boundary(
     node: astroid.FunctionDef,
     ctx: Context,
@@ -456,7 +496,7 @@ def _materialize_trusted_return(
     result are applied by the caller and supply any additional constraints.
 
     ``-> None`` returns an internal sentinel so the caller supplies NoneSort. A ``list[<Row>]`` return becomes a
-    QueryResultSort; every other annotation becomes a fresh variable of its
+    QueryResultSort, a bare ``<Row>`` return a fresh RowSort; every other annotation becomes a fresh variable of its
     sort, constrained only to Python's value domain. An annotation with no
     sort raises rather than guessing.
     """
@@ -473,6 +513,9 @@ def _materialize_trusted_return(
     query = _materialize_query_result(node=node, bound_args=bound_args, ctx=ctx)
     if query is not None:
         return query
+    row = _materialize_row_result(node=node, ctx=ctx)
+    if row is not None:
+        return row
     uid = next(_SCALAR_RETURN_COUNTER)
     value = ann2type(name=f"{node.name}_result_{uid}", node=returns, ctx=ctx.z3_ctx)
     if value is None:
@@ -556,15 +599,92 @@ def _materialize_query_result(
     return value
 
 
+_ROW_RETURN_COUNTER = itertools.count()
+
+
+def _materialize_row_result(
+    *,
+    node: astroid.FunctionDef,
+    ctx: Context,
+) -> "ProxySort | None":
+    """Materialize a bare ``<Row>`` return as a fresh symbolic row.
+
+    The row is a fresh constant of the schema's datatype, so every field
+    ranges over its whole domain until the function's ``ensures`` constrain
+    it, exactly as for one element of a ``list[<Row>]`` result. Inside a loop
+    it is a function of the iteration indices, so different iterations may
+    return different rows. Returns None when the annotation names no Row
+    schema.
+    """
+    from ._row import RowSort, z3_datatype_for_row
+    from .._domains import add_value_domain
+
+    schema = _row_schema_from_return_inner(node.returns)
+    if schema is None:
+        return None
+    dt = z3_datatype_for_row(schema)
+    name = f"{node.name}_row_{next(_ROW_RETURN_COUNTER)}"
+    quantifiers = _active_quantifiers(ctx)
+    if quantifiers:
+        indices = [q.bound_var for q in quantifiers]
+        expr = z3.Function(
+            f"{name}_by_iteration", *[index.sort() for index in indices], dt,
+        )(*indices)
+    else:
+        expr = z3.Const(name, dt)
+    value = RowSort(schema=schema, expr=expr)
+    add_value_domain(value, ctx=ctx)
+    return value
+
+
 def _row_schema_from_return_inner(inner: astroid.NodeNG) -> "type | None":
     from ._row import row_schema_from_class_def
 
     if not isinstance(inner, (astroid.Name, astroid.Attribute)):
         return None
+    # An unresolvable name (a ``TYPE_CHECKING``-only import) infers as
+    # ``Uninferable``, not an exception, so it names no schema here, as it
+    # names none in the interpreter's lookup either.
     resolved = next(inner.infer(), None)
     if not isinstance(resolved, astroid.ClassDef):
         return None
     return row_schema_from_class_def(resolved)
+
+
+def _row_schemas_in_annotation(
+    annotation: astroid.NodeNG,
+) -> "tuple[list[type], bool]":
+    """The Row schemas a parameter annotation names, and whether it admits None.
+
+    Looks through ``X | None``, ``Optional[X]``, ``Union[X, Y]`` and a
+    postponed string such as ``"X | None"``, so the boundary check cannot be
+    sidestepped by spelling the annotation differently. The interpreter
+    resolves annotations the same way (``interpreter._row_schemas``).
+    """
+    if isinstance(annotation, astroid.Const):
+        if annotation.value is None:
+            return [], True
+        if not isinstance(annotation.value, str):
+            return [], False
+        parsed = astroid.extract_node(annotation.value)
+        # Resolve the parsed names in the annotation's own scope.
+        parsed.parent = annotation.parent
+        return _row_schemas_in_annotation(parsed)
+    if isinstance(annotation, astroid.BinOp) and annotation.op == '|':
+        left, left_none = _row_schemas_in_annotation(annotation.left)
+        right, right_none = _row_schemas_in_annotation(annotation.right)
+        return [*left, *right], left_none or right_none
+    if isinstance(annotation, astroid.Subscript) and annotation.value.as_string().rsplit('.', 1)[-1] in {'Optional', 'Union'}:
+        members = annotation.slice.elts if isinstance(annotation.slice, astroid.Tuple) else [annotation.slice]
+        schemas: list[type] = []
+        allows_none = annotation.value.as_string().endswith('Optional')
+        for member in members:
+            found, member_none = _row_schemas_in_annotation(member)
+            schemas.extend(found)
+            allows_none = allows_none or member_none
+        return schemas, allows_none
+    schema = _row_schema_from_return_inner(annotation)
+    return ([schema] if schema is not None else []), False
 
 
 def _row_schema_from_bound_args(bound_args: dict[str, ProxySort]) -> "type | None":

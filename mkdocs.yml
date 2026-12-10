@@ -97,6 +97,7 @@ nav:
     - Distributed trusted layers: explanation/distributed-trusted-layers.md
     - FAQ: explanation/faq.md
     - Symbolic iteration: explanation/symbolic-iteration.md
+    - Row fields and sealed rows: explanation/row-fields.md
     - Differential testing: explanation/differential-testing.md
     - Cloud Dots: explanation/cloud-dots.md
 

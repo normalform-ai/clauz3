@@ -1394,11 +1394,28 @@ class _ExpressionCompiler:
         )
 
     def _eval_attribute(self, node: ast.Attribute) -> ProxySort:
+        """``e.field``, or a field of a row-typed field: ``e.value.kind``.
+
+        A row argument is a value of its schema's Z3 datatype, so projecting
+        a field applies that field's selector, the same term the program's
+        own ``value.kind`` and the producing function's ``ensures`` denote.
+        The schema is the value's, not the parameter's annotation: Python
+        reads the attribute off whatever row was passed, and a field the
+        value's schema lacks is refused rather than guessed.
+        """
+        from clauz3._vendor.deal_solver._proxies._row import RowSort
+
         if isinstance(node.value, ast.Name) and node.value.id == self.arg_name:
             if node.attr not in self.row:
                 raise UnsupportedError("unknown effect field", node.attr)
             return self.row[node.attr]
-        raise UnsupportedError("only effect row attributes are supported")
+        if isinstance(node.value, ast.Attribute):
+            value = self.eval(node.value)
+            if isinstance(value, RowSort):
+                return value.field(node.attr, ctx=self.ctx)
+        raise UnsupportedError(
+            "only effect fields and fields of row-typed effect fields are supported"
+        )
 
     def _eval_compare(self, node: ast.Compare) -> ProxySort:
         if len(node.ops) != 1 or len(node.comparators) != 1:

@@ -356,7 +356,7 @@ with [`just`](https://just.systems)).
 
 ## Examples
 
-The repo has fifteen worked examples:
+The repo has sixteen worked examples:
 
 | Example | Contracts | What it demonstrates |
 | --- | --- | --- |
@@ -371,7 +371,8 @@ The repo has fifteen worked examples:
 | [`examples/home-automation`](examples/home-automation) | `home.temp_between`, `home.only_unlock_doors`, `home.all_doors_locked_at_end`, `home.grocery_budget` | everyday-stakes allowlists and budgets, plus [fluents](docs/reference/fluents.md) for end-state properties such as "every door is locked at the end" ([walk-through](docs/examples/home-automation.md)) |
 | [`examples/cloud`](examples/cloud) | `cloud.cap_at_most`, `cloud.total_caps_at_most`, `cloud.never_remove_caps`, `cloud.all_services_capped_at_end` | [hard budget caps](https://simonwillison.net/2026/Oct/3/default-hard-budget-caps/) on agent deploys: per-service and total cap bounds, clamping a cap computed from an unbounded estimate, and a fluent for "no service left uncapped at the end" ([walk-through](docs/examples/cloud.md)) |
 | [`examples/tennis`](examples/tennis) | `tennis.max_bookings`, `tennis.max_cost`, `tennis.only_day`, `tennis.only_email` | a weekly booking run from cron: book the first free court, email a partner, then `break`; the effect before the `break` counts at most once |
-| [`examples/dining`](examples/dining) | `dining.max_bookings`, `dining.max_deposit`, `dining.only_on` | the same first-match-then-`break` shape for a restaurant booking |
+| [`examples/dining`](examples/dining) | `dining.max_bookings`, `dining.max_deposit`, `dining.only_on`, `dining.only_restaurants` | the same first-match-then-`break` shape for a restaurant booking; `only_restaurants` reads a field of the booked row argument |
+| [`examples/datagate`](examples/datagate) | `dg.released_only`, `dg.min_cell_size`, `dg.only_datasets`, `dg.each_dataset_once`, `dg.egress_of_at_most`, `dg.threshold_budget`, `dg.never_egress` | guarantees over the fields of a row argument, bare row returns and sealed rows: only data a trusted `release` produced may leave ([row fields](docs/reference/effect-specs.md#row-fields)) |
 | [`examples/meetings`](examples/meetings) | `only_attendees`, `only_event`, `max_emails`, `no_attachments`, `only_invitees`, `only_invites_for` (one contracts module) | follow-up emails and night-before reminders whose recipients must come from an attendee list, pinned to one event or day |
 | [`examples/invoices`](examples/invoices) | `ap.only_payees`, `ap.max_total` | paying invoices an untrusted extractor returns: payee allowlist and a total cap via per-row bounds |
 | [`examples/out-of-office`](examples/out-of-office) | `inbox.only_domain`, `inbox.max_replies`, `inbox.no_attachments` | replies to unread mail restricted to one domain ([walk-through](docs/examples/out-of-office.md)) |

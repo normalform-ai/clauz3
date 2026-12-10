@@ -23,3 +23,12 @@ def max_deposit(limit: int) -> ContractSpec:
 def only_on(date: str) -> ContractSpec:
     """Guarantee every booking is on this date."""
     return Book.all(lambda b: b.date == date)
+
+
+@contract
+def only_restaurants(names: list[str]) -> ContractSpec:
+    """Guarantee every booking is at one of these restaurants.
+
+    ``b.r`` is the booked ``Restaurant`` row, so the predicate reads its field.
+    """
+    return Book.all(lambda b: b.r.name in names)

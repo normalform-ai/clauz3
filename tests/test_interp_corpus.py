@@ -26,6 +26,7 @@ from clauz3.differential import corpus_roots
 from clauz3.imports_policy import build_policy
 from clauz3.interp import UnsupportedNode, execute
 from clauz3.prover import prove_path
+from clauz3.row import Row
 from clauz3.runner import (
     RunConfigError,
     _preflight_nodes,
@@ -81,7 +82,12 @@ def _stub(qualname: str, func: Any, args: Any, kwargs: Any) -> Any:
     name = getattr(annotation, "__name__", str(annotation))
     if "list" in str(annotation):
         return []
-    return {"str": "", "int": 0, "bool": False, "float": 0.0}.get(name)
+    defaults = {"str": "", "int": 0, "bool": False, "float": 0.0}
+    if isinstance(annotation, type) and issubclass(annotation, Row):
+        # A bare row return; trusted code may construct even a sealed row.
+        fields = annotation.__annotations__.items()
+        return annotation(**{field: defaults[kind.__name__] for field, kind in fields})
+    return defaults.get(name)
 
 
 def _runnable_cases() -> list[Path]:
