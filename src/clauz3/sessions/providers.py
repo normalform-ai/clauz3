@@ -129,6 +129,44 @@ def command(name: str) -> list[str]:
     return [executable, *selected.args]
 
 
+WORKSPACE_EDIT_DOCS = (
+    "https://normalform-ai.github.io/clauz3/reference/cli/#workspace-edit"
+)
+# Why an agent has no workspace-edit tier yet (docs/todos/workspace-edit.md).
+WORKSPACE_EDIT_UNSUPPORTED = {
+    "codex": "Codex has no exact tool allowlist or tool attestation yet, so its "
+    "editor cannot be confined to the project.",
+    "agy": "Antigravity's confinement has not been verified yet (it needs a "
+    "signed-in check of its tool list and deny rules).",
+    "opencode": "OpenCode's tool surface has not been confined.",
+}
+
+
+def workspace_edit_support(name: str, unrestricted: bool) -> dict[str, object]:
+    """Whether a new conversation with ``name`` may use workspace edit, and why not.
+
+    >>> workspace_edit_support("claude", False)["available"]
+    True
+    >>> workspace_edit_support("codex", False)["reason"][:5]
+    'Codex'
+    >>> workspace_edit_support("pi", True)["available"]
+    False
+    """
+    reason = WORKSPACE_EDIT_UNSUPPORTED.get(name, "")
+    if not reason and unrestricted:
+        reason = (
+            "This workspace runs with --unrestricted; workspace edit is a "
+            "confined tier. Restart without --unrestricted to use it."
+        )
+    return {"available": not reason, "reason": reason, "docs": WORKSPACE_EDIT_DOCS}
+
+
+def check_workspace_edit(name: str, unrestricted: bool) -> None:
+    support = workspace_edit_support(name, unrestricted)
+    if not support["available"]:
+        raise ValueError(f"Workspace edit is unavailable: {support['reason']}")
+
+
 def inventory(unrestricted: bool) -> list[dict[str, object]]:
     return [
         {
@@ -143,6 +181,7 @@ def inventory(unrestricted: bool) -> list[dict[str, object]]:
             if not p.restricted and not unrestricted
             else "",
             "install": p.install,
+            "workspaceEdit": workspace_edit_support(p.name, unrestricted),
         }
         for p in PROVIDERS.values()
     ]

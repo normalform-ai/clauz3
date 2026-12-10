@@ -527,8 +527,8 @@ def test_old_session_records_load_as_not_workspace_edit(
             "different tiers",
         ),
         (
-            ["start", "claude", "--workspace-edit", "--embedded"],
-            "always restricted",
+            ["start", "pi", "--workspace-edit", "--embedded"],
+            "--embedded supports claude only",
         ),
     ],
 )

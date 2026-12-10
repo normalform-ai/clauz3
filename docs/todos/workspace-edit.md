@@ -5,7 +5,9 @@ Status: **in progress.** The agent-independent protected-path check
 (`clauz3 start claude --workspace-edit`, `src/clauz3/sessions/workspace_edit.py`)
 and Pi's tier (`clauz3 start pi --workspace-edit`, with the Clauz3-owned
 editor in `src/clauz3/sessions/workspace_editor.mjs`) are implemented and
-documented under [Workspace edit](../reference/cli.md#workspace-edit). Research snapshot: 2026-12-03, with
+documented under [Workspace edit](../reference/cli.md#workspace-edit). The
+browser workspace offers it per conversation and `--embedded` hands hosts a
+workspace-edit spec with the exact tools to verify. Research snapshot: 2026-12-03, with
 `codex-cli 0.172.0`, `agy 1.5.21` (it auto-updated from 1.5.18 during the work),
 Claude Code `2.1.325` and Pi `0.82.1`. See the
 [Codex investigation](codex-launcher.md) for the Codex evidence.

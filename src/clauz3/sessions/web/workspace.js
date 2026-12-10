@@ -332,6 +332,21 @@
     $("model").textContent = `${state.agentLabel || "Claude"} · ${state.model || "default"}`;
     $("prompt-label").textContent = `Message ${state.agentLabel || "agent"}`;
     $("unrestricted-mode").hidden = !state.unrestricted;
+    const edit = clauz3WorkspaceEdit(state);
+    const editControl = $("workspace-edit-control");
+    editControl.hidden = !edit.visible;
+    editControl.classList.toggle("disabled", edit.disabled);
+    editControl.title = edit.title;
+    $("workspace-edit").checked = edit.checked;
+    $("workspace-edit").disabled = edit.disabled;
+    // Unavailable controls stay visible, greyed out, with the reason one
+    // click away in the docs.
+    $("workspace-edit-why").hidden = !edit.visible || !edit.unavailable;
+    $("workspace-edit-why").textContent = edit.why;
+    $("workspace-edit-why").title = edit.title;
+    $("workspace-edit-why").href = edit.docs;
+    $("workspace-edit-mode").hidden = !edit.badge;
+    $("workspace-edit-mode").textContent = edit.badge;
     if ($("browser-toggle")) {
       $("browser-toggle").hidden = !state.browserUrl;
       if (state.browserUrl && $("browser-popout")) {
@@ -644,14 +659,28 @@
   $("new").addEventListener("click", () => {
     notice("");
     navigate("/ui");
-    send("clauz3/new", { agent: state.agent || "claude" });
+    send("clauz3/new", {
+      agent: state.agent || "claude",
+      workspaceEdit: Boolean(state.workspaceEdit),
+    });
   });
   $("agent-select").addEventListener("change", () => {
     // The server replaces an unused conversation rather than adding another.
     notice("");
+    const agent = $("agent-select").value;
     send("clauz3/new", {
-      agent: $("agent-select").value,
+      agent,
       domains: state.libraries || [],
+      workspaceEdit:
+        Boolean(state.workspaceEdit) && clauz3WorkspaceEditAllowed(state, agent),
+    });
+  });
+  $("workspace-edit").addEventListener("change", () => {
+    notice("");
+    send("clauz3/new", {
+      agent: state.agent || "claude",
+      domains: state.libraries || [],
+      workspaceEdit: $("workspace-edit").checked,
     });
   });
   $("resume-new").addEventListener("click", () => {
@@ -660,6 +689,7 @@
     send("clauz3/new", {
       agent: state.agent || "claude",
       domains: state.libraries || [],
+      workspaceEdit: Boolean(state.workspaceEdit),
     });
   });
   log.addEventListener("click", (event) => {

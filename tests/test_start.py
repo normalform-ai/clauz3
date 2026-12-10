@@ -1533,6 +1533,7 @@ def test_embedded_session_hands_the_host_its_bridge(
         "allowed_tools",
         "tools",
         "setting_sources",
+        "workspace_edit",
         "settings",
         "permission_mode",
         "cli_flags",

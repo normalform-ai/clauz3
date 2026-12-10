@@ -464,13 +464,36 @@ expensive proof without making an approval appear.
 ```bash
 clauz3 start claude --workspace-edit
 clauz3 start pi --workspace-edit
+clauz3 ui --workspace-edit          # new conversations start in workspace edit
+clauz3 start claude --embedded --workspace-edit --approver-key-fd FD
 ```
 
-Supported: Claude Code and restricted Pi in `clauz3 start`. Not yet: the
-browser workspace, `--embedded`; Codex and Antigravity cannot be confined yet (see the
-[design](../todos/workspace-edit.md)). `--workspace-edit` cannot be combined
-with `--unrestricted`. The walkthrough is in
+Supported: Claude Code and restricted Pi, in `clauz3 start`, the browser
+workspace and (Claude) `--embedded`. Codex and Antigravity cannot be confined
+yet (see the [design](../todos/workspace-edit.md)). `--workspace-edit` cannot
+be combined with `--unrestricted`. The walkthrough is in
 [Let the agent edit project files](../how-to/workspace-edit.md).
+
+**In the browser workspace** each conversation chooses its tier before its
+first message with the **Workspace edit** switch beside the agent picker
+(`clauz3 ui --workspace-edit` turns it on by default). For an agent without
+the tier, the switch is greyed out with a link to this section. A
+workspace-edit conversation shows the badge *Workspace edit · Read/Edit/Write
+inside the project; protected paths blocked*. When its agent starts, the
+workspace does what `clauz3 start --workspace-edit` does: refuses a runtime
+inside the project, snapshots the protected paths and hands the snapshot to
+the bridge, and for Claude runs the same tool-surface probe against the
+binary the `claude-agent-acp` adapter will run (pinned with
+`CLAUDE_CODE_EXECUTABLE`). The first snapshot is saved with the
+conversation; resuming it refuses protected changes made since it started.
+A conversation keeps its tier; start a new one to change it.
+
+**Embedded hosts** receive the workspace-edit spec: `tools` is
+`["Read", "Edit", "Write"]`, the settings carry the deny rules,
+`workspace_edit` is `true`, and `verify` lists the exact `tools` and
+`mcp_servers` the host must find in Claude's `system`/`init` event before
+continuing; on any difference it must stop the session. The bridge it gets
+refuses runs after protected changes either way.
 
 A workspace-edit session is a tier between restricted and unrestricted. It
 promises:

@@ -150,6 +150,8 @@ async def main() -> None:
             )
         elif method in {"session/new", "session/load"}:
             params = message["params"]
+            if record := os.environ.get("CLAUZ3_FIXTURE_SESSION_PARAMS"):
+                Path(record).write_text(json.dumps(params))
             if "--generic" in sys.argv:
                 assert "claudeCode" not in params.get("_meta", {})
             else:
