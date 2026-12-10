@@ -404,27 +404,41 @@ def _domains(tools: Path) -> set[str]:
     }
 
 
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
+
+
 def reconcile_registry(
     catalogue: list[Library], local: list[Library]
 ) -> tuple[list[Library], list[Library]]:
     """Treat a library installed from a registry entry's pinned ref as that entry.
 
     ``clauz3 install gh:org/repo@<ref>`` (the listing's suggestion) records
-    the installed copy under the pinned source. When that ref is the one the
-    registry accredits, the installed copy keeps the entry's ref and
-    accreditation and the catalogue drops the duplicate entry. A copy
-    installed from any other ref stays separate: it is not what was accredited.
+    the installed copy under the pinned source. When that ref is the full
+    commit sha the registry accredits, the installed copy is exactly the
+    accredited code: it keeps the entry's ref and accreditation and the
+    catalogue drops the duplicate entry. A branch or tag can move after
+    accreditation, so a copy installed by one never inherits accreditation,
+    nor does a copy from any other ref.
 
-    >>> entry = Library("gh:o/r", "", (), ref="abc", accreditation="accredited")
-    >>> copy = Library("gh:o/r@abc", "", ("d",), visibility="project")
+    >>> entry = Library("gh:o/r", "", (), ref="a" * 40, accreditation="accredited")
+    >>> copy = Library(f"gh:o/r@{'a' * 40}", "", ("d",), visibility="project")
     >>> catalogue, local = reconcile_registry([entry], [copy])
     >>> catalogue, local[0].accreditation
     ([], 'accredited')
+    >>> branch = Library("gh:o/r", "", (), ref="main", accreditation="accredited")
+    >>> on_main = Library("gh:o/r@main", "", ("d",), visibility="project")
+    >>> catalogue, local = reconcile_registry([branch], [on_main])
+    >>> len(catalogue), local[0].accreditation
+    (1, '')
     >>> other = Library("gh:o/r@def", "", ("d",), visibility="project")
     >>> len(reconcile_registry([entry], [other])[0])
     1
     """
-    pinned = {f"{lib.source}@{lib.ref}": lib for lib in catalogue if lib.ref}
+    pinned = {
+        f"{lib.source}@{lib.ref}": lib
+        for lib in catalogue
+        if _FULL_SHA.fullmatch(lib.ref)
+    }
     local = [
         replace(
             lib,
@@ -439,7 +453,10 @@ def reconcile_registry(
     catalogue = [
         lib
         for lib in catalogue
-        if not lib.ref or f"{lib.source}@{lib.ref}" not in installed
+        if not (
+            f"{lib.source}@{lib.ref}" in pinned
+            and f"{lib.source}@{lib.ref}" in installed
+        )
     ]
     return catalogue, local
 

@@ -280,6 +280,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", f"http://127.0.0.1:{port}/registry.yaml")
             self.end_headers()
             return
+        if self.path == "/slow.yaml":
+            # A trickle: each byte well inside the socket timeout.
+            self.send_response(200)
+            self.end_headers()
+            for _ in range(20):
+                self.wfile.write(b"#")
+                self.wfile.flush()
+                time.sleep(0.1)
+            return
         if self.path == "/big.yaml":
             self.send_response(200)
             self.end_headers()
@@ -495,3 +504,40 @@ def test_download_size_cap_is_checked_before_decoding(
     monkeypatch.setattr(_Handler, "body", body)
     with pytest.warns(registry.RegistryWarning, match="too large"):
         assert registry._download(f"{server}/big.yaml") is None
+
+
+def test_a_branch_ref_never_confers_accreditation(
+    tmp_path: Path,
+    shared_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """main may have moved since it was accredited, so only a full sha matches."""
+    shared_file.write_text(SHARED.replace(HOME_REF, "main", 1), encoding="utf-8")
+    checkout = home_checkout(tmp_path / "checkout")
+    monkeypatch.setattr(
+        "clauz3.libraries.install.resolve_remote_source", lambda source: checkout
+    )
+    assert main(["install", "gh:normalform-ai/clauz3-tools-home@main"]) == 0
+    capsys.readouterr()
+    assert main(["libraries", "home", "--json"]) == 0
+    records = {r["source"]: r for r in json.loads(capsys.readouterr().out)}
+    entry = records["gh:normalform-ai/clauz3-tools-home"]
+    assert entry["accreditation"].startswith("accredited")
+    assert entry["installed"] is False
+    assert not records["gh:normalform-ai/clauz3-tools-home@main"].get("accreditation")
+
+
+def test_file_url_with_a_host_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "file://server/share/registry.yaml")
+    with pytest.raises(ManifestError, match="must name a local file"):
+        catalog()
+
+
+def test_download_stops_at_its_deadline(
+    server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(registry, "DEADLINE", 0.5)
+    started = time.monotonic()
+    assert registry._download(f"{server}/slow.yaml") is None
+    assert time.monotonic() - started < 1.5

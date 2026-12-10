@@ -48,6 +48,8 @@ MAX_AGE = 3600
 #: Seconds after a failed fetch before trying the network again.
 RETRY_AFTER = 300
 TIMEOUT = 3.0
+#: Seconds the whole download may take; TIMEOUT bounds each socket read only.
+DEADLINE = 10.0
 
 _SOURCE = re.compile(r"gh:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _REF = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_./-]*")
@@ -162,9 +164,16 @@ def _local_path(url: str) -> Path | None:
     '/tmp/a%20b.yaml'
     >>> _local_path("https://example.com/registry.yaml") is None
     True
+    >>> _local_path("file://server/share/registry.yaml")  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    clauz3.libraries.manifest.ManifestError: CLAUZ3_REGISTRY_URL must name a local ...
     """
     parsed = urlparse(url)
     if parsed.scheme == "file":
+        if parsed.netloc not in {"", "localhost"}:
+            # A host or UNC share would silently become a local path.
+            raise ManifestError(f"CLAUZ3_REGISTRY_URL must name a local file: {url}")
         return Path(urllib.request.url2pathname(parsed.path))
     # A Windows drive letter parses as a one-letter scheme.
     if parsed.scheme == "" or len(parsed.scheme) == 1:
@@ -189,6 +198,25 @@ class _HttpsRedirectsOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _read_until(response: Any, deadline: float) -> bytes | None:
+    """Read at most ``MAX_METADATA_BYTES + 1`` bytes, or ``None`` past ``deadline``.
+
+    ``read1`` returns what has arrived, so a server trickling bytes cannot
+    hold the listing beyond the deadline.
+    """
+    chunks: list[bytes] = []
+    size = 0
+    while size <= MAX_METADATA_BYTES:
+        if time.monotonic() > deadline:
+            return None
+        chunk: bytes = response.read1(MAX_METADATA_BYTES + 1 - size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
+
+
 def _download(url: str) -> str | None:
     """The registry text at ``url``, or ``None`` when it cannot be fetched.
 
@@ -200,7 +228,9 @@ def _download(url: str) -> str | None:
         with opener.open(url, timeout=TIMEOUT) as response:
             if urlparse(response.url).scheme != urlparse(url).scheme:
                 return None
-            body: bytes = response.read(MAX_METADATA_BYTES + 1)
+            body = _read_until(response, time.monotonic() + DEADLINE)
+            if body is None:
+                return None
     except (OSError, http.client.HTTPException):
         # Offline, not found, refused redirect, or a broken response: the
         # caller uses its fallback. (URLError and timeouts are OSErrors.)
