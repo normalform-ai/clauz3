@@ -504,6 +504,14 @@ was added, removed or changed:
 | `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.pi/`, `.gemini/`, `.cursor/`, `.vscode/`, `.devcontainer/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` | agent runtimes and editors load hooks, MCP servers, tasks and instructions from them |
 | `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `uv.toml`, `setup.py`, `setup.cfg`, `tox.ini`, `noxfile.py`, `conftest.py`, `.pre-commit-config.yaml`, `.envrc` | run later by people or CI with more authority |
 
+**The runtime must live outside the project.** The agent may edit anything
+unprotected inside the project, so a workspace-edit session refuses to start
+when Clauz3's Python environment (`sys.prefix`), its interpreter, the
+`clauz3` package or the agent's executable is inside the project, such as a
+project `.venv` or `node_modules/.bin/claude`. A `.pth` file or a patched
+prover there would run before any check. Install Clauz3 outside the project,
+for example with `uv tool install clauz3`.
+
 Top-level names match case-insensitively: a `makefile` planted beside
 `Makefile` counts. A symlink under a protected path is followed wherever it points,
 and what it reaches is protected under the path through the link (for
@@ -539,7 +547,9 @@ project `__pycache__/`; those caches are protected as well.
 off hooks, plugins and connectors, and an `Edit(...)` deny rule (matched in
 any case) for every protected path. `--restricted` confines the file tools to
 the project. The rules name the project by its absolute path, so a project
-whose path contains a glob character (`*?[]{}!\`) is refused at startup. Before the session starts, the launcher runs the same command
+whose path contains a glob character (`*?[]{}()!\`) is refused at startup,
+as is an extra protected path (`--policy`, `--skills-dir`, `core.hooksPath`)
+containing one. Before the session starts, the launcher runs the same command
 once in print mode against an API address that refuses connections and reads
 the tools Claude reports in its `init` event. Unless they are exactly `Read`,
 `Edit`, `Write` and the six `mcp__clauz3__*` tools, with the Clauz3 bridge as

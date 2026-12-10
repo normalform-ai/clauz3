@@ -732,6 +732,8 @@ def start_session(
         policy = policy.resolve()
         load_approval_policy(policy)
     cwd = Path.cwd().resolve()
+    if workspace_edit:
+        _check_runtime_outside(cwd, [] if executable is None else [executable])
     if tutorial and (not browser_ui or unrestricted):
         raise StartError("The tutorial requires a restricted browser UI session")
     roots = (
@@ -1179,6 +1181,41 @@ def start_session(
             # Startup failed before the relay began.
             for fd in relay:
                 os.close(fd)
+
+
+def _check_runtime_outside(project: Path, executables: list[str]) -> None:
+    """Refuse workspace edit when the agent could edit what runs Clauz3.
+
+    The agent may edit anything unprotected inside the project, so Clauz3's
+    own Python environment, its package and the agent runtime must live
+    outside it (a project ``.venv`` would let a ``.pth`` file or a patched
+    prover run before any check).
+
+    >>> _check_runtime_outside(Path("/nonexistent-project"), ["/usr/bin/env"])
+    >>> _check_runtime_outside(Path(sys.prefix).resolve(), [])
+    Traceback (most recent call last):
+    ...
+    clauz3.sessions.launcher.StartError: --workspace-edit needs ...
+    """
+    import clauz3
+
+    candidates = [
+        Path(sys.prefix),
+        Path(sys.base_prefix),
+        Path(sys.executable),
+        Path(clauz3.__file__).parent,
+        *map(Path, executables),
+    ]
+    for candidate in candidates:
+        real = candidate.resolve()
+        if real.is_relative_to(project):
+            raise StartError(
+                "--workspace-edit needs Clauz3's Python environment and the agent "
+                f"runtime outside the project, but {real} is inside it: the agent "
+                "could edit the code that checks it. Install clauz3 with "
+                "`uv tool install clauz3` (or another environment outside the "
+                "project) and the agent CLI outside the project."
+            )
 
 
 def _check_workspace_edit(

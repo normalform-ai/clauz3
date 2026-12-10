@@ -19,6 +19,7 @@ import signal
 import socket
 import subprocess
 import threading
+import time
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -31,7 +32,7 @@ from clauz3.sessions.protected import (
 )
 
 #: Characters Claude's permission rules read as patterns in a path.
-GLOB_CHARACTERS = "*?[]{}!\\"
+GLOB_CHARACTERS = "*?[]{}()!\\"
 
 #: Claude's native editor: Edit requires the file to have been read first.
 CLAUDE_EDIT_TOOLS = ("Read", "Edit", "Write")
@@ -93,7 +94,7 @@ def claude_deny_rules(project: Path, extra: Iterable[str] = ()) -> list[str]:
     >>> claude_deny_rules(Path("/a[1]"))
     Traceback (most recent call last):
     ...
-    ValueError: --workspace-edit cannot protect a project whose path contains ...
+    ValueError: --workspace-edit cannot protect /a[1]: it contains ...
     """
     folders = list(PROTECTED_DIRS)
     if (hooks := hooks_path(project)) is not None:
@@ -101,6 +102,13 @@ def claude_deny_rules(project: Path, extra: Iterable[str] = ()) -> list[str]:
     files = list(PROTECTED_FILES)
     for path in extra:
         (folders if (project / path).is_dir() else files).append(path)
+    for path in [project.as_posix(), *extra, *([hooks] if hooks else [])]:
+        if any(c in GLOB_CHARACTERS for c in path):
+            raise ValueError(
+                f"--workspace-edit cannot protect {path}: it contains one of "
+                f"{GLOB_CHARACTERS}, which Claude's permission rules read as "
+                "patterns. Move or rename the project folder (or that path)."
+            )
     patterns: list[str] = []
     for folder in folders:
         glob = "/".join(case_insensitive(part) for part in folder.split("/"))
@@ -110,12 +118,6 @@ def claude_deny_rules(project: Path, extra: Iterable[str] = ()) -> list[str]:
     patterns += [f"*{case_insensitive(suffix)}" for suffix in MODULE_SUFFIXES]
     patterns.append(f"*/{case_insensitive('__init__')}.*")
     root = project.as_posix().rstrip("/")
-    if any(c in GLOB_CHARACTERS for c in root):
-        raise ValueError(
-            f"--workspace-edit cannot protect a project whose path contains any "
-            f"of {GLOB_CHARACTERS}: Claude's permission rules would read them "
-            "as patterns. Move or rename the project folder."
-        )
     return [f"Edit(/{root}/{pattern})" for pattern in dict.fromkeys(patterns)]
 
 
@@ -198,11 +200,14 @@ def _read_init(
     try:
         assert process.stdin is not None
         message = {"type": "user", "message": {"role": "user", "content": "probe"}}
-        process.stdin.write(json.dumps(message).encode() + b"\n")
-        process.stdin.flush()
+        # A probe that exits at once is reported below, from its output.
+        with suppress(BrokenPipeError):
+            process.stdin.write(json.dumps(message).encode() + b"\n")
+            process.stdin.flush()
+        deadline = time.monotonic() + timeout
         while True:
             try:
-                line = lines.get(timeout=timeout)
+                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
             except queue.Empty:
                 raise ValueError(
                     "Claude did not report its tools in time; agent not started"

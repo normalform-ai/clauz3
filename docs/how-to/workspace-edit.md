@@ -35,6 +35,13 @@ The agent's edits are untrusted. Clauz3 never reads them as configuration, but
 the build might run them later: review the diff before you run tests or build
 scripts the agent changed.
 
+## Before you start
+
+Install Clauz3 and the agent CLI **outside** the project, for example with
+`uv tool install clauz3` and a global `npm install -g` of the agent. A
+workspace-edit session refuses to start when either lives inside the project
+(a project `.venv` or `node_modules`), because the agent could edit them.
+
 ## What happens at startup
 
 ```text

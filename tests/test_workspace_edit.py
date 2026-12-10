@@ -128,7 +128,7 @@ def test_restricted_command_is_unchanged(tmp_path: Path) -> None:
     assert "--protected-snapshot" not in " ".join(command)
 
 
-@pytest.mark.parametrize("name", ["a[1]", "a*", "b?", "x{y}", "not!"])
+@pytest.mark.parametrize("name", ["a[1]", "a*", "b?", "x{y}", "not!", "e(x)"])
 def test_deny_rules_refuse_a_project_path_with_glob_characters(
     tmp_path: Path, name: str
 ) -> None:
@@ -239,6 +239,54 @@ def test_start_refuses_a_project_path_claude_rules_cannot_name(
     assert not (project / "started").exists()
 
 
+@pytest.mark.parametrize("inside", ["prefix", "claude"])
+def test_start_refuses_a_runtime_inside_the_project(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    inside: str,
+) -> None:
+    fake_claude(
+        tmp_path, monkeypatch, "from pathlib import Path\nPath('started').touch()\n"
+    )
+    if inside == "prefix":
+        (project / ".venv").mkdir()
+        monkeypatch.setattr(sys, "prefix", str(project / ".venv"))
+    else:
+        local = project / "node_modules" / ".bin" / "claude"
+        local.parent.mkdir(parents=True)
+        shutil.copy(tmp_path / "claude", local)
+        monkeypatch.setattr(
+            "clauz3.sessions.launcher.shutil.which", lambda name: str(local)
+        )
+    assert main(["start", "claude", "--no-browser", "--workspace-edit"]) == 2
+    error = capsys.readouterr().err
+    assert "outside the project" in error
+    assert "Approval service" not in error
+    assert not (project / "started").exists()
+
+
+def test_deny_rules_refuse_extra_paths_with_glob_characters(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="skills"):
+        claude_deny_rules(tmp_path, ["skills{a,b}"])
+
+
+def test_probe_that_chatters_without_reporting_fails_closed(tmp_path: Path) -> None:
+    chatty = tmp_path / "chatty"
+    chatty.write_text(
+        f"#!{sys.executable}\nimport time\n"
+        "while True:\n    print('{}', flush=True)\n    time.sleep(0.1)\n"
+    )
+    chatty.chmod(0o700)
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="did not report its tools in time"):
+        check_claude_tools(
+            [str(chatty)], cwd=tmp_path, env={}, expected=["Read"], timeout=1
+        )
+    assert time.monotonic() - started < 5
+
+
 def test_probe_that_never_reports_fails_closed(tmp_path: Path) -> None:
     silent = tmp_path / "silent"
     silent.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
@@ -326,7 +374,8 @@ def test_doctests(module: object) -> None:
 
 
 # The real Claude Code CLI against a scripted Messages API in an isolated HOME.
-# Skipped where Claude Code is not installed (CI); no account or model is used.
+# Skipped where Claude Code is not installed; CI's claude-workspace-edit job
+# installs the pinned CLI. No account or model is used.
 
 needs_claude = pytest.mark.skipif(
     shutil.which("claude") is None, reason="needs the Claude Code CLI"
