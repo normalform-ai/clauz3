@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import builtins
 import functools
+import inspect
 import math
 import ntpath
 import posixpath
@@ -1033,6 +1034,7 @@ def call(
             key: marshal_out(val, origin=value.qualname) for key, val in kwargs.items()
         }
         if value.trusted:
+            _check_row_arguments(value, out_args, out_kwargs)
             # Only trusted-layer calls are effects. ``math.sin`` and
             # ``clauz3.guarantee`` reach CPython through the same branch, but
             # recording them here would put entries in ``Outcome.effects`` that
@@ -1134,6 +1136,42 @@ def call(
         return eval_expr(value.node.body, inner)
 
     raise UnsupportedNode(f"{type_name(value)} is not callable in the subset")
+
+
+def _check_row_arguments(
+    value: TrustedCallable, args: Sequence[Any], kwargs: dict[str, Any]
+) -> None:
+    """Refuse a trusted argument that is not a row of its parameter's schema.
+
+    The prover refuses the same call (``_check_row_arguments`` in the solver):
+    a parameter annotated with a ``clauz3.Row`` schema takes a row of exactly
+    that schema, so a program-declared look-alike cannot stand in for a
+    sealed row a trusted function produced.
+    """
+    signature = inspect.signature(value.func)
+    bound = signature.bind_partial(*args, **kwargs)
+    target = inspect.unwrap(value.func)
+    for name, argument in bound.arguments.items():
+        schema = _row_schema(signature.parameters[name].annotation, target)
+        if schema is not None and type(argument) is not schema:
+            raise UnsupportedNode(
+                f"{value.qualname}() parameter {name!r} requires a "
+                f"{schema.__name__} row, not {type_name(argument)}",
+            )
+
+
+def _row_schema(annotation: Any, func: Any) -> type[Row] | None:
+    """The Row schema a parameter annotation names, resolving a plain string.
+
+    A postponed annotation (``from __future__ import annotations``) is looked
+    up as a name in the trusted function's own module, the same binding the
+    prover's inference of the annotation finds.
+    """
+    if isinstance(annotation, str):
+        annotation = getattr(sys.modules.get(func.__module__), annotation, None)
+    if isinstance(annotation, type) and issubclass(annotation, Row):
+        return annotation
+    return None
 
 
 def _apply_boundary(

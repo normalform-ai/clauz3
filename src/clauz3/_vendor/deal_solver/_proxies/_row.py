@@ -70,6 +70,13 @@ def row_schema_from_class_def(class_def: astroid.ClassDef) -> type | None:
 
     if not _syntactically_extends_row(class_def):
         return None
+    if class_def.keywords:
+        # ``sealed=True`` and any other class keyword would be dropped by the
+        # synthetic schema below, so a sealed schema would silently become
+        # unsealed. The interpreter refuses such a declaration too.
+        raise UnsupportedError(
+            f'{class_def.name}: a Row declared in a program takes no class keywords',
+        )
 
     annotations = _annotations_from_class_def(class_def)
     if not annotations:

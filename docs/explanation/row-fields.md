@@ -14,9 +14,15 @@ model (`normalform-ai/clauz3-lean`). The user-facing reference is
    `str`, `int` or `bool`, so projection is one level below the fact field.
 2. **Bare row returns.** A trusted function may be annotated `-> SomeRow`. It
    no longer has to return a one-element `list[SomeRow]`.
-3. **Sealed rows.** `class Released(clauz3.Row, sealed=True)` declares a
+3. **Sealed rows.** `class Data(clauz3.Row, sealed=True)` declares a
    schema only trusted code may construct. The prover and the interpreter
-   both refuse `Released(...)` in an agent-authored program.
+   both refuse `Data(...)` in an agent-authored program, and refuse a
+   program-declared schema with class keywords.
+4. **Row parameters are checked at the trusted boundary.** A trusted
+   parameter annotated with a Row schema accepts only a row of exactly that
+   schema, in both engines. Without this, a program could declare an
+   unsealed look-alike with the same fields, build `Laundered(kind=
+   "released", ...)` and pass it where a sealed row is expected.
 
 ## Encoding
 
@@ -48,22 +54,27 @@ that changes.
   a literal (`result.kind == "released"`) still costs the solver something
   here; on the data-use cases a failing proof spends roughly 0.5 s more in
   Z3 than the one-element-list version, which had no such field.
-- **Sealing** adds no solver terms. It is an admission rule: the symbolic
-  executor refuses the constructor call `S(...)` for a sealed `S`, and the
-  interpreter refuses it at run time. Trusted bodies are never symbolically
-  executed, and at run time they are ordinary Python, so they may construct
-  sealed rows.
+- **Sealing and the boundary check** add no solver terms. They are
+  admission rules: the symbolic executor refuses the constructor call
+  `S(...)` for a sealed `S`, and a trusted call whose Row-annotated
+  argument is not a `RowSort` of exactly that schema; the interpreter
+  refuses both at run time (`type(arg) is S`). Trusted bodies are never
+  symbolically executed, and at run time they are ordinary Python, so they
+  may construct sealed rows.
 
 ## What it buys
 
-With sealing, a field fixed by a trusted `ensures` is a statement about
-provenance. In `examples/datagate/`, `release` ensures `result.kind ==
-"released"` and `read_dataset` ensures `result.kind == "sensitive"`. Both
-schemas are sealed. `Egress.all(lambda e: e.value.kind == "released")` then
+With sealing and the boundary check, a field fixed by a trusted `ensures`
+is a statement about provenance. In `examples/datagate/`, `read_dataset`
+and `release` both return the sealed schema `Data`; `release` ensures
+`result.kind == "released"` and `read_dataset` ensures `result.kind ==
+"sensitive"`. `Egress.all(lambda e: e.value.kind == "released")` then
 means: every egressed value is a result of `release`. A program that sends
-the `Sensitive` handle fails with a counterexample (the handle's `kind` is
-`"sensitive"`), and a program that builds its own `Released` is refused
-before solving.
+the handle fails with a counterexample (its `kind` is `"sensitive"`), and a
+program that builds its own `Data`, or a look-alike schema, is refused
+before solving. A library with separate schemas for handles and released
+values (as `clauz3-tools-datause` has) gets a refusal rather than a
+counterexample when the wrong schema is passed.
 
 The guarantee is only as strong as the trusted layer: every trusted function
 returning a sealed schema must have an `ensures` that pins the
@@ -109,8 +120,9 @@ The Lean model does not need new contract forms. It needs:
    `Asg.res ℓ ctx`. A row result is the same with `V` a record, so no new
    case is expected; it is worth stating that results are per iteration,
    matching the prover's `S(i₁, …, iₖ)`.
-4. **Sealing as provenance.** A new admission side condition: no
-   constructor application of a sealed schema in the program. The lemma to
+4. **Sealing as provenance.** New admission side conditions: no
+   constructor application of a sealed schema in the program, and every
+   argument to a Row-annotated trusted parameter has exactly that schema. The lemma to
    prove is that in every admitted run, every sealed value in the
    environment or the trace is (a copy of) some oracle result `ρ ℓ ctx` of a
    trusted call whose return schema is that sealed schema. Combined with the

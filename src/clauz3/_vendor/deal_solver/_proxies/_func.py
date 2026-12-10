@@ -172,6 +172,7 @@ class FuncSort(ProxySort):
                 )
             if any(isinstance(arg, NoneSort) for arg in bound_args.values()):
                 raise UnsupportedError('unsupported operation on None', 'trusted arguments')
+            _check_row_arguments(node=node, bound_args=bound_args)
             # clauz3 extension: @clauz3.trusted marks a trusted boundary
             # (as does a legacy @deal.has(...) carrying markers).
             # We require the trusted function preconditions, record the call
@@ -404,6 +405,43 @@ def _bind_args(
     # Do not apply_defaults(): both FactInfo.args and query source provenance
     # must describe only arguments explicitly supplied by the caller.
     return dict(bound.arguments)
+
+
+def _check_row_arguments(
+    *,
+    node: astroid.FunctionDef,
+    bound_args: dict[str, ProxySort],
+) -> None:
+    """Refuse a trusted argument that is not a row of its parameter's schema.
+
+    clauz3 extension. A parameter annotated with a ``clauz3.Row`` schema
+    must receive a row of exactly that schema. Guarantees read such an
+    argument's fields (``e.value.kind``), and a sealed schema's fields state
+    where the row came from; a look-alike schema declared by the program, or
+    a row of another schema, would let a program-built value pass for one a
+    trusted function produced. The interpreter checks the same at run time.
+    """
+    from ._row import RowSort
+
+    arguments = node.args
+    parameters = [
+        *zip(arguments.posonlyargs, arguments.posonlyargs_annotations),
+        *zip(arguments.args, arguments.annotations),
+        *zip(arguments.kwonlyargs, arguments.kwonlyargs_annotations),
+    ]
+    for arg, annotation in parameters:
+        if annotation is None or arg.name not in bound_args:
+            continue
+        schema = _row_schema_from_return_inner(annotation)
+        if schema is None:
+            continue
+        value = bound_args[arg.name]
+        if not (isinstance(value, RowSort) and value.schema is schema):
+            got = value.schema.__name__ if isinstance(value, RowSort) else value.type_name
+            raise UnsupportedError(
+                f'{node.name}() parameter {arg.name!r} requires a {schema.__name__} '
+                f'row, not {got}',
+            )
 
 
 def _trusted_boundary(

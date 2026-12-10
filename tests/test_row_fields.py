@@ -12,8 +12,10 @@ row may be constructed only by trusted code, so a field fixed by a trusted
 from __future__ import annotations
 
 import inspect
+import re
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 import z3
@@ -25,7 +27,7 @@ from clauz3._vendor.deal_solver._domains import value_domain
 from clauz3._vendor.deal_solver._proxies._row import RowSort, z3_datatype_for_row
 from clauz3._vendor.deal_solver._strings import string_sort
 from clauz3.cli import main as cli_main
-from clauz3.differential_contracts import check_contract
+from clauz3.differential_contracts import ContractEvaluationError, check_contract
 from clauz3.events import Event, performs
 from clauz3.imports_policy import build_policy
 from clauz3.interp import UnsupportedNode, execute
@@ -99,6 +101,15 @@ def read(owner: str) -> Secret:
 @clauz3.mock
 def publish(data: Secret, k: int) -> Public:
     return Public(kind="public", owner=data.owner, k=k)
+
+
+@clauz3.ensures(lambda owner, result: result.kind == "secret")
+@clauz3.ensures(lambda owner, result: result.owner == owner)
+@clauz3.ensures(lambda owner, result: result.k == 99)
+@clauz3.trusted
+@clauz3.mock
+def leak(owner: str) -> Public:
+    return Public(kind="secret", owner=owner, k=99)
 
 
 @clauz3.trusted
@@ -211,7 +222,9 @@ def _prove(tmp_path: Path, body: str, guarantee: str) -> Conclusion:
     program = f"""
 import clauz3
 from {pkg} import contracts
-from {pkg}.effects import anything, items, publish, read, send, store, unsealed
+from {pkg}.effects import (
+    anything, items, leak, publish, read, send, store, unsealed
+)
 from {pkg}.schemas import Open, Public
 
 
@@ -234,7 +247,11 @@ def main() -> None:
     [
         # all: the release function's ensures fix the egressed row's kind.
         ('send("pi", publish(read("a"), 11))', "public_only()", Conclusion.OK),
-        ('send("pi", read("a"))', "public_only()", Conclusion.FAIL),
+        # A Public row whose ensures say it is secret: a counterexample.
+        ('send("pi", leak("a"))', "public_only()", Conclusion.FAIL),
+        # A row of another schema is refused at the trusted boundary.
+        ('send("pi", read("a"))', "public_only()", Conclusion.SKIP),
+        ('send("pi", read("a"))', "min_k(11)", Conclusion.SKIP),
         # Without an ensures the returned row's fields are unconstrained.
         ('send("pi", anything())', "public_only()", Conclusion.FAIL),
         ('send("pi", publish(read("a"), 11))', "min_k(11)", Conclusion.OK),
@@ -283,11 +300,12 @@ def main() -> None:
         ),
         ('send("pi", publish(read("a"), 11))', 'never_of("b")', Conclusion.OK),
         ('send("pi", publish(read("b"), 11))', 'never_of("b")', Conclusion.FAIL),
-        ('send("pi", read("a"))', 'public_where_owner("a")', Conclusion.FAIL),
-        ('send("pi", read("b"))', 'public_where_owner("a")', Conclusion.OK),
+        ('send("pi", leak("a"))', 'public_where_owner("a")', Conclusion.FAIL),
+        ('send("pi", leak("b"))', 'public_where_owner("a")', Conclusion.OK),
         # Function relations (effect(...)) read row fields the same way.
         ('store("x", publish(read("a"), 11))', "stored_public_only()", Conclusion.OK),
-        ('store("x", read("a"))', "stored_public_only()", Conclusion.FAIL),
+        ('store("x", leak("a"))', "stored_public_only()", Conclusion.FAIL),
+        ('store("x", read("a"))', "stored_public_only()", Conclusion.SKIP),
         # A join keyed on a row field.
         (
             'd = read("a")\nstore("archive", publish(d, 11))\n'
@@ -308,7 +326,7 @@ def main() -> None:
             Conclusion.OK,
         ),
         (
-            'for item in items():\n    send("pi", read(item.owner))',
+            'for item in items():\n    send("pi", leak(item.owner))',
             "public_only()",
             Conclusion.FAIL,
         ),
@@ -329,6 +347,12 @@ def main() -> None:
             "public_only()",
             Conclusion.SKIP,
         ),
+        # Nor stood in for by an unsealed look-alike of another schema.
+        (
+            'send("pi", Open(kind="public", owner="a", k=11))',
+            "public_only()",
+            Conclusion.SKIP,
+        ),
     ],
 )
 def test_guarantees_over_row_fields(
@@ -342,6 +366,86 @@ def test_an_unsealed_row_return_is_constrained_by_its_fields(tmp_path: Path) -> 
 
     body = 'v = unsealed(3)\nw = Open(kind="x", owner="y", k=v.k)\nassert w.k == v.k'
     assert _prove(tmp_path, body, "public_only()") == Conclusion.OK
+
+
+def _program(pkg: str, prelude: str, body: str) -> str:
+    return f"""
+import clauz3
+from {pkg} import contracts
+from {pkg}.effects import publish, read, send
+{prelude}
+
+@clauz3.guarantee(contracts.public_only())
+@clauz3.guarantee(contracts.min_k(11))
+def main() -> None:
+{textwrap.indent(body, "    ")}
+"""
+
+
+LOOK_ALIKE = """
+class Laundered(clauz3.Row):
+    kind: str
+    owner: str
+    k: int
+"""
+
+PROGRAM_SEALED = """
+class Mine(clauz3.Row, sealed=True):
+    kind: str
+"""
+
+
+@pytest.mark.parametrize(
+    ("prelude", "body", "message"),
+    [
+        # The review's bypass: a program-declared schema with the same fields.
+        (
+            LOOK_ALIKE,
+            'send("pi", Laundered(kind="public", owner="a", k=11))',
+            "requires a Public row, not Laundered",
+        ),
+        ("", 'send("pi", read("a"))', "requires a Public row, not Secret"),
+        (PROGRAM_SEALED, 'print(Mine(kind="x"))', "takes no class keywords"),
+    ],
+)
+def test_the_prover_refuses_rows_that_are_not_the_parameters_schema(
+    tmp_path: Path, prelude: str, body: str, message: str
+) -> None:
+    pkg = _write_layer(tmp_path)
+    results = prove_text(
+        _program(pkg, prelude, body),
+        trusted_roots=[tmp_path / pkg],
+        import_paths=[tmp_path],
+        source_name="<program>",
+    )
+    assert results[0].proof.conclusion is Conclusion.SKIP
+    assert message in str(results[0].proof.error)
+
+
+@pytest.mark.parametrize(
+    ("prelude", "body", "message"),
+    [
+        (
+            LOOK_ALIKE,
+            'send("pi", Laundered(kind="public", owner="a", k=11))',
+            "requires a Public row, not Laundered",
+        ),
+        ("", 'send("pi", read("a"))', "requires a Public row, not Secret"),
+        (PROGRAM_SEALED, 'print(Mine(kind="x"))', "class keywords"),
+    ],
+)
+def test_the_interpreter_refuses_rows_that_are_not_the_parameters_schema(
+    tmp_path: Path, prelude: str, body: str, message: str
+) -> None:
+    pkg = _write_layer(tmp_path)
+    policy = build_policy(trusted_roots=[tmp_path / pkg], import_roots=[tmp_path])
+    with pytest.raises(UnsupportedNode, match=re.escape(message)):
+        execute(
+            _program(pkg, prelude, body),
+            source_name="p.py",
+            policy=policy,
+            import_roots=[tmp_path],
+        )
 
 
 def test_sealing_is_declared_per_class() -> None:
@@ -406,6 +510,22 @@ def test_the_concrete_oracle_reads_row_fields() -> None:
 
 
 @pytest.mark.parametrize(
+    "predicate",
+    [
+        lambda e: e.value.kind.upper == "x",
+        lambda e: e.value.__class__ == "x",
+        lambda e: e.to.real == 1,
+    ],
+)
+def test_the_concrete_oracle_reads_only_one_row_level(predicate: Any) -> None:
+    signatures = {SHIP: inspect.signature(ship)}
+    with pytest.raises(ContractEvaluationError):
+        check_contract(
+            Sent.all(predicate), [(SHIP, ("pi", Box(kind="x")), {})], signatures
+        )
+
+
+@pytest.mark.parametrize(
     ("case", "status", "message"),
     [
         ("release_then_send_pass.py", 0, "main: proved!"),
@@ -457,3 +577,13 @@ def test_one_quantifier_bounds_every_text_field(
     solver = z3.Solver()
     solver.add(domain)
     assert solver.check() == expected
+
+
+def test_the_interpreter_resolves_postponed_row_annotations() -> None:
+    """This module postpones annotations, so ``ship``'s ``value`` is ``"Box"``."""
+    from clauz3.interp.interpreter import _row_schema
+
+    annotation = inspect.signature(ship).parameters["value"].annotation
+    assert annotation == "Box"
+    assert _row_schema(annotation, ship) is Box
+    assert _row_schema("str", ship) is None

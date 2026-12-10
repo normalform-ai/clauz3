@@ -348,13 +348,21 @@ annotation, because Python reads the attribute off whatever row was passed;
 a field the value's schema lacks is refused with `UnsupportedError`. Row
 fields are `str`, `int` or `bool`, so projection is one level deep.
 
+A trusted parameter annotated with a Row schema accepts only a row of
+exactly that schema, in the prover and in the interpreter. A row of another
+schema, including a look-alike the program declares with the same fields,
+is refused at the call.
+
 A field of a row only says where the row came from if the program cannot
-build one itself. Declare such a schema **sealed**: `class Released(Row,
+build one itself. Declare such a schema **sealed**: `class Data(Row,
 sealed=True)`. The prover and the interpreter both refuse to construct a
 sealed row in a program, so a program holds one only as a trusted function's
-result. With `release`'s `ensures(lambda data, k, result: result.kind ==
-"released")`, `released_only()` then proves that nothing but the output of
-`release` is egressed. `examples/datagate/` is the worked example.
+result. In `examples/datagate/`, `read_dataset` and `release` both return a
+sealed `Data` row, with `ensures` fixing `kind` to `"sensitive"` and
+`"released"`, and `send(destination, value: Data)` performs the egress.
+`released_only()` then proves that nothing but the output of `release` is
+egressed, and a program that sends the handle from `read_dataset` fails with
+a counterexample.
 
 ## What Is Still Trusted
 

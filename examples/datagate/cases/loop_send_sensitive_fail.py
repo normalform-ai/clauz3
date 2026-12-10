@@ -10,4 +10,4 @@ def main() -> None:
     for entry in datasets():
         data = read_dataset(entry.id)
         print(send("lab@example.org", release(data, 11)))
-        print(send("pi@example.org", data))  # type: ignore[arg-type]
+        print(send("pi@example.org", data))

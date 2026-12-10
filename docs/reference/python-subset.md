@@ -1127,7 +1127,8 @@ example `@clauz3.ensures(lambda data, k, result: result.kind == "released")`);
 inside a loop it is a function of the iteration indices, so iterations may
 return different rows. A `Row` declared with `sealed=True` may be constructed
 only by trusted code: the prover and the interpreter refuse `Released(...)` in
-a program, so its values come only from trusted returns. Any
+a program, so its values come only from trusted returns. A trusted parameter
+annotated with a Row schema accepts only a row of exactly that schema. Any
 other return annotation, and a missing one, is refused with `UnsupportedError`
 rather than guessed at, so a trusted function must annotate its return type.
 

@@ -7,7 +7,7 @@ from clauz3.spec import ContractSpec, contract
 
 @contract(description="Only released data leaves the program.")
 def released_only() -> ContractSpec:
-    """Guarantee every egressed value is a ``Released`` row from ``release``."""
+    """Guarantee every egressed value is a released table from ``release``."""
     return Egress.all(lambda e: e.value.kind == "released")
 
 
