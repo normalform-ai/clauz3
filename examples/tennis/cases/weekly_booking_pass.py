@@ -4,7 +4,7 @@ from cz3tools.tennis.trusted.effects import book, email, free_slots
 import clauz3
 
 
-# Book the first free slot under $30, tell Pat, stop.
+# Book the first slot within budget, tell Pat, stop.
 @clauz3.guarantee(tennis.max_bookings(1))
 @clauz3.guarantee(tennis.max_price(30))
 @clauz3.guarantee(tennis.only_day("saturday"))
