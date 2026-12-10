@@ -1156,9 +1156,17 @@ def _check_row_arguments(
     bound = signature.bind_partial(*args, **kwargs)
     target = inspect.unwrap(value.func)
     for name, argument in bound.arguments.items():
-        schemas, allows_none = _row_schemas(
-            signature.parameters[name].annotation, target
-        )
+        annotation = signature.parameters[name].annotation
+        schemas, allows_none = _row_schemas(annotation, target)
+        if (
+            not schemas
+            and isinstance(argument, Row)
+            and _annotation_unresolved(annotation, target)
+        ):
+            raise UnsupportedNode(
+                f"{value.qualname}() parameter {name!r} takes a row but its "
+                "annotation cannot be resolved",
+            )
         if not schemas or (argument is None and allows_none):
             continue
         if not any(type(argument) is schema for schema in schemas):
@@ -1177,9 +1185,12 @@ def _row_schemas(annotation: Any, func: Any) -> tuple[list[type[Row]], bool]:
     bindings the prover's inference finds. ``X | None``, ``Optional[X]`` and
     ``Union[...]`` are looked through. ``clauz3.Row`` itself names no schema.
     """
+    if isinstance(annotation, typing.ForwardRef):
+        # ``Optional["Public"]`` keeps its member as a forward reference.
+        annotation = annotation.__forward_arg__
     if isinstance(annotation, str):
         module = sys.modules.get(func.__module__)
-        return _row_schemas_in_source(ast.parse(annotation, mode="eval").body, module)
+        return _row_schemas_in_source(_parse_annotation(annotation), module)
     if annotation is None or annotation is type(None):
         return [], True
     members = typing.get_args(annotation)
@@ -1194,10 +1205,39 @@ def _row_schemas(annotation: Any, func: Any) -> tuple[list[type[Row]], bool]:
     return [], False
 
 
+def _parse_annotation(annotation: str) -> ast.expr:
+    """Parse a postponed annotation, refusing one that is not an expression.
+
+    The prover refuses the same string (``AstroidSyntaxError``) rather than
+    crash, so a typo in a trusted signature fails closed in both engines.
+    """
+    try:
+        return ast.parse(annotation, mode="eval").body
+    except SyntaxError as exc:
+        raise UnsupportedNode(f"cannot parse annotation {annotation!r}") from exc
+
+
+def _annotation_unresolved(annotation: Any, func: Any) -> bool:
+    """Whether a postponed annotation names something its module lacks.
+
+    The prover refuses a row argument to such a parameter too: a
+    ``TYPE_CHECKING``-only name might be a Row schema.
+    """
+    if not isinstance(annotation, str):
+        return False
+    node = _parse_annotation(annotation)
+    if not isinstance(node, (ast.Name, ast.Attribute)):
+        return False
+    return _resolve_dotted(node, sys.modules.get(func.__module__)) is None
+
+
 def _row_schemas_in_source(node: ast.expr, module: Any) -> tuple[list[type[Row]], bool]:
     """``_row_schemas`` for a postponed annotation's parsed expression."""
     if isinstance(node, ast.Constant) and node.value is None:
         return [], True
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        # A quoted annotation under ``from __future__ import annotations``.
+        return _row_schemas_in_source(_parse_annotation(node.value), module)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
         left, left_none = _row_schemas_in_source(node.left, module)
         right, right_none = _row_schemas_in_source(node.right, module)

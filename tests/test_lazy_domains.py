@@ -47,6 +47,7 @@ def one() -> str:
 
 
 @clauz3.ensures(lambda result: result.kind == "released")
+@clauz3.ensures(lambda result: result.text == "t")
 @clauz3.trusted
 @clauz3.mock
 def rec() -> Rec:
@@ -212,7 +213,11 @@ def test_top_level_row_domains_are_decided_without_the_quantifier(
     body: str,
     expected: Conclusion,
 ) -> None:
-    """Load-bearing: the relaxed check, not the fallback, settles the guarantee."""
+    """Load-bearing: the relaxed check, not the fallback, settles the guarantee.
+
+    ``rec()``'s ensures fix both text fields to literals, so the relaxed model's
+    strings are valid Unicode whatever model Z3 picks.
+    """
     proof = _prove(tmp_path, body, 'only("x")')
     assert proof.conclusion is expected, proof
     assert lazy_calls, "no obligation went through the lazy check"
@@ -243,3 +248,23 @@ def test_domains_doctests_run() -> None:
     result = doctest.testmod(_domains)
     assert result.attempted > 0
     assert result.failed == 0
+
+
+def test_query_result_domains_decide_a_counterexample(
+    tmp_path: Path, lazy_calls: list[tuple[list[str], bool]]
+) -> None:
+    """A top-level query result's domain is lazy; the FAIL model is valid Unicode.
+
+    Whether the relaxed model happens to be valid is Z3's choice, so this pins
+    the outcome and the validity of the reported rows, and that the query
+    result's domain went through the lazy check, not which check decided.
+    """
+    proof = _prove(
+        tmp_path,
+        "rows = items()\nif len(rows) > 0:\n    send(rows[0].text)\n",
+        'only("x")',
+    )
+    assert proof.conclusion is Conclusion.FAIL, proof
+    assert any("QueryResultSort" in kinds for kinds, _ in lazy_calls)
+    assert proof.example is not None
+    assert all(isinstance(value, (str, int, bool, list)) for _, value in proof.example)

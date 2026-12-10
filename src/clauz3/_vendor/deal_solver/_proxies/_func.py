@@ -433,10 +433,15 @@ def _check_row_arguments(
         if annotation is None or arg.name not in bound_args:
             continue
         schemas, _allows_none = _row_schemas_in_annotation(annotation)
+        value = bound_args[arg.name]
         if not schemas:
+            if isinstance(value, RowSort) and _annotation_unresolved(annotation):
+                raise UnsupportedError(
+                    f'{node.name}() parameter {arg.name!r} takes a row but its '
+                    f'annotation {annotation.as_string()!r} cannot be resolved',
+                )
             continue
         # A None argument is refused for every trusted call above.
-        value = bound_args[arg.name]
         if not (isinstance(value, RowSort) and any(value.schema is s for s in schemas)):
             got = value.schema.__name__ if isinstance(value, RowSort) else value.type_name
             wanted = ' or '.join(schema.__name__ for schema in schemas)
@@ -642,13 +647,34 @@ def _row_schema_from_return_inner(inner: astroid.NodeNG) -> "type | None":
 
     if not isinstance(inner, (astroid.Name, astroid.Attribute)):
         return None
-    # An unresolvable name (a ``TYPE_CHECKING``-only import) infers as
-    # ``Uninferable``, not an exception, so it names no schema here, as it
-    # names none in the interpreter's lookup either.
-    resolved = next(inner.infer(), None)
+    resolved = _infer_annotation(inner)
     if not isinstance(resolved, astroid.ClassDef):
         return None
     return row_schema_from_class_def(resolved)
+
+
+def _infer_annotation(node: astroid.NodeNG) -> "astroid.NodeNG | None":
+    """What an annotation name infers to, refusing rather than crashing.
+
+    An unbound postponed name raises astroid's ``NameInferenceError``; the
+    proof refuses it as unsupported instead of escaping as a traceback.
+    """
+    try:
+        return next(node.infer(), None)
+    except astroid.InferenceError as exc:
+        raise UnsupportedError('cannot resolve annotation', node.as_string()) from exc
+
+
+def _annotation_unresolved(annotation: astroid.NodeNG) -> bool:
+    """Whether a plain annotation name cannot be resolved at all.
+
+    A ``TYPE_CHECKING``-only import infers as ``Uninferable``. Such a name
+    might be a Row schema, so a row argument to it is refused rather than let
+    through unchecked.
+    """
+    if not isinstance(annotation, (astroid.Name, astroid.Attribute)):
+        return False
+    return _infer_annotation(annotation) in (None, astroid.Uninferable)
 
 
 def _row_schemas_in_annotation(
@@ -666,7 +692,12 @@ def _row_schemas_in_annotation(
             return [], True
         if not isinstance(annotation.value, str):
             return [], False
-        parsed = astroid.extract_node(annotation.value)
+        try:
+            parsed = astroid.extract_node(annotation.value)
+        except astroid.AstroidSyntaxError as exc:
+            raise UnsupportedError(
+                'cannot parse annotation', annotation.value,
+            ) from exc
         # Resolve the parsed names in the annotation's own scope.
         parsed.parent = annotation.parent
         return _row_schemas_in_annotation(parsed)

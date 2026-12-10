@@ -142,7 +142,7 @@ def test_a_valid_unicode_model_settles_vacuity_without_the_quantified_query(
     """The lazy domain check: a model of the rest whose strings decode is enough."""
     theorem = next(
         AgentTheorem.from_text(
-            "import deal\n@deal.pre(lambda value: len(value) == 1)\n"
+            'import deal\n@deal.pre(lambda value: value == "a")\n'
             "def main(value: str) -> None:\n    assert True\n"
         )
     )
