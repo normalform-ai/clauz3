@@ -580,7 +580,9 @@ editor's rules cover everything the snapshot protects (including the real
 locations behind symlinks under protected paths) and any path with a `.git`
 component, a nested repository's included, agent instruction files at any
 depth and top-level bytecode caches. A configured `core.hooksPath` folder is
-refused even before it exists. Pi's agent folder (`PI_CODING_AGENT_DIR`,
+refused even before it exists. So is what a protected symlink points to
+inside the project (a linked trusted `effects.py`, a top-level `main.py ->
+src/app.py`), and creating a folder at a protected file's name. Pi's agent folder (`PI_CODING_AGENT_DIR`,
 default `~/.pi/agent`) must be outside the project. File system errors name only the
 requested path. The pinned SDK's exact allowlist is the six bridge tools
 plus these three, and the session's ready file must attest exactly those nine

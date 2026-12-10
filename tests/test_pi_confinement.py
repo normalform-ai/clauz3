@@ -466,3 +466,19 @@ def test_editor_rules_keep_missing_git_paths_as_folders_and_stay_small(
     # Files under a folder rule are not listed one by one.
     assert not any(path.startswith(".clauz3/") for path in rules["files"])
     assert len(json.dumps(rules)) < 4000
+
+
+def test_editor_rules_cover_the_targets_of_file_symlinks(tmp_path: Path) -> None:
+    from clauz3.sessions.protected import editor_rules
+
+    project = (tmp_path / "project").resolve()
+    (project / "src" / "x").mkdir(parents=True)
+    (project / "src" / "x" / "effects.py").write_text("X = 1\n")
+    (project / "src" / "app.py").write_text("")
+    trusted = project / ".clauz3" / "cz3tools" / "x" / "trusted"
+    trusted.mkdir(parents=True)
+    (trusted / "effects.py").symlink_to(project / "src" / "x" / "effects.py")
+    (project / "main.py").symlink_to(project / "src" / "app.py")
+    rules = editor_rules(project)
+    assert "src/x/effects.py" in rules["files"]
+    assert "src/app.py" in rules["files"]

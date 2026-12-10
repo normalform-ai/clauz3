@@ -18,11 +18,21 @@ export class WorkspacePathError extends Error {}
 
 function inside(root, path) {
   const rel = relative(root, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel));
 }
 
-// Whether a project-relative path (any case) is protected for writing.
+// Whether a project-relative path (any case) is protected for writing: the
+// path itself, or any folder on the way to it (no folder may be created at
+// a protected file's name).
 export function isProtected(rules, rel) {
+  const parts = rel.split(sep).join("/").split("/");
+  for (let n = 1; n <= parts.length; n++) {
+    if (isProtectedPath(rules, parts.slice(0, n).join("/"))) return true;
+  }
+  return false;
+}
+
+function isProtectedPath(rules, rel) {
   const path = rel.split(sep).join("/").toLowerCase();
   if (path === "") return true;
   const parts = path.split("/");
@@ -94,10 +104,10 @@ function fsQuietly(operation, requested) {
 
 function readText(path, requested) {
   if (!existsSync(path)) throw new WorkspacePathError(`${requested} does not exist.`);
-  const info = statSync(path);
+  const info = fsQuietly(() => statSync(path), requested);
   if (!info.isFile()) throw new WorkspacePathError(`${requested} is not a file.`);
   if (info.size > MAX_BYTES) throw new WorkspacePathError(`${requested} is larger than 1 MiB.`);
-  return readFileSync(path, "utf8");
+  return fsQuietly(() => readFileSync(path, "utf8"), requested);
 }
 
 function text(value) {
@@ -126,11 +136,11 @@ export function editorTools(root, rules) {
       async execute(_id, { path, content }) {
         if (typeof content !== "string") throw new WorkspacePathError("content must be text.");
         const real = resolvePath(root, rules, path, { write: true });
-        if (existsSync(real) && !statSync(real).isFile()) {
+        if (existsSync(real) && !fsQuietly(() => statSync(real), path).isFile()) {
           throw new WorkspacePathError(`${path} is not a file.`);
         }
-        mkdirSync(dirname(real), { recursive: true });
-        writeFileSync(real, content);
+        fsQuietly(() => mkdirSync(dirname(real), { recursive: true }), path);
+        fsQuietly(() => writeFileSync(real, content), path);
         return text(`Wrote ${path}.`);
       },
     },
@@ -153,7 +163,7 @@ export function editorTools(root, rules) {
         if (count !== 1) {
           throw new WorkspacePathError(`old_text occurs ${count} times in ${path}; it must occur once.`);
         }
-        writeFileSync(real, current.replace(oldText, () => newText));
+        fsQuietly(() => writeFileSync(real, current.replace(oldText, () => newText)), path);
         return text(`Edited ${path}.`);
       },
     },

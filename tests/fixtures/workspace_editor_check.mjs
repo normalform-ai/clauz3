@@ -54,6 +54,16 @@ await refused(read, { path: "src/out/secret.txt" }, /outside the project through
 await refused(write, { path: "src/dangling", content: "x" }, /broken symlink/);
 await refused(write, { path: "src/dangling/x", content: "x" }, /broken symlink/);
 await refused(write, { path: "a\0b", content: "x" }, /file path/);
+// No folder at a protected file's name.
+// (An existing file refuses as ENOTDIR first; a missing one by its rule.)
+for (const path of ["Justfile/x", "AGENTS.md/x", "pkg/__init__.py/x", "Makefile/x"]) {
+  await refused(write, { path, content: "x" }, /protected path|cannot be used/);
+}
+assert.equal(isProtected(rules, "AGENTS.md/x"), true);
+assert.equal(isProtected(rules, "Makefile/x"), true);
+// An in-project name that merely starts with "..".
+await call(write, { path: "..notes/todo.md", content: "todo" });
+assert.equal(readFileSync(join(root, "..notes/todo.md"), "utf8"), "todo");
 // Nested agent instructions and bytecode caches.
 for (const path of ["docs/CLAUDE.md", "src/deep/AGENTS.md", "pkg/__pycache__/x.pyc", "__pycache__/m.pyc"]) {
   await refused(write, { path, content: "x" }, /protected path/);

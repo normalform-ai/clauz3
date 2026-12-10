@@ -208,6 +208,14 @@ def editor_rules(
     for path, fingerprint in (snapshot.entries if snapshot else {}).items():
         if not covered(path):
             (dirs if fingerprint == "dir" else files).append(path)
+        if fingerprint.startswith("link:"):
+            # What a protected link points to inside the project: editing it
+            # changes what imports through the link load.
+            target = (project / path).resolve()
+            if target.exists() and target.is_relative_to(project.resolve()):
+                relative = target.relative_to(project.resolve()).as_posix()
+                if not covered(relative):
+                    (dirs if target.is_dir() else files).append(relative)
     return {
         "dirs": list(dict.fromkeys(dirs)),
         "files": list(dict.fromkeys(files)),
