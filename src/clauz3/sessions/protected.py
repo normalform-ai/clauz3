@@ -39,6 +39,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from importlib.machinery import ModuleSpec
@@ -85,6 +86,7 @@ PROTECTED_FILES = (
     ".gitmodules",
     "pyproject.toml",
     "uv.lock",
+    "uv.toml",
     "conftest.py",
     ".envrc",
     ".pre-commit-config.yaml",
@@ -251,17 +253,20 @@ def protected_findings(before: Snapshot, modules: Iterable[str]) -> list[str]:
 
 
 class ImportGuard(importlib.abc.MetaPathFinder):
-    """Refuse to import a project file the snapshot does not protect.
+    """Refuse to import a project file the snapshot does not protect as it was.
 
     Installed first on ``sys.meta_path`` in the run worker, before the proof
-    imports anything: a file the agent may edit is refused before any of its
-    code runs, so it cannot hide itself from a later report. It only looks;
-    the regular finders still load what it allows.
+    imports anything. For every import it asks the finders after it where
+    the module would come from; a file inside the project must be in the
+    snapshot with the same fingerprint, or the import is refused before any
+    of its code runs: an unprotected file, and a protected one edited since
+    the session started, alike. It only looks; the regular finders load what
+    it allows.
     """
 
     def __init__(self, before: Snapshot) -> None:
         self.project = os.path.realpath(before.project)
-        self.allowed = frozenset(before.entries)
+        self.entries = dict(before.entries)
 
     def find_spec(
         self,
@@ -269,20 +274,62 @@ class ImportGuard(importlib.abc.MetaPathFinder):
         path: Sequence[str] | None,
         target: ModuleType | None = None,
     ) -> ModuleSpec | None:
-        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
-        if spec is not None and spec.has_location and spec.origin:
-            real = os.path.realpath(spec.origin)
-            if os.path.commonpath([self.project, real]) == self.project:
-                relative = Path(os.path.relpath(real, self.project)).as_posix()
-                if relative not in self.allowed:
-                    raise ImportError(
-                        f"refused to import {fullname} from {relative}: the agent "
-                        "may edit it in this workspace-edit session. Move trusted "
-                        "dependencies under cz3tools/ or install them as a "
-                        "library.",
-                        name=fullname,
-                    )
+        for finder in sys.meta_path:
+            if finder is self or not hasattr(finder, "find_spec"):
+                continue
+            spec = finder.find_spec(fullname, path, target)
+            if spec is not None:
+                if spec.has_location and spec.origin:
+                    self.check(fullname, spec.origin)
+                break
         return None
+
+    def check(self, fullname: str, origin: str) -> None:
+        """Raise if ``origin`` is an unprotected or changed project file."""
+        real = os.path.realpath(origin)
+        if os.path.commonpath([self.project, real]) != self.project:
+            return
+        relative = Path(os.path.relpath(real, self.project)).as_posix()
+        expected = self.entries.get(relative)
+        if expected is None:
+            raise ImportError(
+                f"refused to import {fullname} from {relative}: the agent may "
+                "edit it in this workspace-edit session. Move trusted "
+                "dependencies under cz3tools/ or install them as a library.",
+                name=fullname,
+            )
+        if _fingerprint(Path(real)) != expected:
+            raise ImportError(
+                f"refused to import {fullname} from {relative}: it changed since "
+                "this workspace-edit session started.",
+                name=fullname,
+            )
+
+
+def environment_problem(project: Path) -> str:
+    """Why this interpreter cannot back a workspace-edit session, or ``""``.
+
+    Its environment and import path must lie outside the project: code the
+    agent may edit would otherwise run before any check (a ``.pth`` file, a
+    patched clauz3).
+
+    >>> environment_problem(Path("/nonexistent-project"))
+    ''
+    """
+    project = project.resolve()
+    candidates = [sys.prefix, sys.base_prefix, sys.executable, *sys.path]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        real = Path(candidate).resolve()
+        if real.is_relative_to(project):
+            return (
+                f"{real} is inside the project, so the agent could edit code this "
+                "process runs. Install clauz3 in an environment outside the "
+                "project (for example `uv tool install clauz3`) and unset "
+                "PYTHONPATH."
+            )
+    return ""
 
 
 def check(before: Snapshot) -> None:
@@ -381,20 +428,17 @@ def git_paths(project: Path) -> list[str]:
     """In-project paths git reads with authority beyond the static rows.
 
     The ``core.hooksPath`` folder and every configuration file git loads
-    (``[include]`` targets), relative to the project.
+    (``[include]`` targets), relative to the project. A git error fails
+    closed: nothing would say which files git trusts.
     """
     paths = [hooks] if (hooks := hooks_path(project)) is not None else []
     git = shutil.which("git")
     if git is None or not (project / ".git").exists():
         return paths
-    result = subprocess.run(
-        [git, "-C", str(project), "config", "--list", "--show-origin", "--includes"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    for line in result.stdout.splitlines():
-        origin = line.split("\t", 1)[0]
+    output = _git(git, project, "config", "--list", "--show-origin", "--includes", "-z")
+    # With -z: origin NUL key LF value NUL, repeated.
+    fields = (output or "").split("\0")
+    for origin in fields[0::2]:
         if origin.startswith("file:"):
             path = (project / origin.removeprefix("file:")).resolve()
             if path.is_relative_to(project):
@@ -407,17 +451,26 @@ def hooks_path(project: Path) -> str | None:
     git = shutil.which("git")
     if git is None or not (project / ".git").exists():
         return None
-    result = subprocess.run(
-        [git, "-C", str(project), "config", "--get", "core.hooksPath"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    value = result.stdout.strip()
-    if result.returncode or not value:
+    value = (_git(git, project, "config", "--get", "core.hooksPath") or "").strip()
+    if not value:
         return None
     hooks = (project / Path(value).expanduser()).resolve()
     if not hooks.is_relative_to(project):
         return None
     # A hooks path at the project root protects the whole project.
     return hooks.relative_to(project).as_posix()
+
+
+def _git(git: str, project: Path, *args: str) -> str | None:
+    """Run git config: its output, None when unset (exit 1), else an error."""
+    result = subprocess.run(
+        [git, "-C", str(project), *args], capture_output=True, text=True, check=False
+    )
+    if result.returncode == 1:
+        return None
+    if result.returncode:
+        raise ValueError(
+            "cannot read the project's git configuration for workspace edit: "
+            + result.stderr.strip()
+        )
+    return result.stdout

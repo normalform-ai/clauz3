@@ -18,6 +18,8 @@ import sys
 import threading
 import time
 
+# clauz3 itself loads before the guard; guard_imports checks every module
+# loaded so far as the guard would have.
 from clauz3.cli import main
 from clauz3.diagnostics.proof import (
     DEADLINE_EXCEEDED,
@@ -26,7 +28,12 @@ from clauz3.diagnostics.proof import (
     ProofDeadlineExceeded,
     monitoring,
 )
-from clauz3.sessions.protected import SNAPSHOT_ENV, ImportGuard, Snapshot
+from clauz3.sessions.protected import (
+    SNAPSHOT_ENV,
+    ImportGuard,
+    Snapshot,
+    environment_problem,
+)
 
 
 def project_modules(project: str) -> list[str]:
@@ -35,8 +42,9 @@ def project_modules(project: str) -> list[str]:
     found = set()
     for module in list(sys.modules.values()):
         origin = getattr(module, "__file__", None)
-        if not isinstance(origin, str) or not os.path.isfile(origin):
+        if not isinstance(origin, str):
             continue
+        # Deleted files count too: they were imported from the project.
         real = os.path.realpath(origin)
         if os.path.commonpath([root, real]) == root:
             found.add(os.path.relpath(real, root))
@@ -49,17 +57,33 @@ WATCH_INTERVAL = 0.1
 HEARTBEAT_INTERVAL = 1.0
 
 
-def guard_imports() -> None:
-    """In a workspace-edit session, refuse unprotected project imports."""
+def guard_imports() -> str:
+    """In a workspace-edit session, refuse unprotected project imports.
+
+    Runs before the proof imports anything. The modules already loaded (this
+    worker and clauz3 itself) are checked as the guard would have, and the
+    interpreter must live outside the project. Returns the project root the
+    import report is relative to.
+    """
     path = os.environ.get(SNAPSHOT_ENV)
-    if path:
-        with open(path) as stream:
-            snapshot = Snapshot.from_json(stream.read())
-        sys.meta_path.insert(0, ImportGuard(snapshot))
+    if not path:
+        return os.getcwd()
+    with open(path) as stream:
+        snapshot = Snapshot.from_json(stream.read())
+    if problem := environment_problem(snapshot.project):
+        raise SystemExit(f"error: workspace edit: {problem}")
+    guard = ImportGuard(snapshot)
+    for name, module in list(sys.modules.items()):
+        origin = getattr(module, "__file__", None)
+        if isinstance(origin, str):
+            guard.check(name, origin)
+    sys.meta_path.insert(0, guard)
+    return str(snapshot.project)
 
 
 def run() -> int:
-    guard_imports()
+    project = guard_imports()
+
     descriptor = int(sys.argv[1])
     cpu_budget = float(sys.argv[2])
     gate = int(sys.argv[3])
@@ -93,7 +117,7 @@ def run() -> int:
             submitting = event.get("phase") == "submitting_approval"
             executing = event.get("phase") == "executing"
             if submitting or executing:
-                event = {**event, "project_modules": project_modules(os.getcwd())}
+                event = {**event, "project_modules": project_modules(project)}
             with lock:
                 if submitting:
                     if time.process_time() >= cpu_budget:

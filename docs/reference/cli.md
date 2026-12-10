@@ -495,7 +495,7 @@ was added, removed or changed:
 | `.git/config`, `.git/config.worktree`, `.git/hooks/`, `.git/info/`, a `.git` file, a `core.hooksPath` folder and every git configuration file (`[include]` target) inside the project, `.gitmodules` | git runs hooks and filters with your authority |
 | `--policy` files and `--skills-dir` folders inside the project | they control approval and the agent's instructions |
 | `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.pi/`, `.gemini/`, `.cursor/`, `.vscode/`, `.devcontainer/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` | agent runtimes and editors load hooks, MCP servers, tasks and instructions from them |
-| `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `setup.py`, `setup.cfg`, `tox.ini`, `noxfile.py`, `conftest.py`, `.pre-commit-config.yaml`, `.envrc` | run later by people or CI with more authority |
+| `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `uv.toml`, `setup.py`, `setup.cfg`, `tox.ini`, `noxfile.py`, `conftest.py`, `.pre-commit-config.yaml`, `.envrc` | run later by people or CI with more authority |
 
 Top-level names match case-insensitively: a `makefile` planted beside
 `Makefile` counts. A symlink under a protected path is fingerprinted by its
@@ -509,8 +509,14 @@ not covered yet.
 project, and the agent can edit any that is not protected. The run worker
 starts with an import guard: before any file inside the project is loaded,
 the guard checks it against the snapshot and refuses it if it is not
-protected (`refused to import myapp.db from myapp/db.py`), so none of its code
-runs. This holds during execution too. As a second signal, the worker reports
+protected (`refused to import myapp.db from myapp/db.py`) or if it changed
+since the session started, so none of its code runs. It asks every import
+finder, not only the path finder, and the modules loaded before it are
+checked when it is installed. The worker and the bridge refuse to run when
+their interpreter, environment or import path lies inside the project, and
+the bridge refuses a trusted root inside the project that the snapshot does
+not cover. If git cannot read the project's configuration, the snapshot
+fails rather than leaving out the hooks and include rows. This holds during execution too. As a second signal, the worker reports
 the project files it has imported at the approval and execution checks, and
 the bridge refuses any outside the snapshot. Move such code under
 `cz3tools/` (or install it as a library) to use it in a workspace-edit

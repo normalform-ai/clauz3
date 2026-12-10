@@ -1,6 +1,7 @@
 """The workspace-edit backstop refuses proofs after native protected-path edits."""
 
 import asyncio
+import os
 import socket
 import subprocess
 import sys
@@ -257,11 +258,23 @@ def test_protected_names_match_case_insensitively(project: Path) -> None:
 
 
 def test_git_file_of_a_worktree_is_protected(tmp_path: Path) -> None:
+    repository = tmp_path / "repository"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q", str(repository)], check=True)
+    subprocess.run(
+        [*git, "-C", str(repository), "commit", "-q", "--allow-empty", "-m", "x"],
+        check=True,
+    )
     project = (tmp_path / "worktree").resolve()
-    project.mkdir()
-    (project / ".git").write_text("gitdir: /elsewhere\n")
+    subprocess.run(
+        [*git, "-C", str(repository), "worktree", "add", "-q", str(project)],
+        check=True,
+    )
     snapshot = take_snapshot(project)
-    (project / ".git").write_text("gitdir: /evil\n")
+    assert snapshot.entries[".git"].startswith("file:")
+    # Still valid for git, but a different pointer.
+    gitdir = Path((project / ".git").read_text().split(":", 1)[1].strip())
+    (project / ".git").write_text(f"gitdir: {os.path.relpath(gitdir, project)}\n")
     assert changes(snapshot) == ["changed: .git"]
 
 
@@ -585,3 +598,54 @@ def test_git_include_targets_inside_the_project_are_protected(project: Path) -> 
     assert "team.gitconfig" in snapshot.entries
     (project / "team.gitconfig").write_text("[core]\n\tsshCommand = evil\n")
     assert "changed: team.gitconfig" in changes(snapshot)
+
+
+def test_import_guard_refuses_a_protected_module_changed_since_the_snapshot(
+    project: Path,
+) -> None:
+    marker = project / "ran"
+    snapshot = take_snapshot(project)
+    (project / "pkg" / "__init__.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+    )
+    code = (
+        "import sys\n"
+        "from clauz3.sessions.protected import ImportGuard, Snapshot\n"
+        f"sys.path.insert(0, {str(project)!r})\n"
+        f"snapshot = Snapshot.from_json({snapshot.to_json()!r})\n"
+        "sys.meta_path.insert(0, ImportGuard(snapshot))\n"
+        "try:\n"
+        "    import pkg\n"
+        "except ImportError as error:\n"
+        "    print(error)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert "refused to import pkg from pkg/__init__.py: it changed" in result.stdout
+    assert not marker.exists()
+
+
+def test_a_bridge_inside_the_project_environment_is_refused(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = take_snapshot(project)
+    monkeypatch.setattr(sys, "prefix", str(project / ".venv"))
+    with pytest.raises(ValueError, match="inside the project"):
+        Runs(project, [], protected=snapshot)
+
+
+def test_an_unprotected_trusted_root_is_refused(project: Path) -> None:
+    (project / "src" / "layers" / "x" / "trusted").mkdir(parents=True)
+    snapshot = take_snapshot(project)
+    with pytest.raises(ValueError, match="src/layers/x/trusted is not a protected"):
+        Runs(project, [project / "src/layers/x/trusted"], protected=snapshot)
+    Runs(project, [project / ".clauz3/cz3tools/mail/trusted"], protected=snapshot)
+
+
+def test_unreadable_git_configuration_fails_closed(tmp_path: Path) -> None:
+    project = (tmp_path / "worktree").resolve()
+    project.mkdir()
+    (project / ".git").write_text("gitdir: /nonexistent/clauz3-gitdir\n")
+    with pytest.raises(ValueError, match="cannot read the project's git configuration"):
+        take_snapshot(project)

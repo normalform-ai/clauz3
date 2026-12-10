@@ -31,6 +31,7 @@ from clauz3.sessions.protected import (
     SNAPSHOT_ENV,
     ProtectedPathsChanged,
     Snapshot,
+    environment_problem,
     protected_findings,
 )
 
@@ -143,6 +144,28 @@ def _load_average() -> float | None:
         return None
 
 
+def check_protected_session(protected: Snapshot, roots: list[Path]) -> None:
+    """Refuse a workspace-edit bridge the snapshot cannot back.
+
+    This interpreter must live outside the project, and every trusted root
+    inside the project must be covered by the snapshot (one outside
+    ``cz3tools/``, say ``src/layers/x/trusted``, would be editable).
+    """
+    if problem := environment_problem(protected.project):
+        raise ValueError(f"workspace edit: {problem}")
+    project = protected.project.resolve()
+    for root in roots:
+        real = root.resolve()
+        if real.is_relative_to(project):
+            relative = real.relative_to(project).as_posix()
+            if relative not in protected.entries:
+                raise ValueError(
+                    f"workspace edit: the trusted root {relative} is not a "
+                    "protected path, so the agent could edit it. Install the "
+                    "library under .clauz3/ (clauz3 install) or cz3tools/."
+                )
+
+
 class Runs:
     def __init__(
         self,
@@ -159,6 +182,7 @@ class Runs:
         # The worker's import guard reads it from a private file.
         self.protected_file: str | None = None
         if protected is not None:
+            check_protected_session(protected, roots)
             descriptor, self.protected_file = tempfile.mkstemp(
                 prefix="clauz3-protected-", suffix=".json"
             )
