@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,41 @@ def test_clauz3_policy_check_expect_mismatch_fails() -> None:
         ]
     )
     assert result == 1
+
+
+def test_clauz3_policy_check_selects_asker_rules(
+    tmp_path: Path, capsys: CaptureFixture[str]
+) -> None:
+    policy = tmp_path / "policy.json"
+    policy.write_text(
+        json.dumps(
+            {
+                "imports": {"pol": "cz3tools.email.trusted.contracts"},
+                "rules": [
+                    {
+                        "name": "members: bob only",
+                        "decision": "auto_approved",
+                        "asker": "member",
+                        "when_proven": ["pol.only(['bob@example.com'])"],
+                    }
+                ],
+            }
+        )
+    )
+    args = [
+        "policy-check",
+        str(EMAIL_ROOT / "cases/only_bob_pass.py"),
+        "--policy",
+        str(policy),
+        "--trusted-root",
+        str(TRUSTED_ROOT),
+        "--import-root",
+        str(EMAIL_ROOT),
+    ]
+    assert main([*args, "--asker", "member", "--expect", "auto_approved"]) == 0
+    assert main([*args, "--asker", "bot", "--expect", "ask"]) == 0
+    assert main([*args, "--expect", "ask"]) == 0
+    assert "members: bob only" in capsys.readouterr().out
 
 
 def test_clauz3_prove_fail(capsys: CaptureFixture[str]) -> None:

@@ -435,7 +435,7 @@ class RemoteControl:
 _PUBLIC_PATHS = {"/", "/ui", "/health", SESSION_PATH}
 _PUBLIC_PREFIXES = ("/ui/assets/", "/ui/approval-assets/")
 #: Never reachable on the LAN listener.
-_LOOPBACK_ONLY = ("/ui/login", "/requests")
+_LOOPBACK_ONLY = ("/ui/login", "/requests", "/api/asker")
 
 
 class RemoteGate:

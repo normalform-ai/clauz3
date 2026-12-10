@@ -344,6 +344,10 @@ def create_approval_app(
     # Who asked for the current turn, as the session host attests it with its
     # approver credential (POST /api/asker); stamped on each new request.
     current_asker: dict[str, str] | None = None
+    # Bumped by every POST /api/asker. A request snapshots the asker and this
+    # generation before verification and fails with 409 if the host changed
+    # the asker meanwhile, so work is never attributed to a later turn.
+    asker_generation = 0
 
     def _list_requests_internal() -> list[dict[str, object]]:
         with condition:
@@ -622,8 +626,15 @@ def create_approval_app(
         submission token, so neither it nor its programs can claim an asker.
         ``{"asker": null}`` clears it.
         """
-        nonlocal current_asker
+        nonlocal current_asker, asker_generation
         _check_origin(origin, request)
+        if decision_token is None:
+            # In the shared-token configuration the agent's submission token
+            # is also the approver credential, so it could claim any asker.
+            raise HTTPException(
+                status_code=403,
+                detail="setting the asker requires a distinct decision_token",
+            )
         _check_approver(authorization, session, request.scope)
         raw = payload.get("asker")
         try:
@@ -632,6 +643,7 @@ def create_approval_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         with condition:
             current_asker = asker
+            asker_generation += 1
         return {"asker": asker}
 
     @app.post("/requests")
@@ -646,6 +658,8 @@ def create_approval_app(
         with condition:
             _check_auth(authorization)
             generation = workspace_generation
+            request_asker = current_asker
+            request_asker_generation = asker_generation
             request_profile = profile
             request_policy = policy
             request_layers = authorized_layers
@@ -710,6 +724,8 @@ def create_approval_app(
         with condition:
             if generation != workspace_generation:
                 raise HTTPException(409, "Workspace changed during verification")
+            if request_asker_generation != asker_generation:
+                raise HTTPException(409, "Asker changed during verification")
             previous = records.get(request_id)
             if profile is not None and previous is not None:
                 fields = (
@@ -735,6 +751,10 @@ def create_approval_app(
                     raise HTTPException(
                         409, "verification context changed for a pending request"
                     )
+            if previous is not None and previous.get("asker") != request_asker:
+                # A resubmission belongs to the turn that first asked for it;
+                # it never moves to a later asker or re-runs policy as them.
+                raise HTTPException(409, "request ID already belongs to another asker")
             previous_approval = (
                 previous.get("approval") if previous is not None else None
             )
@@ -749,8 +769,8 @@ def create_approval_app(
             record.pop("approval", None)
             record.pop("auto_decision", None)
             record.pop("asker", None)
-            if current_asker is not None:
-                record["asker"] = dict(current_asker)
+            if request_asker is not None:
+                record["asker"] = dict(request_asker)
             record.pop("library_mock_declarations", None)
             if declarations is not None:
                 record["library_mock_declarations"] = declarations
@@ -846,6 +866,7 @@ def create_approval_app(
                             request_id=request_id,
                             request_payload=record,
                             decision=decision.decision,
+                            asker=request_asker,
                         )
                     record["approval"] = auto_approval
                     record["status"] = _status_for_decision(auto_approval)
@@ -1180,11 +1201,15 @@ def _decision_receipt(
     key = signing_key()
     if key is None:
         return f"local-{request_id}"
+    # The stored record's asker was set by the service (create_request drops
+    # any submitted one), so it is the attested asker.
+    asker = record.get("asker")
     return sign_approval_receipt(
         signing_key_b64=key,
         request_id=request_id,
         request_payload=record,
         decision=decision,
+        asker=asker if isinstance(asker, Mapping) else None,
     )
 
 

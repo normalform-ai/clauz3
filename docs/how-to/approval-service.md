@@ -354,7 +354,8 @@ A host that runs agents for several people (Orca's bots answer their owner,
 members in Slack or Linear, automations and other bots) can tell the service who
 asked for the work that follows. Only the approver credential sets it, so
 neither the agent (which holds the submission token) nor its programs can claim
-an asker:
+an asker. The service refuses `/api/asker` (403) unless it was started with a
+distinct `decision_token`, and the route is loopback-only for remote control:
 
 ```bash
 curl -X POST "$SERVICE/api/asker" -H "Authorization: Bearer $DECISION_TOKEN" \
@@ -368,8 +369,15 @@ request submitted afterwards carries it as `asker` (an `asker` in the submitted
 payload is discarded), the card shows "Asked by Dana (member) via Slack #ops",
 and the signed receipt names it (`clauz3.approvals.receipts.receipt_asker`).
 
+A request keeps the asker it was first submitted under. If the host changes the
+asker while a request is being verified, or a request ID that is already
+recorded is posted again under a different asker, the service answers 409
+rather than attribute the work to the later turn or re-run policy as them.
+
 Policy rules can select on it with `asker`, one kind or a list. A rule with
-`asker` never applies to a request whose asker was not attested:
+`asker` never applies to a request whose asker was not attested, and a rule
+with an unknown key (such as a misspelled `askers`) is refused. Try a rule with
+`clauz3 policy-check --asker member`:
 
 ```json
 {

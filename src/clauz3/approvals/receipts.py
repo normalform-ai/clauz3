@@ -147,11 +147,21 @@ def sign_receipt(
 
 
 def receipt_asker(receipt: str) -> dict[str, object] | None:
-    """The asker a receipt names, unverified (verify it with ``verify_receipt``)."""
+    """The asker a receipt names, unverified (verify it with ``verify_receipt``).
+
+    ``None`` when the receipt names no asker (an unattested request, or a
+    receipt minted before askers existed). A malformed receipt raises
+    ``ReceiptError``, as ``verify_receipt`` does.
+
+    >>> receipt_asker("not-a-receipt")
+    Traceback (most recent call last):
+    ...
+    clauz3.approvals.receipts.ReceiptError: malformed receipt
+    """
 
     parts = receipt.split(".")
     if len(parts) != 3 or parts[0] != _PREFIX:
-        return None
+        raise ReceiptError("malformed receipt")
     asker = _decode_payload(parts[1]).get("asker")
     return dict(asker) if isinstance(asker, dict) else None
 

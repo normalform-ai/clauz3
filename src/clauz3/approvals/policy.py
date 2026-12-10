@@ -55,6 +55,7 @@ _CLAUSE_KEY = {
     Decision.AUTO_APPROVED: "when_proven",
     Decision.AUTO_REJECTED: "unless_proven",
 }
+_RULE_KEYS = {"name", "decision", "reason", "asker", *_CLAUSE_KEY.values()}
 
 
 class ApprovalPolicyError(Exception):
@@ -342,6 +343,13 @@ def _rule_from_dict(item: object) -> Rule:
     name = item.get("name")
     if not isinstance(name, str) or not name:
         raise ApprovalPolicyError("each rule must have a non-empty 'name'")
+    # A misspelled key that narrows a rule (such as 'askers') must not be
+    # ignored: the rule would then apply to every request.
+    unknown = set(item) - _RULE_KEYS
+    if unknown:
+        raise ApprovalPolicyError(
+            f"rule {name!r} has unknown keys: {', '.join(sorted(unknown))}"
+        )
     try:
         decision = parse_decision(item.get("decision"), allowed=AUTO_DECISIONS)
     except UnknownDecisionError as exc:

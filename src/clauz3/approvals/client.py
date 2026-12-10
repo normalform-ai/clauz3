@@ -370,19 +370,18 @@ def _mock_receipt(
     )
 
 
-def _attested_asker(record: Mapping[str, object]) -> Mapping[str, object] | None:
-    asker = record.get("asker")
-    return asker if isinstance(asker, Mapping) else None
-
-
 def sign_approval_receipt(
     *,
     signing_key_b64: str,
     request_id: str,
     request_payload: Mapping[str, object],
     decision: Decision,
+    asker: Mapping[str, object] | None = None,
 ) -> str:
     """Sign an Ed25519 receipt from a stored request record (mock & real service).
+
+    ``asker`` is bound only when the service passes the asker it attested; it is
+    never read from ``request_payload``, which a submitter controls.
 
     Binds the request id, the client-submitted ``program_sha256``, and the
     consent surface (guarantees + coverage) the human saw. The honest runner
@@ -406,7 +405,7 @@ def sign_approval_receipt(
         expires_at=time.time() + DEFAULT_RECEIPT_TTL,
         nonce=secrets.token_hex(16),
         consent_sha256=consent,
-        asker=_attested_asker(request_payload),
+        asker=asker,
     )
 
 
