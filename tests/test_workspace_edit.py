@@ -283,6 +283,21 @@ def test_start_refuses_a_runtime_inside_the_project(
     assert not (project / "started").exists()
 
 
+def test_start_pi_refuses_a_pi_agent_folder_inside_the_project(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from clauz3.sessions import providers
+
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(project / ".pi-agent"))
+    command = [sys.executable, "-P", "-m", "clauz3.sessions.native_adapter", "pi"]
+    monkeypatch.setattr(providers, "command", lambda _name: [*command, "/usr/bin/pi"])
+    monkeypatch.setattr(providers, "check_runtime", lambda *_args: None)
+    assert main(["start", "pi", "--no-browser", "--workspace-edit"]) == 2
+    assert ".pi-agent is inside it" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("relative", [False, True])
 def test_start_pi_refuses_a_pi_runtime_inside_the_project(
     project: Path,
@@ -371,6 +386,8 @@ def test_resume_with_a_damaged_snapshot_is_refused_cleanly(
     capsys.readouterr()
     assert main(["resume", record.stem, "--no-browser"]) == 2
     assert "snapshot is missing or damaged" in capsys.readouterr().err
+
+
 def test_start_pi_hands_its_session_the_editor_rules_and_an_armed_backstop(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

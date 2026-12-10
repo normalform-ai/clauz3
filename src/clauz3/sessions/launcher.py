@@ -757,8 +757,10 @@ def start_session(
                 # Pi and Antigravity, the native CLI it wraps (its last part).
                 *([agent_command[0], agent_command[-1]] if agent_command else []),
                 *([executable] if executable else []),
-                # Restricted Pi runs its SDK under Node.
+                # Restricted Pi runs its SDK under Node and reads its auth and
+                # settings from its agent folder.
                 *([node] if agent == "pi" and (node := shutil.which("node")) else []),
+                *([pi_agent_dir()] if agent == "pi" else []),
             ],
         )
     if tutorial and (not browser_ui or unrestricted):
@@ -981,7 +983,9 @@ def start_session(
                             "tutorial": tutorial,
                             "agent": agent,
                             "unrestricted": unrestricted,
-                            "workspace_edit": editor_rules(cwd, protected_extra)
+                            "workspace_edit": editor_rules(
+                                cwd, protected_extra, snapshot
+                            )
                             if workspace_edit
                             else None,
                             "select_provider": browser_ui,
@@ -1236,6 +1240,11 @@ def start_session(
             # Startup failed before the relay began.
             for fd in relay:
                 os.close(fd)
+
+
+def pi_agent_dir() -> str:
+    """Where Pi reads auth.json and settings.json."""
+    return os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi/agent"))
 
 
 def outside_path(project: Path, path: str) -> str:

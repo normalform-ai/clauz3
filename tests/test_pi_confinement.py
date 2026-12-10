@@ -444,3 +444,25 @@ def test_editor_rules_cover_what_the_snapshot_protects(tmp_path: Path) -> None:
     )
     rules = editor_rules(project)
     assert "src/mydomain" in rules["dirs"]
+
+
+def test_editor_rules_keep_missing_git_paths_as_folders_and_stay_small(
+    tmp_path: Path,
+) -> None:
+    from clauz3.sessions.protected import editor_rules
+
+    project = (tmp_path / "project").resolve()
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    subprocess.run(
+        ["git", "-C", str(project), "config", "core.hooksPath", ".githooks"],
+        check=True,
+    )
+    layers = project / ".clauz3" / "cz3tools" / "big" / "trusted"
+    layers.mkdir(parents=True)
+    for n in range(200):
+        (layers / f"m{n}.py").write_text("")
+    rules = editor_rules(project)
+    assert ".githooks" in rules["dirs"]
+    # Files under a folder rule are not listed one by one.
+    assert not any(path.startswith(".clauz3/") for path in rules["files"])
+    assert len(json.dumps(rules)) < 4000

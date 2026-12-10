@@ -23,6 +23,8 @@ PI_TOOLS = [
     f"mcp__clauz3__{name}"
     for name in ("run", "status", "tools", "libraries", "list_skills", "read_skill")
 ]
+# The largest ACP message line the adapter reads, as the chat host allows.
+MAX_LINE = 2_000_000
 # The Clauz3-owned editor a workspace-edit Pi session adds (workspace_editor.mjs).
 PI_EDITOR_TOOLS = ["read_file", "write_file", "edit_file"]
 
@@ -433,7 +435,8 @@ class NativeAdapter:
 
 async def main() -> None:
     adapter = NativeAdapter(*sys.argv[1:])
-    reader = asyncio.StreamReader()
+    # Session parameters (protected-path rules included) arrive on one line.
+    reader = asyncio.StreamReader(limit=MAX_LINE)
     transport, _ = await asyncio.get_running_loop().connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(reader), sys.stdin
     )

@@ -54,6 +54,13 @@ await refused(read, { path: "src/out/secret.txt" }, /outside the project through
 await refused(write, { path: "src/dangling", content: "x" }, /broken symlink/);
 await refused(write, { path: "src/dangling/x", content: "x" }, /broken symlink/);
 await refused(write, { path: "a\0b", content: "x" }, /file path/);
+// Nested agent instructions and bytecode caches.
+for (const path of ["docs/CLAUDE.md", "src/deep/AGENTS.md", "pkg/__pycache__/x.pyc", "__pycache__/m.pyc"]) {
+  await refused(write, { path, content: "x" }, /protected path/);
+}
+// A configured hooks folder that does not exist yet.
+const hooksRules = { ...rules, dirs: [...rules.dirs, ".githooks"] };
+assert.equal(isProtected(hooksRules, ".githooks/pre-commit"), true);
 // A nested repository's git metadata.
 await refused(write, { path: "vendor/lib/.git/hooks/pre-commit", content: "x" }, /protected path/);
 // File system errors name only the requested path.

@@ -572,12 +572,16 @@ session.
 **Pi.** Pi's native `read`, `edit` and `write` do not confine paths, so a
 workspace-edit Pi session uses a Clauz3-owned editor instead:
 `read_file`, `write_file` and `edit_file` (exact, unique replacement). Each
-path is resolved against the real project folder; a path outside it, by `..`,
-an absolute path or a symlink, or through a broken symlink, is refused, and
+path is resolved against the real project folder; a path outside it (by `..`,
+an absolute path outside it or a symlink) or through a broken symlink is
+refused, and
 writes to a protected path are refused before anything is written. The
 editor's rules cover everything the snapshot protects (including the real
 locations behind symlinks under protected paths) and any path with a `.git`
-component, a nested repository's included. File system errors name only the
+component, a nested repository's included, agent instruction files at any
+depth and top-level bytecode caches. A configured `core.hooksPath` folder is
+refused even before it exists. Pi's agent folder (`PI_CODING_AGENT_DIR`,
+default `~/.pi/agent`) must be outside the project. File system errors name only the
 requested path. The pinned SDK's exact allowlist is the six bridge tools
 plus these three, and the session's ready file must attest exactly those nine
 before the conversation starts. Pi's own tools stay unavailable. A

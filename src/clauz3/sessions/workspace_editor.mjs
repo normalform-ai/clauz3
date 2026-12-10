@@ -30,6 +30,11 @@ export function isProtected(rules, rel) {
   if (rules.dirs.some(d => d === "." || d === "")) return true;
   // Git metadata anywhere, a nested repository's included.
   if (parts.includes(".git")) return true;
+  // Agent instruction files at any depth.
+  const name = parts[parts.length - 1];
+  if ((rules.instructionFiles || []).some(f => name === f.toLowerCase())) return true;
+  // Bytecode caches of top-level modules and packages.
+  if (parts[0] === "__pycache__" || parts[1] === "__pycache__") return true;
   if (rules.dirs.some(d => path === d.toLowerCase() || path.startsWith(d.toLowerCase() + "/"))) {
     return true;
   }

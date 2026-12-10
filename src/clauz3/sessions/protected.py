@@ -175,31 +175,44 @@ def relative_extras(project: Path, paths: Iterable[Path]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(result))
 
 
-def editor_rules(project: Path, extra: Iterable[str] = ()) -> dict[str, list[str]]:
+def editor_rules(
+    project: Path, extra: Iterable[str] = (), snapshot: Snapshot | None = None
+) -> dict[str, list[str]]:
     """What a Clauz3-owned editor must refuse to write, for the Pi editor.
 
-    At least as strict as the snapshot: everything it fingerprints now
-    (including the real locations behind symlinks under protected paths),
-    plus all of ``.git``. Folders cover everything below them; files match
-    exactly; ``moduleSuffixes`` apply at the top level; every top-level
-    folder's ``__init__`` file is refused too. All matching ignores case.
+    At least as strict as ``snapshot`` (taken now if not given): everything
+    it fingerprints that no folder rule already covers (the real locations
+    behind symlinks, case variants, top-level modules), plus all of
+    ``.git``. Extra and git paths are folder rules even when absent, so a
+    ``core.hooksPath`` folder that does not exist yet cannot be created.
+    Folders cover everything below them; files match exactly;
+    ``moduleSuffixes`` apply at the top level; every top-level folder's
+    ``__init__`` file and ``__pycache__``, and ``instructionFiles`` at any
+    depth, are refused too. All matching ignores case.
 
     >>> rules = editor_rules(Path("/nonexistent"), ["policy.yaml"])
-    >>> ".git" in rules["dirs"], "policy.yaml" in rules["files"]
+    >>> ".git" in rules["dirs"], "policy.yaml" in rules["dirs"]
     (True, True)
     """
     extra = tuple(extra)
-    dirs = [".git", *PROTECTED_DIRS]
+    dirs = [".git", *PROTECTED_DIRS, *extra, *git_paths(project)]
     files = [*PROTECTED_FILES]
-    for path in [*extra, *git_paths(project)]:
-        (dirs if (project / path).is_dir() else files).append(path)
-    if project.is_dir():
-        for path, fingerprint in take_snapshot(project, extra).entries.items():
+    if snapshot is None and project.is_dir():
+        snapshot = take_snapshot(project, extra)
+    folders = {folder.casefold() for folder in dirs}
+
+    def covered(path: str) -> bool:
+        parts = path.casefold().split("/")
+        return any("/".join(parts[:n]) in folders for n in range(1, len(parts) + 1))
+
+    for path, fingerprint in (snapshot.entries if snapshot else {}).items():
+        if not covered(path):
             (dirs if fingerprint == "dir" else files).append(path)
     return {
         "dirs": list(dict.fromkeys(dirs)),
         "files": list(dict.fromkeys(files)),
         "moduleSuffixes": list(MODULE_SUFFIXES),
+        "instructionFiles": list(INSTRUCTION_FILES),
     }
 
 
