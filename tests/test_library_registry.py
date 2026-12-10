@@ -274,9 +274,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         _Handler.seen.append(self.headers.get("Authorization"))
         if self.path == "/downgrade":
             # A plain-http target: the fetch must refuse to follow it.
-            host, port = self.server.server_address[:2]
+            port = self.server.server_port  # type: ignore[attr-defined]
             self.send_response(302)
-            self.send_header("Location", f"http://{host!s}:{port}/registry.yaml")
+            self.send_header("Location", f"http://127.0.0.1:{port}/registry.yaml")
             self.end_headers()
             return
         self.send_response(200 if self.path == "/registry.yaml" else 404)
