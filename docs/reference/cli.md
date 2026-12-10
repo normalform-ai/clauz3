@@ -855,7 +855,7 @@ clauz3 policy-check [PROGRAM] --policy POLICY [--target NAME] [--asker KIND] [--
 | `--policy` | _(required)_ | JSON approval policy to evaluate. |
 | `--trusted-root` / `--import-root` | discovered | Roots used to prove the clauses. |
 | `--target` | `main` | Function to evaluate. |
-| `--asker` | _(none)_ | Host-attested asker kind (`owner`, `member`, `automation`, `bot`) for rules that select on `asker`; without it those rules never apply. |
+| `--asker` | _(none)_ | Host-attested asker kind (`owner`, `member`, `automation`, `bot`) for rules that select on `asker`; without it, asker-scoped approval rules never apply and asker-scoped denials always do. |
 | `--expect` | _(none)_ | Exit non-zero unless the decision matches this value. |
 
 See [Approval policies](../todos/approval-policies.md).

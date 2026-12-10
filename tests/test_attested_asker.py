@@ -7,8 +7,10 @@ receipt names it.
 
 import doctest
 import shutil
+import threading
+import time
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -485,3 +487,100 @@ def test_profile_history_records_who_asked(
         "/api/profile", headers={"Authorization": f"Bearer {DECIDE}"}
     ).json()["history"]
     assert [item["record"]["asker"] for item in history] == [DANA]
+
+
+def test_a_waiter_never_takes_another_askers_fresh_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The bot's request waits for a person. A person rejects it; before the
+    # bot's waiter re-reads the record, Dana's agent submits the same program
+    # (same ID), which the members' rule auto-approves as hers. The bot's
+    # waiter must not return Dana's approval for the program a person rejected.
+    rejected = threading.Event()
+    replaced = threading.Event()
+    paused: list[bool] = []
+
+    class Interleaving(threading.Condition):
+        def wait(self, timeout: float | None = None) -> bool:
+            woken = super().wait(timeout)
+            # Only the bot's request waits here (Dana's is auto-approved).
+            if rejected.is_set() and not paused:
+                paused.append(True)
+                # Let Dana's submission take the lock first, as it may.
+                self.release()
+                replaced.wait(60)
+                self.acquire()
+            return woken
+
+    # Only the service's own condition interleaves (not the server's thread pool).
+    monkeypatch.setattr(
+        service_module, "threading", SimpleNamespace(Condition=Interleaving)
+    )
+    signing, _verifying = generate_keypair()
+    monkeypatch.setenv("CLAUZ3_APPROVAL_SIGNING_KEY", signing)
+    api = TestClient(
+        create_approval_app(
+            policy=POLICY,
+            authorized_layers=LAYERS,
+            auth_token=SUBMIT,
+            decision_token=DECIDE,
+            max_wait_seconds=10,
+        )
+    )
+    decide = {"Authorization": f"Bearer {DECIDE}"}
+    assert _set_asker(api, {"kind": "bot"}) == 200
+    outcome: list[int] = []
+    bot = threading.Thread(
+        target=lambda: outcome.append(_post_request(api, "clr_race")), daemon=True
+    )
+    bot.start()
+    for _ in range(100):
+        if api.get("/api/requests/clr_race", headers=decide).status_code == 200:
+            break
+        time.sleep(0.05)
+    assert _set_asker(api, DANA) == 200
+    rejected.set()
+    response = api.post(
+        "/api/requests/clr_race/decision", json={"decision": "rejected"}, headers=decide
+    )
+    assert response.status_code == 200, response.text
+    assert _post_request(api, "clr_race") == 200  # Dana's own: auto-approved
+    replaced.set()
+    bot.join(60)
+    assert outcome == [409]
+
+
+def test_another_askers_submission_still_meets_the_id_check(tmp_path: Path) -> None:
+    # Profile mode: a decided request ID is reused only by the same program;
+    # another asker cannot rebind the ID to a different one.
+    project = tmp_path / "project"
+    shutil.copytree(EMAIL_ROOT / "cz3tools", project / "cz3tools")
+    layer = ApprovedLayer((project / "cz3tools/email/trusted",), (project,))
+    api = TestClient(
+        create_approval_app(
+            profile=ProfileStore(tmp_path / "history.sqlite", project=project),
+            authorized_layers=(layer,),
+            auth_token=SUBMIT,
+            decision_token=DECIDE,
+            max_wait_seconds=0.01,
+        )
+    )
+    roots = {
+        "trusted_roots": [str(layer.trusted_roots[0])],
+        "import_roots": [str(project)],
+    }
+    submit = {"Authorization": f"Bearer {SUBMIT}"}
+    assert _set_asker(api, {"kind": "bot"}) == 200
+    first = _request(request_id="clr_bound", **roots)
+    assert api.post("/api/requests", json=first, headers=submit).status_code == 503
+    assert (
+        api.post(
+            "/api/requests/clr_bound/decision",
+            json={"decision": "rejected"},
+            headers={"Authorization": f"Bearer {DECIDE}"},
+        ).status_code
+        == 200
+    )
+    assert _set_asker(api, DANA) == 200
+    other = {**first, "program": PROGRAM.replace('"hi"', '"other"')}
+    assert api.post("/api/requests", json=other, headers=submit).status_code == 409

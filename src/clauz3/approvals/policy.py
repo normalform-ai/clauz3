@@ -69,8 +69,8 @@ class Rule:
     clauses: tuple[str, ...]  # contract expressions to test for entailment
     reason: str | None = None
     # When set, the rule applies only to requests whose host-attested asker is
-    # one of these kinds (clauz3.approvals.asker); a request without one never
-    # matches it.
+    # one of these kinds (clauz3.approvals.asker). For a request without one, an
+    # approval rule never applies and a denial always does (_asker_applies).
     askers: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:

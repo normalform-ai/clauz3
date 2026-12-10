@@ -436,6 +436,7 @@ def create_approval_app(
         def activate_workspace(project: Path, reset: bool) -> dict[str, str]:
             nonlocal profile, policy, workspace_project
             nonlocal authorized_layers, auth_token, workspace_generation
+            nonlocal current_asker, asker_generation
             next_policy = initial_policy if project == initial_project else None
             next_profile = (
                 None if next_policy else ProfileStore(profile_path, project=project)
@@ -447,6 +448,9 @@ def create_approval_app(
                     ).clear()
                 workspace_generation += 1
                 auth_token = secrets.token_urlsafe(32)
+                # A new project starts unattested, like its records and tokens.
+                current_asker = None
+                asker_generation += 1
                 profile, policy = next_profile, next_policy
                 workspace_project = project
                 authorized_layers = ()
@@ -736,18 +740,13 @@ def create_approval_app(
             if request_asker_generation != asker_generation:
                 raise HTTPException(409, "Asker changed during verification")
             previous = records.get(request_id)
-            if previous is not None and previous.get("asker") != request_asker:
-                if not previous.get("approval"):
-                    # A pending request belongs to the turn that asked for it:
-                    # it never moves to a later asker or re-runs policy as them.
-                    raise HTTPException(
-                        409, "request ID already belongs to another asker"
-                    )
-                # Request IDs are program hashes, so another asker running the
-                # same program reuses a decided request's ID. That is their own
-                # new submission: nothing of the earlier decision carries over,
-                # and policy and remembered rules are consulted as them.
-                previous = None
+            other_asker = (
+                previous is not None and previous.get("asker") != request_asker
+            )
+            if other_asker and previous is not None and not previous.get("approval"):
+                # A pending request belongs to the turn that asked for it: it
+                # never moves to a later asker or re-runs policy as them.
+                raise HTTPException(409, "request ID already belongs to another asker")
             if profile is not None and previous is not None:
                 fields = (
                     "program",
@@ -772,6 +771,12 @@ def create_approval_app(
                     raise HTTPException(
                         409, "verification context changed for a pending request"
                     )
+            if other_asker:
+                # Request IDs are program hashes, so another asker running the
+                # same program reuses a decided request's ID. That is their own
+                # new submission: nothing of the earlier decision carries over,
+                # and policy and remembered rules are consulted as them.
+                previous = None
             previous_approval = (
                 previous.get("approval") if previous is not None else None
             )
@@ -946,6 +951,12 @@ def create_approval_app(
                     raise HTTPException(
                         status_code=409,
                         detail="request superseded by a different authorized layer",
+                    )
+                if records[request_id].get("asker") != request_asker:
+                    # Another asker's fresh submission of the same program
+                    # replaced this one: its decision is not this request's.
+                    raise HTTPException(
+                        status_code=409, detail="request superseded by another asker"
                     )
                 approval = (record if profile is not None else records[request_id]).get(
                     "approval"
