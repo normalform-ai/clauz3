@@ -472,8 +472,9 @@ def format_libraries(records: list[LibraryRecord]) -> str:
             lines.append(f"  Source: {record['url']}")
         if record["origin"] != record["source"]:
             lines.append(f"  Stored from: {record['origin']}")
-        if record["accreditation"]:
-            lines.append(f"  Registry: {record['accreditation']}")
+        # .get keeps records built by embedders before these keys existed working.
+        if accreditation := record.get("accreditation"):
+            lines.append(f"  Registry: {accreditation}")
         lines.append(f"  Install: {record['install_command']}")
         lines.extend(f"  Warning: {warning}" for warning in record["warnings"])
         lines.extend(f"  Problem: {problem}" for problem in record["problems"])

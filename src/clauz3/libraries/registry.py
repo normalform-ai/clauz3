@@ -172,13 +172,34 @@ def _local_path(url: str) -> Path | None:
     return None
 
 
+class _HttpsRedirectsOnly(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to another https URL, never a downgrade."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if urlparse(newurl).scheme != "https":
+            return None  # urllib then raises HTTPError, an OSError
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _download(url: str) -> str | None:
     """The registry text at ``url``, or ``None`` when it cannot be fetched.
 
     The registry repository is public, so the request carries no credentials.
+    A redirect away from https counts as a failure.
     """
+    opener = urllib.request.build_opener(_HttpsRedirectsOnly)
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:  # noqa: S310
+        with opener.open(url, timeout=TIMEOUT) as response:
+            if urlparse(response.url).scheme != urlparse(url).scheme:
+                return None
             body: bytes = response.read(MAX_METADATA_BYTES + 1)
         return body.decode("utf-8")
     except (OSError, http.client.HTTPException, UnicodeDecodeError):
@@ -215,7 +236,7 @@ def registry_entries(
     if path is not None:
         if not path.is_file():
             raise ManifestError(f"CLAUZ3_REGISTRY_URL names no file: {path}")
-        return parse_registry(path.read_text(), str(path))
+        return parse_registry(path.read_text(encoding="utf-8"), str(path))
     if urlparse(url).scheme != "https":
         raise ManifestError(f"CLAUZ3_REGISTRY_URL must be https, file or a path: {url}")
     key = sha256(url.encode()).hexdigest()[:16]
@@ -224,12 +245,27 @@ def registry_entries(
     now = time.time()
 
     def cached() -> list[RegistryEntry] | None:
+        # The cache is always UTF-8, whatever the locale (cp1252 on Windows).
         if not cache.is_file():
             return None
-        return _parsed_or_none(cache.read_text(), str(cache))
+        try:
+            text = cache.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            warnings.warn(
+                f"ignoring the shared registry: {cache} is not UTF-8",
+                RegistryWarning,
+                2,
+            )
+            return None
+        return _parsed_or_none(text, str(cache))
 
-    if not fetch or (cache.is_file() and now - cache.stat().st_mtime < MAX_AGE):
+    if not fetch:
         return cached()
+    # A fresh but unparseable copy (say, after an upgrade tightened
+    # validation) counts as absent, so a valid remote copy is fetched.
+    fresh = cache.is_file() and now - cache.stat().st_mtime < MAX_AGE
+    if fresh and (entries := cached()) is not None:
+        return entries
     if failed.is_file() and now - failed.stat().st_mtime < RETRY_AFTER:
         return cached()
     text = _download(url)
@@ -241,7 +277,7 @@ def registry_entries(
     def store() -> None:
         failed.unlink(missing_ok=True)
         temporary = cache.with_suffix(f".{uuid4().hex}.tmp")
-        temporary.write_text(text)
+        temporary.write_text(text, encoding="utf-8")
         temporary.replace(cache)
 
     _write_cache(cache_dir, store)

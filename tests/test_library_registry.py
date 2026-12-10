@@ -7,14 +7,14 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 
 from clauz3.cli import main
 from clauz3.libraries import registry
 from clauz3.libraries.discovery import catalog
-from clauz3.libraries.manifest import ManifestError
+from clauz3.libraries.manifest import MAX_METADATA_BYTES, ManifestError
 from clauz3.libraries.workspace import WorkspaceLibraries
 
 BUILT_IN = "gh:normalform-ai/clauz3-tools-autolabs"
@@ -272,6 +272,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         _Handler.seen.append(self.headers.get("Authorization"))
+        if self.path == "/downgrade":
+            # A plain-http target: the fetch must refuse to follow it.
+            host, port = self.server.server_address[:2]
+            self.send_response(302)
+            self.send_header("Location", f"http://{host!s}:{port}/registry.yaml")
+            self.end_headers()
+            return
         self.send_response(200 if self.path == "/registry.yaml" else 404)
         self.end_headers()
         if self.path == "/registry.yaml":
@@ -328,3 +335,80 @@ def test_only_listing_fetches(
     os.utime(cache, (stale, stale))
     assert "gh:normalform-ai/clauz3-tools-home" in {lib.source for lib in catalog()}
     assert len(fetched) == 1
+
+
+def test_download_refuses_a_redirect_to_plain_http(server: str) -> None:
+    assert registry._download(f"{server}/downgrade") is None
+    assert len(_Handler.seen) == 1, "the http target is never requested"
+
+
+UNICODE = SHARED + "# 合格 ✓ — beyond cp1252\n"
+
+
+def test_cache_is_utf8_whatever_the_locale(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Simulate Windows: text files default to cp1252 unless UTF-8 is explicit."""
+    real_write, real_read = Path.write_text, Path.read_text
+
+    def write_text(
+        self: Path, data: str, encoding: str | None = None, **kw: Any
+    ) -> int:
+        return real_write(self, data, encoding=encoding or "cp1252", **kw)
+
+    def read_text(self: Path, encoding: str | None = None, **kw: Any) -> str:
+        return real_read(self, encoding=encoding or "cp1252", **kw)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: UNICODE)
+    assert "gh:normalform-ai/clauz3-tools-home" in repository_sources()
+    [cache] = (isolated_store / "catalog").glob("registry-*.yaml")
+    assert cache.read_bytes().decode("utf-8") == UNICODE
+    monkeypatch.setattr(registry, "_download", lambda url: None)
+    assert "gh:normalform-ai/clauz3-tools-home" in {lib.source for lib in catalog()}
+
+
+def test_undecodable_cache_warns_and_falls_back(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    [cache] = (isolated_store / "catalog").glob("registry-*.yaml")
+    cache.write_bytes(SHARED.encode() + b"# \x93cp1252 quotes\x94\n")
+    with pytest.warns(registry.RegistryWarning, match="not UTF-8"):
+        assert BUILT_IN in {lib.source for lib in catalog()}
+
+
+def test_fresh_but_malformed_cache_is_refetched(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    [cache] = (isolated_store / "catalog").glob("registry-*.yaml")
+    cache.write_text("schema_version: 2\n", encoding="utf-8")  # fresh mtime
+    fetched: list[str] = []
+
+    def download(url: str) -> str:
+        fetched.append(url)
+        return SHARED
+
+    monkeypatch.setattr(registry, "_download", download)
+    with pytest.warns(registry.RegistryWarning):
+        assert "gh:normalform-ai/clauz3-tools-home" in repository_sources()
+    assert len(fetched) == 1
+    assert cache.read_text(encoding="utf-8") == SHARED
+
+
+def test_oversized_registry_is_refused(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    padding = "# " + "x" * MAX_METADATA_BYTES + "\n"
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED + padding)
+    with pytest.warns(registry.RegistryWarning, match="too large"):
+        assert repository_sources() == {BUILT_IN: ("", "")}
+    assert not list((isolated_store / "catalog").glob("registry-*.yaml"))
