@@ -9,6 +9,7 @@ counterexample never carries an invalid code point.
 
 from __future__ import annotations
 
+import doctest
 import textwrap
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from clauz3._vendor.deal_solver._proxies._row import (
     z3_datatype_for_row,
 )
 from clauz3._vendor.deal_solver._strings import string_sort, string_val
+from clauz3._vendor.deal_solver._theorem import Constraint, Theorem
 from clauz3.prover import prove_text
 
 EFFECTS = """
@@ -49,6 +51,12 @@ def one() -> str:
 @clauz3.mock
 def rec() -> Rec:
     return Rec(kind="released", text="")
+
+
+@clauz3.trusted
+@clauz3.mock
+def items() -> list[Rec]:
+    return []
 
 
 @clauz3.trusted
@@ -91,7 +99,8 @@ def _prove(tmp_path: Path, body: str, guarantee: str = "") -> Proof:
     decorator = f"@clauz3.guarantee(contracts.{guarantee})\n" if guarantee else ""
     program = (
         f"import clauz3\nfrom {pkg} import contracts\n"
-        f"from {pkg}.effects import one, rec, send\n\n{decorator}def main() -> None:\n"
+        f"from {pkg}.effects import items, one, rec, send\n\n"
+        f"{decorator}def main() -> None:\n"
         + textwrap.indent(textwrap.dedent(body), "    ")
     )
     results = prove_text(
@@ -172,3 +181,65 @@ def test_lazy_domain_holds_reads_rows_and_query_results() -> None:
     # Too many rows to decode: undecided, so the caller uses the solver.
     assert not lazy_domain_holds(query, _model_of(length == 10_000))
     assert string_sort() == left.range()
+
+
+@pytest.fixture
+def lazy_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], bool]]:
+    """Record each ``_prove_lazily`` call: the lazy schemas, and if it decided."""
+    calls: list[tuple[list[str], bool]] = []
+    original = Theorem._prove_lazily
+
+    def recording(self: Theorem, constraint: Constraint) -> Proof | None:
+        proof = original(self, constraint)
+        kinds = [type(domain.value).__name__ for domain in self._lazy_domains]
+        calls.append((kinds, proof is not None))
+        return proof
+
+    monkeypatch.setattr(Theorem, "_prove_lazily", recording)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("send(rec().text)\n", Conclusion.FAIL),
+        ('r = rec()\nif r.kind == "released":\n    send("x")\n', Conclusion.OK),
+    ],
+)
+def test_top_level_row_domains_are_decided_without_the_quantifier(
+    tmp_path: Path,
+    lazy_calls: list[tuple[list[str], bool]],
+    body: str,
+    expected: Conclusion,
+) -> None:
+    """Load-bearing: the relaxed check, not the fallback, settles the guarantee."""
+    proof = _prove(tmp_path, body, 'only("x")')
+    assert proof.conclusion is expected, proof
+    assert lazy_calls, "no obligation went through the lazy check"
+    kinds, decided = lazy_calls[-1]
+    assert "RowSort" in kinds
+    assert decided
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'if one() == "a":\n    send(rec().text)\n',
+        "for item in items():\n    send(rec().text)\n",
+    ],
+)
+def test_branch_and_loop_domains_stay_eager(
+    tmp_path: Path, lazy_calls: list[tuple[list[str], bool]], body: str
+) -> None:
+    """A row domain added under a branch or loop is rewritten, so never lazy."""
+    proof = _prove(tmp_path, body, 'only("x")')
+    assert proof.conclusion is Conclusion.FAIL, proof
+    assert all("RowSort" not in kinds for kinds, _ in lazy_calls)
+
+
+def test_domains_doctests_run() -> None:
+    from clauz3._vendor.deal_solver import _domains
+
+    result = doctest.testmod(_domains)
+    assert result.attempted > 0
+    assert result.failed == 0

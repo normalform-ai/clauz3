@@ -11,7 +11,7 @@ from clauz3.diagnostics import proof as proof_monitor
 
 from ._annotations import ann2type
 from ._cached_property import cached_property
-from ._context import Context
+from ._context import Context, LazyDomain
 from ._counterexamples import sequence_counterexample
 from ._domains import add_value_domain, lazy_domain_holds
 from ._eval_contracts import Contract, Contracts, eval_contracts
@@ -228,24 +228,19 @@ class Theorem:
             descr = exc.name
             if exc.message:
                 descr += ': {}'.format(exc.message)
-            yield Constraint(
-                description=descr,
-                **self._conditions(given=assumptions, expected=exc.cond),
-            )
+            yield self._constraint(descr, given=assumptions, expected=exc.cond)
         for constraint in self._context.expected:
-            yield Constraint(
-                description='assertion',
+            yield self._constraint(
+                'assertion',
+                given=assumptions,
+                expected=constraint.m_not(ctx=self._context),
                 details=proof_monitor.details(constraint.expr),
-                **self._conditions(
-                    given=assumptions, expected=constraint.m_not(ctx=self._context),
-                ),
             )
         for constraint in contracts.post:
-            yield Constraint(
-                description='post-condition',
-                **self._conditions(
-                    given=assumptions, expected=constraint.m_not(ctx=self._context),
-                ),
+            yield self._constraint(
+                'post-condition',
+                given=assumptions,
+                expected=constraint.m_not(ctx=self._context),
             )
         try:
             for guarantee in self.get_guarantees(self._func):
@@ -260,29 +255,40 @@ class Theorem:
                         guarantee.as_string(),
                     )
                 constraint = value.m_bool(ctx=self._context)
-                yield Constraint(
-                    description='guarantee',
+                yield self._constraint(
+                    'guarantee',
+                    given=assumptions,
+                    expected=constraint.m_not(ctx=self._context),
                     details=(
                         {**proof_monitor.location(guarantee), 'predicate': guarantee.as_string()[:300]}
                         if proof_monitor.active() else None
-                    ),
-                    **self._conditions(
-                        given=assumptions, expected=constraint.m_not(ctx=self._context),
                     ),
                 )
         except UnsupportedError as exc:
             exc.phase = 'guarantee expression'
             raise
 
-    def _conditions(self, given: BoolSort, expected: BoolSort) -> dict[str, BoolSort | None]:
-        """The constraint's condition, and the same without lazy domains."""
+    def _constraint(
+        self,
+        description: str,
+        *,
+        given: BoolSort,
+        expected: BoolSort,
+        details: dict[str, object] | None = None,
+    ) -> Constraint:
+        """A constraint, with its condition also built without lazy domains."""
         relaxed = None
         if self._lazy_domains:
             relaxed = self._imply(given=self._relaxed_assumptions, expected=expected)
-        return {'condition': self._imply(given=given, expected=expected), 'relaxed': relaxed}
+        return Constraint(
+            condition=self._imply(given=given, expected=expected),
+            description=description,
+            details=details,
+            relaxed=relaxed,
+        )
 
     @cached_property
-    def _lazy_domains(self) -> list:
+    def _lazy_domains(self) -> list[LazyDomain]:
         """The lazily checked domains that are top-level assumption terms.
 
         A generated Unicode domain over a fresh string, row or query result is
@@ -487,11 +493,17 @@ class Theorem:
             if has_quantifier and term.get_id() not in lazy
         ]
         if lazy:
-            solver.add(*eager)
-            eager = []
-            result = solver.check()
-            if result == z3.unsat:
-                return self._vacuous_proof()
+            if eager or not plain_terms:
+                solver.add(*eager)
+                eager = []
+                if proof_monitor.active():
+                    solver.set('timeout', proof_monitor.solver_timeout_ms(int(timeout * 1000)))
+                result = solver.check()
+                if result == z3.unsat:
+                    return self._vacuous_proof()
+            else:
+                # The plain check just returned sat on exactly these terms.
+                result = z3.sat
             if result == z3.sat and self._lazy_domains_hold(solver.model()):
                 return None
         solver.add(*eager, *[

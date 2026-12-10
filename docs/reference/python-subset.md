@@ -519,6 +519,11 @@ every string those domains bound and finds each code point at most
 U+10FFFF, which is exactly what the domains state. Any other outcome
 (`unknown`, an invalid code point, a query result of more than 1,000 rows)
 falls back to the complete check, so no conclusion depends on the shortcut.
+The relaxed check runs for at most 2 s, so an obligation it cannot decide
+can now take up to 2 s longer than the solver timeout before falling back.
+Only domains that reach the assumptions unchanged are lazy: one added under
+a branch or inside a loop body is rewritten on the way and stays in every
+check.
 The vacuity check uses the same rule: a model of the other assumptions
 whose strings decode as valid Unicode shows they are satisfiable. Z3 can
 take a long time to satisfy a domain quantifier, and Z3 5.x markedly so
