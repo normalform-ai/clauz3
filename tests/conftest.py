@@ -101,6 +101,12 @@ def dependent_library(
 
 
 @pytest.fixture(autouse=True)
+def _no_shared_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read only the built-in registry; tests never fetch the shared one."""
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "off")
+
+
+@pytest.fixture(autouse=True)
 def _no_chat_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never start an installed chat bridge from tests, whatever is configured."""
     monkeypatch.delenv("CLAUZ3_BRIDGES", raising=False)

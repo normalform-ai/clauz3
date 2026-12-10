@@ -27,6 +27,7 @@ from clauz3.libraries.manifest import (
     requirement_summaries,
     source_package,
 )
+from clauz3.libraries.registry import registry_entries
 
 #: Libraries whose tools a newer bundled library now provides. Their copies
 #: define effects with the same names, so they cannot be proved beside it.
@@ -102,6 +103,9 @@ class Library:
     manifests: tuple[dict[str, Any], ...] = ()
     #: Problems found without running the library, such as a legacy layout.
     warnings: tuple[str, ...] = ()
+    #: The ref the shared registry pins, and its accreditation record there.
+    ref: str = ""
+    accreditation: str = ""
 
 
 class LibraryRecord(TypedDict):
@@ -119,6 +123,8 @@ class LibraryRecord(TypedDict):
     manifests: list[dict[str, Any]]
     warnings: list[str]
     problems: list[str]
+    ref: str
+    accreditation: str
 
 
 def global_library_root() -> Path:
@@ -190,6 +196,12 @@ def cache_library(
 
 
 def catalog() -> list[Library]:
+    """Bundled libraries plus the shared registry's sources.
+
+    The ``gh:`` sources come from the shared registry when it can be read
+    (:mod:`clauz3.libraries.registry`), with each entry's pinned ref and
+    accreditation, and otherwise from the built-in ``library_registry.yaml``.
+    """
     registry = load_yaml(
         (files("clauz3") / "library_registry.yaml").read_text(), "library registry"
     )
@@ -201,6 +213,13 @@ def catalog() -> list[Library]:
         or len(set(sources)) != len(sources)
     ):
         raise ManifestError("library registry must contain a unique list of sources")
+    shared = {
+        entry.source: entry
+        for entry in registry_entries(global_library_root() / "catalog") or []
+    }
+    if shared:
+        bundled = [source for source in sources if source.startswith("stdlib:")]
+        sources = [*bundled, *(s for s in shared if s not in bundled)]
     result = []
     for source in sources:
         if source.startswith("stdlib:"):
@@ -253,7 +272,16 @@ def catalog() -> list[Library]:
                     ),
                 )
             )
-    return result
+    return [
+        replace(
+            lib,
+            ref=shared[lib.source].ref,
+            accreditation=shared[lib.source].accreditation,
+        )
+        if lib.source in shared
+        else lib
+        for lib in result
+    ]
 
 
 def installed_libraries(project: Path) -> list[Library]:
@@ -405,12 +433,15 @@ def library_records(
             "visibility": library.visibility,
             "installed": bool(library.domains)
             and all(domain in installed for domain in library.domains),
-            "install_command": f"clauz3 install {library.source}",
+            "install_command": f"clauz3 install {library.source}"
+            + (f"@{library.ref}" if library.ref else ""),
             "origin": library.origin or library.source,
             "title": library.title or ", ".join(library.domains) or library.source,
             "manifests": list(library.manifests),
             "warnings": list(library.warnings),
             "problems": [problems[d] for d in library.domains if d in problems],
+            "ref": library.ref,
+            "accreditation": library.accreditation,
         }
         result.append(record)
     return result
@@ -432,6 +463,8 @@ def format_libraries(records: list[LibraryRecord]) -> str:
             lines.append(f"  Source: {record['url']}")
         if record["origin"] != record["source"]:
             lines.append(f"  Stored from: {record['origin']}")
+        if record["accreditation"]:
+            lines.append(f"  Registry: {record['accreditation']}")
         lines.append(f"  Install: {record['install_command']}")
         lines.extend(f"  Warning: {warning}" for warning in record["warnings"])
         lines.extend(f"  Problem: {problem}" for problem in record["problems"])

@@ -1,0 +1,159 @@
+"""The shared registry: read without cloning, with a built-in fallback."""
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from clauz3.cli import main
+from clauz3.libraries import registry
+from clauz3.libraries.discovery import catalog
+from clauz3.libraries.manifest import ManifestError
+
+BUILT_IN = "gh:normalform-ai/clauz3-tools-autolabs"
+SHARED = """\
+schema_version: 1
+libraries:
+- name: clauz3-tools-home
+  source: gh:normalform-ai/clauz3-tools-home
+  ref: f9b84875becfb4b5d70bd71b962c14886a111978
+  visibility: private
+  clauz3: 0.3.1
+  domains: [home/hue, home/sonos]
+  accreditation:
+    status: accredited
+    clauz3: 0.3.1
+    date: '2026-12-09'
+    commit: f9b84875becfb4b5d70bd71b962c14886a111978
+    runner: ci
+- name: clauz3-tools-slack
+  source: gh:normalform-ai/clauz3-tools-slack
+  ref: v1.0.0
+  visibility: private
+  clauz3: 0.3.1
+"""
+
+
+@pytest.fixture(autouse=True)
+def isolated_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    store = tmp_path / "user data"
+    monkeypatch.setenv("CLAUZ3_HOME", str(store))
+    monkeypatch.chdir(tmp_path)
+    return store
+
+
+@pytest.fixture
+def shared_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "registry.yaml"
+    path.write_text(SHARED)
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", str(path))
+    return path
+
+
+def no_clone(source: str) -> Path:
+    raise AssertionError("listing must not clone repositories")
+
+
+def repository_sources() -> dict[str, tuple[str, str]]:
+    return {
+        lib.source: (lib.ref, lib.accreditation)
+        for lib in catalog()
+        if lib.visibility == "repository"
+    }
+
+
+def test_disabled_registry_uses_built_in_sources() -> None:
+    assert repository_sources() == {BUILT_IN: ("", "")}
+
+
+def test_shared_registry_replaces_built_in_sources(shared_file: Path) -> None:
+    assert repository_sources() == {
+        "gh:normalform-ai/clauz3-tools-home": (
+            "f9b84875becfb4b5d70bd71b962c14886a111978",
+            "accredited against clauz3 0.3.1 on 2026-12-09",
+        ),
+        "gh:normalform-ai/clauz3-tools-slack": ("v1.0.0", "not yet accredited"),
+    }
+    assert any(lib.source == "stdlib:filesystem" for lib in catalog())
+
+
+def test_listing_shows_accreditation_without_cloning(
+    shared_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("clauz3.libraries.install.resolve_remote_source", no_clone)
+    assert main(["libraries", "home"]) == 0
+    out = capsys.readouterr().out
+    assert "Registry: accredited against clauz3 0.3.1 on 2026-12-09" in out
+    assert (
+        "Install: clauz3 install gh:normalform-ai/clauz3-tools-home"
+        "@f9b84875becfb4b5d70bd71b962c14886a111978"
+    ) in out
+    assert main(["libraries", "slack", "--json"]) == 0
+    [record] = json.loads(capsys.readouterr().out)
+    assert record["ref"] == "v1.0.0"
+    assert record["accreditation"] == "not yet accredited"
+
+
+def test_unreachable_registry_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: None)
+    assert repository_sources() == {BUILT_IN: ("", "")}
+
+
+def test_fetched_registry_is_cached_and_reused_offline(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    fetched: list[str] = []
+
+    def download(url: str) -> str:
+        fetched.append(url)
+        return SHARED
+
+    monkeypatch.setattr(registry, "_download", download)
+    assert "gh:normalform-ai/clauz3-tools-home" in repository_sources()
+    assert "gh:normalform-ai/clauz3-tools-home" in repository_sources()
+    assert len(fetched) == 1, "a fresh cached copy is reused"
+
+    [cache] = (isolated_store / "catalog").glob("registry-*.yaml")
+    stale = time.time() - registry.MAX_AGE - 1
+    os.utime(cache, (stale, stale))
+    monkeypatch.setattr(registry, "_download", lambda url: None)
+    assert "gh:normalform-ai/clauz3-tools-home" in repository_sources()
+
+
+def test_missing_local_registry_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", f"file://{tmp_path}/absent.yaml")
+    assert repository_sources() == {BUILT_IN: ("", "")}
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("libraries: []\n", "schema_version 1"),
+        ("schema_version: 1\nlibraries:\n- source: gh:a/b\n", "source, ref"),
+        (
+            "schema_version: 1\nlibraries:\n"
+            "- {source: 'stdlib:git', ref: x, visibility: public}\n",
+            "gh:org/repo",
+        ),
+    ],
+)
+def test_malformed_registry_is_an_error(
+    shared_file: Path, text: str, message: str
+) -> None:
+    shared_file.write_text(text)
+    with pytest.raises(ManifestError, match=message):
+        catalog()
+
+
+def test_registry_url_must_be_https(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "http://example.com/registry.yaml")
+    with pytest.raises(ManifestError, match="must be https"):
+        catalog()
