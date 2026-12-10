@@ -86,7 +86,14 @@ def test_undecided_quantified_pass_does_not_claim_vacuity(
                 return z3.unknown
             return self.solver.check()
 
+        def model(self) -> z3.ModelRef:
+            return self.solver.model()
+
     monkeypatch.setattr(z3, "Solver", UnknownQuantifiedSolver)
+    # The argument's Unicode domain is lazy, and a model that decodes as valid
+    # Unicode would settle satisfiability before the quantified query. Force
+    # the fallback so the undecided quantified query is the one exercised.
+    monkeypatch.setattr(type(theorem), "_lazy_domains_hold", lambda self, model: False)
 
     with (
         proof.monitoring(proof.Monitor(time.process_time() + 0.5, lambda _: None))
@@ -127,3 +134,40 @@ def test_domain_of_a_derived_expression_is_not_assumed_satisfiable() -> None:
     invalid = StrSort(z3.Unit(z3.BitVecVal(0x110000, 21)))
     add_value_domain(invalid, ctx=theorem._context)
     assert theorem.prove().conclusion is Conclusion.VACUOUS
+
+
+def test_a_valid_unicode_model_settles_vacuity_without_the_quantified_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lazy domain check: a model of the rest whose strings decode is enough."""
+    theorem = next(
+        AgentTheorem.from_text(
+            "import deal\n@deal.pre(lambda value: len(value) == 1)\n"
+            "def main(value: str) -> None:\n    assert True\n"
+        )
+    )
+    original_solver = z3.Solver
+    quantified_checks: list[bool] = []
+
+    class RecordingSolver:
+        def __init__(self, *, ctx: z3.Context | None = None) -> None:
+            self.solver = original_solver(ctx=ctx)
+            self.terms: list[z3.ExprRef] = []
+
+        def set(self, name: str, value: int) -> None:
+            self.solver.set(name, value)
+
+        def add(self, *terms: z3.ExprRef) -> None:
+            self.terms.extend(terms)
+            self.solver.add(*terms)
+
+        def check(self) -> z3.CheckSatResult:
+            quantified_checks.append(any(_has_quantifier(t) for t in self.terms))
+            return self.solver.check()
+
+        def model(self) -> z3.ModelRef:
+            return self.solver.model()
+
+    monkeypatch.setattr(z3, "Solver", RecordingSolver)
+    assert theorem._check_assumptions() is None
+    assert quantified_checks and not any(quantified_checks)

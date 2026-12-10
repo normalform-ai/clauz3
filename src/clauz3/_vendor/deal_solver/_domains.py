@@ -17,10 +17,14 @@ if typing.TYPE_CHECKING:
 
 def add_value_domain(value: ProxySort, *, ctx: Context) -> None:
     """Constrain a newly materialized value to Python's represented domain."""
+    from ._context import LazyDomain
+
     condition = value_domain(value)
     if not z3.is_true(condition):
         domain = BoolSort(condition)
         ctx.given.add(domain)
+        if isinstance(value, (StrSort, RowSort, QueryResultSort)):
+            ctx.lazy_domains.add(LazyDomain(term=domain, value=value))
         # Only free input symbols have an independent domain witness. A
         # domain on a derived expression can itself be contradictory.
         if z3.is_const(value.expr) and value.expr.decl().kind() == z3.Z3_OP_UNINTERPRETED:
@@ -100,3 +104,84 @@ def _code_point_at(text: z3.SeqRef, index: z3.ArithRef) -> z3.BoolRef:
         z3.And(index >= 0, index < z3.Length(text)),
         z3.ULE(text[index], z3.BitVecVal(0x10FFFF, 21, ctx=text.ctx)),
     )
+
+
+#: A model's query result longer than this is not decoded row by row; the
+#: theorem then checks the domain with the solver instead.
+MAX_LAZY_ROWS = 1_000
+
+#: The largest Unicode code point; ``string_domain`` bounds every element by it.
+MAX_CODE_POINT = 0x10FFFF
+
+
+def lazy_domain_holds(value: ProxySort, model: z3.ModelRef) -> bool:
+    """Whether ``value_domain(value)`` is true in ``model``, decided by decoding.
+
+    Only a ``True`` answer is relied on: it means every string the domain
+    bounds has, in the model, a concrete value whose code points are all at
+    most U+10FFFF, which is exactly what the domain's quantifier states. Any
+    value the model does not make concrete, or a query result too long to
+    decode, answers ``False`` and the caller falls back to the solver.
+
+    >>> from clauz3._vendor.deal_solver._strings import string_sort
+    >>> s = z3.Const('s', string_sort())
+    >>> solver = z3.Solver()
+    >>> solver.add(s == z3.Unit(z3.BitVecVal(0x41, 21)))
+    >>> solver.check() == z3.sat and lazy_domain_holds(StrSort(s), solver.model())
+    True
+    >>> solver = z3.Solver()
+    >>> solver.add(s == z3.Unit(z3.BitVecVal(0x110000, 21)))
+    >>> solver.check() == z3.sat and lazy_domain_holds(StrSort(s), solver.model())
+    False
+    """
+    texts = _bounded_strings(value, model)
+    if texts is None:
+        return False
+    return all(
+        _code_points_valid(model.eval(text, model_completion=True)) for text in texts
+    )
+
+
+def _bounded_strings(value: ProxySort, model: z3.ModelRef) -> list[z3.SeqRef] | None:
+    """The string terms ``value_domain(value)`` bounds, or None if undecidable."""
+    if isinstance(value, StrSort):
+        return [value.expr]
+    if isinstance(value, RowSort):
+        return _row_strings(value.expr, value.schema)
+    if isinstance(value, QueryResultSort):
+        length = model.eval(value.length_expr, model_completion=True)
+        if not z3.is_int_value(length) or length.as_long() > MAX_LAZY_ROWS:
+            return None
+        return [
+            text
+            for index in range(length.as_long())
+            for text in _row_strings(value.array_expr[index], value.row_schema)
+        ]
+    return None
+
+
+def _row_strings(expr: z3.ExprRef, schema: type) -> list[z3.SeqRef]:
+    datatype = z3_datatype_for_row(schema)
+    return [
+        datatype.accessor(0, index)(expr)
+        for index, field_type in enumerate(schema.__annotations__.values())
+        if field_type is str
+    ]
+
+
+def _code_points_valid(text: z3.ExprRef) -> bool:
+    """Whether a concrete sequence's elements are all Unicode code points."""
+    pending = [z3.simplify(text)]
+    while pending:
+        node = pending.pop()
+        if z3.is_app_of(node, z3.Z3_OP_SEQ_EMPTY):
+            continue
+        if z3.is_app_of(node, z3.Z3_OP_SEQ_CONCAT):
+            pending.extend(node.children())
+            continue
+        if not z3.is_app_of(node, z3.Z3_OP_SEQ_UNIT):
+            return False
+        point = node.arg(0)
+        if not z3.is_bv_value(point) or point.as_long() > MAX_CODE_POINT:
+            return False
+    return True
