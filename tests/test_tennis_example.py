@@ -10,10 +10,12 @@ encoding, the run-time behaviour, and that a program cannot forge a slot.
 import doctest
 import importlib.util
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+import z3
 
 from clauz3._vendor.deal_solver import Conclusion, _eval_stmt
 from clauz3.imports_policy import build_policy
@@ -27,18 +29,25 @@ PASS = TENNIS / "cases" / "weekly_booking_pass.py"
 EFFECTS = "cz3tools.tennis.trusted.effects"
 
 
+def _query_rows_read(expr: z3.ExprRef) -> Iterator[tuple[str, str, z3.ExprRef]]:
+    """Yield ``(field, array, index)`` for each ``field(array[index])`` in ``expr``."""
+    if z3.is_app(expr) and expr.num_args() == 1 and z3.is_select(expr.arg(0)):
+        array, index = expr.arg(0).arg(0), expr.arg(0).arg(1)
+        yield expr.decl().name(), array.decl().name(), index
+    for child in expr.children():
+        yield from _query_rows_read(child)
+
+
 def test_the_booking_decision_reads_the_row_at_the_loop_index(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each fact's condition reads ``free_slots_result[i]``; it happens at the break."""
-    marked: list[tuple[str, str, str, bool]] = []
+    marked: list[tuple[str, z3.ExprRef, z3.ExprRef, bool]] = []
     original = _eval_stmt._mark_at_stop
 
     def spy(fact: Any, quantifier: Any, broke: Any, *, ctx: Any) -> Any:
         out = original(fact, quantifier, broke, ctx=ctx)
-        marked.append(
-            (fact.name, str(fact.cond.expr), str(quantifier.bound_var), out.at_stop)
-        )
+        marked.append((fact.name, fact.cond.expr, quantifier.bound_var, out.at_stop))
         return out
 
     monkeypatch.setattr(_eval_stmt, "_mark_at_stop", spy)
@@ -47,8 +56,12 @@ def test_the_booking_decision_reads_the_row_at_the_loop_index(
     assert results[0].proof.conclusion is Conclusion.OK
     assert [name for name, *_ in marked] == ["book", "email"]
     for _, cond, index, at_stop in marked:
-        assert "price(free_slots_result_" in cond
-        assert f"[{index}]" in cond
+        reads = list(_query_rows_read(cond))
+        assert reads, cond
+        for field, array, read_index in reads:
+            assert field == "price"
+            assert array.startswith("free_slots_result_")
+            assert read_index.eq(index)
         assert at_stop
 
 
@@ -79,7 +92,7 @@ def test_the_run_books_the_first_slot_within_budget(
         if qualname == f"{EFFECTS}.free_slots":
             slot = sys.modules[func.__module__].Slot
             return [
-                slot(court=f"court-{i}", time=f"0{8 + i}:00", price=price)
+                slot(court=f"court-{i}", time=f"{8 + i:02}:00", price=price)
                 for i, price in enumerate(prices)
             ]
         return None
