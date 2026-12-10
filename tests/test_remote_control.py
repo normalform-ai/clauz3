@@ -353,6 +353,9 @@ def test_a_phone_cannot_manage_remote_control(service: Service) -> None:
         assert status["share_url"] is None and status["qr"] is None
         # Nor submit programs as the runner would.
         assert phone.post("/api/requests", json={}).status_code == 403
+        # Nor attest who asked: only the local host does.
+        asker = phone.post("/api/asker", json={"asker": None}, headers=origin)
+        assert asker.status_code == 403
 
 
 def test_exchange_checks_origin(service: Service) -> None:

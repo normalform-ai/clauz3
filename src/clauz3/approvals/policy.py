@@ -138,6 +138,10 @@ def evaluate_policy(
     error) is skipped, so the request falls through to a human rather than being
     auto-decided on incomplete information.
 
+    ``request["asker"]``, which rules with ``asker`` select on, must be the
+    host-attested asker (clauz3.approvals.asker), never the submitter's
+    payload: the approval service drops a submitted one before calling this.
+
     The operator must configure ``authorized_layers`` independently of requests.
     An unauthorized selection raises ``ApprovalAuthorizationError`` before any
     layer is loaded; it must not fall through to a human approval.

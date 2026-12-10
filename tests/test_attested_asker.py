@@ -377,3 +377,20 @@ def test_a_remembered_request_never_moves_to_a_later_asker(
     assert _set_asker(api, DANA) == 200
     assert api.post("/api/requests", json=payload, headers=submit).status_code == 409
     assert _record(api, str(payload["request_id"]))["asker"] == {"kind": "bot"}
+
+
+def test_the_asker_is_whatever_is_set_when_a_request_arrives(
+    client: TestClient,
+) -> None:
+    # Pinned: the asker is service state, not bound to the submitter. A stale
+    # process from Dana's turn that submits after the host moved to the bot is
+    # stamped bot; one that submits after the host cleared the asker is not
+    # attested, so no asker-scoped rule applies. The host clears it when the
+    # attested work ends (see "Who asked" in the approval-service docs).
+    assert _set_asker(client, DANA) == 200
+    assert _set_asker(client, {"kind": "bot"}) == 200
+    assert _submit(client, "clr_stale_bot")["asker"] == {"kind": "bot"}
+    assert _set_asker(client, None) == 200
+    record = _submit(client, "clr_stale_cleared")
+    assert "asker" not in record
+    assert record.get("status") == "pending"

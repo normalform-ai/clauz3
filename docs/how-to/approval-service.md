@@ -378,14 +378,33 @@ Re-attesting the same asker changes nothing, so a host may set it before every
 run. The body must be exactly `{"asker": ...}`; any other shape is refused
 (400) rather than read as clearing it.
 
-The asker is one value for the whole service: the host must run one turn at a
-time. An agent from an earlier turn that submits after the host attested a
-later turn's asker is stamped with the later one; only a change while a request
-is being verified is caught.
+The asker is one value for the whole service, not bound to the submitter: any
+holder of the submission token that submits while an asker is set is stamped
+with it. So the host must make sure that only the turn it attested can submit:
+
+- run one turn at a time, and stop every process of the previous turn before
+  attesting the next one;
+- clear the asker (`{"asker": null}`) when the attested work ends, so a late
+  submission is unattested rather than stamped with whoever asked next.
+
+An agent with a shell can start a process that outlives its turn, so a host
+that gives its agent one cannot meet this. Orca's restricted bots can: their
+agent's only tools are the bridge's, Orca sets the asker just before it
+forwards each `run` and clears it when the run returns. Binding the asker to a
+per-turn submission credential, so a stale submitter is refused outright, is a
+follow-up.
 
 Policy rules can select on it with `asker`, one kind or a list. A rule with
-`asker` never applies to a request whose asker was not attested, and a rule
-with an unknown key (such as a misspelled `askers`) is refused. Try a rule with
+`asker` is skipped for any other asker, and for a request whose asker was not
+attested; later rules still apply, so an unscoped `auto_approved` rule can
+still match an unattested request. Scope every rule that should depend on who
+asked. A rule with an unknown key (such as a misspelled `askers`) is refused;
+policies that carried extra annotation keys on a rule must drop them.
+
+Remembered decisions (approval profiles) are keyed by the contract, not the
+asker: "always allow" on a bot's request also allows the same contract when a
+member asks later, and the receipt then names the member. Remember decisions
+only for contracts any asker may run. Try a rule with
 `clauz3 policy-check --asker member`:
 
 ```json
