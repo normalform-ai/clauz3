@@ -18,6 +18,7 @@ from clauz3.libraries.discovery import (
     global_catalog,
     installed_domains,
     installed_libraries,
+    reconcile_registry,
     superseded_message,
 )
 from clauz3.libraries.health import library_problems
@@ -87,14 +88,11 @@ class WorkspaceLibraries:
         self.staging: tempfile.TemporaryDirectory[str] | None = None
 
     def sources(self) -> dict[str, Library]:
-        return {
-            lib.source: lib
-            for lib in [
-                *catalog(),
-                *global_catalog(),
-                *installed_libraries(self.project),
-            ]
-        }
+        # Every catalogue entry stays a key, so a gh:org/repo dependency
+        # resolves even when a pinned copy gh:org/repo@<sha> is installed.
+        catalogue = catalog()
+        local, _ = reconcile_registry(catalogue, installed_libraries(self.project))
+        return {lib.source: lib for lib in [*catalogue, *global_catalog(), *local]}
 
     def installed(self) -> list[str]:
         return sorted(installed_domains(self.project))

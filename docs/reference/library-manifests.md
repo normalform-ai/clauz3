@@ -219,7 +219,9 @@ provider permissions to arrange; it does not grant them or enforce proof scope.
 
 ## Registry, installed copies, and discovery
 
-`src/clauz3/library_registry.yaml` contains only a list of source references:
+`src/clauz3/library_registry.yaml` contains only a list of source references
+(external libraries are listed in the [shared registry](../registry.md), which
+replaces this file's `gh:` sources when it can be read):
 
 ```yaml
 sources:

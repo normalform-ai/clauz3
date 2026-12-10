@@ -66,13 +66,14 @@ def create_session_tools(
         """List/search available libraries (the read-only clauz3 libraries command).
 
         Includes bundled stdlib, curated external entries and the user-wide store.
-        Returns descriptions, dependencies and install commands. It never installs,
-        fetches or executes code. Ask the user to install via the Libraries view
+        Returns descriptions, dependencies, install commands and registry
+        accreditation. It never installs, clones or executes code; it may fetch
+        the shared registry's YAML index. Ask the user to install via the Libraries view
         and start a new conversation,
         or use clauz3 install and restart their terminal session.
         """
         problems = library_problems(cwd, installed_domains(cwd))
-        return format_libraries(library_records(cwd, query, problems))
+        return format_libraries(library_records(cwd, query, problems, fetch=True))
 
     documents = {
         skill.id: skill for skill in (*(skills or ()), *builtin_documents(cwd, roots))

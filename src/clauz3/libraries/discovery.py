@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 from uuid import uuid4
 
 from clauz3.libraries.layout import (
@@ -27,6 +27,7 @@ from clauz3.libraries.manifest import (
     requirement_summaries,
     source_package,
 )
+from clauz3.libraries.registry import registry_entries
 
 #: Libraries whose tools a newer bundled library now provides. Their copies
 #: define effects with the same names, so they cannot be proved beside it.
@@ -102,6 +103,9 @@ class Library:
     manifests: tuple[dict[str, Any], ...] = ()
     #: Problems found without running the library, such as a legacy layout.
     warnings: tuple[str, ...] = ()
+    #: The ref the shared registry pins, and its accreditation record there.
+    ref: str = ""
+    accreditation: str = ""
 
 
 class LibraryRecord(TypedDict):
@@ -119,6 +123,9 @@ class LibraryRecord(TypedDict):
     manifests: list[dict[str, Any]]
     warnings: list[str]
     problems: list[str]
+    # Absent from records built by embedders before the shared registry.
+    ref: NotRequired[str]
+    accreditation: NotRequired[str]
 
 
 def global_library_root() -> Path:
@@ -189,7 +196,15 @@ def cache_library(
     temporary.replace(path)
 
 
-def catalog() -> list[Library]:
+def catalog(*, fetch: bool = False) -> list[Library]:
+    """Bundled libraries plus the shared registry's sources.
+
+    The ``gh:`` sources come from the shared registry when it can be read
+    (:mod:`clauz3.libraries.registry`), with each entry's pinned ref and
+    accreditation, and otherwise from the built-in ``library_registry.yaml``.
+    Only ``fetch=True`` (the listing commands) may refresh it over the
+    network; install, setup and the UI read the cached copy.
+    """
     registry = load_yaml(
         (files("clauz3") / "library_registry.yaml").read_text(), "library registry"
     )
@@ -201,6 +216,11 @@ def catalog() -> list[Library]:
         or len(set(sources)) != len(sources)
     ):
         raise ManifestError("library registry must contain a unique list of sources")
+    entries = registry_entries(global_library_root() / "catalog", fetch=fetch)
+    shared = {entry.source: entry for entry in entries or []}
+    if entries is not None:
+        bundled = [source for source in sources if source.startswith("stdlib:")]
+        sources = [*bundled, *(s for s in shared if s not in bundled)]
     result = []
     for source in sources:
         if source.startswith("stdlib:"):
@@ -253,7 +273,16 @@ def catalog() -> list[Library]:
                     ),
                 )
             )
-    return result
+    return [
+        replace(
+            lib,
+            ref=shared[lib.source].ref,
+            accreditation=shared[lib.source].accreditation,
+        )
+        if lib.source in shared
+        else lib
+        for lib in result
+    ]
 
 
 def installed_libraries(project: Path) -> list[Library]:
@@ -375,10 +404,80 @@ def _domains(tools: Path) -> set[str]:
     }
 
 
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def reconcile_registry(
+    catalogue: list[Library], local: list[Library]
+) -> tuple[list[Library], set[str]]:
+    """Annotate project copies whose origin record names an accredited sha.
+
+    ``clauz3 install gh:org/repo@<ref>`` (the listing's suggestion) records
+    the copy under the pinned source in its ``.clauz3-origin.json``. That file
+    is only a claim: anyone can write one beside arbitrary code. So a copy
+    whose origin names the registry's accredited full commit sha is labelled
+    as such, explicitly unverified, never as accredited. A branch or tag can
+    move after accreditation, so it never matches.
+
+    Returns the annotated copies and the catalogue sources they stand in for,
+    which the listing may fold into the copy's record. The catalogue itself is
+    left whole, so ``gh:org/repo`` dependencies still resolve.
+
+    >>> entry = Library("gh:o/r", "", (), ref="a" * 40, accreditation="accredited")
+    >>> copy = Library(f"gh:o/r@{'a' * 40}", "", ("d",), visibility="project")
+    >>> local, covered = reconcile_registry([entry], [copy])
+    >>> covered
+    {'gh:o/r'}
+    >>> local[0].accreditation
+    'unverified: its origin record names the accredited commit (accredited)'
+    >>> branch = Library("gh:o/r", "", (), ref="main", accreditation="accredited")
+    >>> on_main = Library("gh:o/r@main", "", ("d",), visibility="project")
+    >>> reconcile_registry([branch], [on_main])[1]
+    set()
+    """
+    pinned = {
+        f"{lib.source}@{lib.ref}": lib
+        for lib in catalogue
+        if _FULL_SHA.fullmatch(lib.ref)
+    }
+    annotated = [
+        replace(
+            lib,
+            ref=pinned[lib.source].ref,
+            accreditation="unverified: its origin record names the accredited "
+            f"commit ({pinned[lib.source].accreditation})",
+        )
+        if lib.source in pinned
+        else lib
+        for lib in local
+    ]
+    covered = {pinned[lib.source].source for lib in local if lib.source in pinned}
+    return annotated, covered
+
+
+def install_command(library: Library) -> str:
+    """The suggested install command, pinned to the registry ref if any.
+
+    >>> install_command(Library("gh:o/r", "", (), ref="abc"))
+    'clauz3 install gh:o/r@abc'
+    >>> install_command(Library("gh:o/r@abc", "", (), ref="abc"))
+    'clauz3 install gh:o/r@abc'
+    """
+    pinned = library.ref and not library.source.endswith(f"@{library.ref}")
+    return f"clauz3 install {library.source}" + (f"@{library.ref}" if pinned else "")
+
+
 def library_records(
-    project: Path, query: str = "", problems: Mapping[str, str] | None = None
+    project: Path,
+    query: str = "",
+    problems: Mapping[str, str] | None = None,
+    *,
+    fetch: bool = False,
 ) -> list[LibraryRecord]:
     """Search descriptions, names and metadata; report domain presence only.
+
+    ``fetch`` lets the shared registry refresh over the network (see
+    :func:`catalog`).
 
     ``problems`` maps installed domains that cannot be loaded to why
     (:func:`clauz3.libraries.health.library_problems`); discovery itself never
@@ -387,9 +486,15 @@ def library_records(
     problems = problems or {}
     installed = installed_domains(project)
     result: list[LibraryRecord] = []
-    local = installed_libraries(project)
+    catalogue = catalog(fetch=fetch)
+    local, covered = reconcile_registry(catalogue, installed_libraries(project))
     described = {domain for library in local for domain in library.domains}
-    available = [lib for lib in catalog() if not (set(lib.domains) & described)]
+    # One record per installed registry library: its copy, with the entry's ref.
+    available = [
+        lib
+        for lib in catalogue
+        if not (set(lib.domains) & described) and lib.source not in covered
+    ]
     choices = {lib.source: lib for lib in [*available, *global_catalog(), *local]}
     for library in choices.values():
         text = json.dumps(asdict(library)).casefold()
@@ -405,12 +510,14 @@ def library_records(
             "visibility": library.visibility,
             "installed": bool(library.domains)
             and all(domain in installed for domain in library.domains),
-            "install_command": f"clauz3 install {library.source}",
+            "install_command": install_command(library),
             "origin": library.origin or library.source,
             "title": library.title or ", ".join(library.domains) or library.source,
             "manifests": list(library.manifests),
             "warnings": list(library.warnings),
             "problems": [problems[d] for d in library.domains if d in problems],
+            "ref": library.ref,
+            "accreditation": library.accreditation,
         }
         result.append(record)
     return result
@@ -432,6 +539,9 @@ def format_libraries(records: list[LibraryRecord]) -> str:
             lines.append(f"  Source: {record['url']}")
         if record["origin"] != record["source"]:
             lines.append(f"  Stored from: {record['origin']}")
+        # .get keeps records built by embedders before these keys existed working.
+        if accreditation := record.get("accreditation"):
+            lines.append(f"  Registry: {accreditation}")
         lines.append(f"  Install: {record['install_command']}")
         lines.extend(f"  Warning: {warning}" for warning in record["warnings"])
         lines.extend(f"  Problem: {problem}" for problem in record["problems"])
