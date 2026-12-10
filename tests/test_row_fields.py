@@ -27,6 +27,7 @@ from clauz3._vendor.deal_solver._domains import value_domain
 from clauz3._vendor.deal_solver._proxies._row import RowSort, z3_datatype_for_row
 from clauz3._vendor.deal_solver._strings import string_sort
 from clauz3.cli import main as cli_main
+from clauz3.differential import check_source
 from clauz3.differential_contracts import ContractEvaluationError, check_contract
 from clauz3.events import Event, performs
 from clauz3.imports_policy import build_policy
@@ -587,3 +588,20 @@ def test_the_interpreter_resolves_postponed_row_annotations() -> None:
     assert annotation == "Box"
     assert _row_schema(annotation, ship) is Box
     assert _row_schema("str", ship) is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["release_then_send_pass.py", "loop_release_pass.py", "two_datasets_pass.py"],
+)
+def test_differential_runs_bare_row_returns(case: str) -> None:
+    """Generated models replay through the interpreter, loops included."""
+    report = check_source(
+        (DATAGATE / "cases" / case).read_text(),
+        source_name=case,
+        import_roots=[DATAGATE],
+        trusted_roots=[DATAGATE_TRUSTED],
+        runs=4,
+    )
+    assert report.ok, report
+    assert report.runs
