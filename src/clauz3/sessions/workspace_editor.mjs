@@ -26,6 +26,8 @@ export function isProtected(rules, rel) {
   const path = rel.split(sep).join("/").toLowerCase();
   if (path === "") return true;
   const parts = path.split("/");
+  // A rule for the project root itself (core.hooksPath = .) covers everything.
+  if (rules.dirs.some(d => d === "." || d === "")) return true;
   if (rules.dirs.some(d => path === d.toLowerCase() || path.startsWith(d.toLowerCase() + "/"))) {
     return true;
   }

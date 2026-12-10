@@ -71,6 +71,10 @@ await refused(read, { path: "src" }, /not a file/);
 await refused(read, { path: "missing.txt" }, /does not exist/);
 
 assert.equal(isProtected(rules, "src/main.py"), false);
+// core.hooksPath = . makes the whole project a hooks folder.
+const rootHooks = { ...rules, dirs: [...rules.dirs, "."] };
+assert.equal(isProtected(rootHooks, "pre-commit"), true);
+assert.equal(isProtected(rootHooks, "src/main.py"), true);
 assert.equal(isProtected(rules, "Makefile"), true);
 assert.throws(() => resolvePath(root, rules, 7, { write: true }), WorkspacePathError);
 console.log("workspace editor checks passed");

@@ -750,7 +750,16 @@ def start_session(
         # This process and everything it starts look programs up outside the
         # project only.
         os.environ["PATH"] = outside_path(cwd, os.environ.get("PATH", ""))
-        _check_runtime_outside(cwd, [] if executable is None else [executable])
+        _check_runtime_outside(
+            cwd,
+            [
+                # Its executables, not its flags.
+                *[part for part in agent_command if os.path.isabs(part)],
+                *([executable] if executable else []),
+                # Restricted Pi runs its SDK under Node.
+                *([node] if agent == "pi" and (node := shutil.which("node")) else []),
+            ],
+        )
     if tutorial and (not browser_ui or unrestricted):
         raise StartError("The tutorial requires a restricted browser UI session")
     roots = (

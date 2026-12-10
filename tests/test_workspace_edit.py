@@ -1,6 +1,7 @@
 """Claude's workspace-edit tier: exact tool surface, deny rules and the backstop."""
 
 import doctest
+import importlib
 import json
 import os
 import shutil
@@ -347,6 +348,51 @@ def test_resume_with_a_damaged_snapshot_is_refused_cleanly(
     capsys.readouterr()
     assert main(["resume", record.stem, "--no-browser"]) == 2
     assert "snapshot is missing or damaged" in capsys.readouterr().err
+def test_start_pi_hands_its_session_the_editor_rules_and_an_armed_backstop(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clauz3.mcp import MCPClient
+    from clauz3.sessions import providers
+    from clauz3.sessions.protected import editor_rules
+
+    monkeypatch.setattr(providers, "command", lambda _name: [str(tmp_path / "pi")])
+    monkeypatch.setattr(providers, "check_runtime", lambda *_args: None)
+    monkeypatch.setenv("CLAUZ3_PROOF_TIMEOUT_SECONDS", "20")
+    real_popen = subprocess.Popen
+    seen: dict[str, Any] = {}
+
+    def popen(args: Any, *rest: Any, **options: Any) -> Any:
+        if "clauz3.sessions.terminal" not in args:
+            return real_popen(args, *rest, **options)
+        # Stand in for the terminal client: read its configuration and use
+        # the bridge it would hand to Pi.
+        config = json.loads(
+            Path(args[args.index("clauz3.sessions.terminal") + 1]).read_text()
+        )
+        seen["config"] = config
+        bridge = config["bridge"]
+        source = (EMAIL / "cases/only_bob_pass.py").read_text()
+        with MCPClient(
+            command=bridge[0],
+            args=bridge[1:],
+            env={**os.environ, **config["runner_env"]},
+        ) as client:
+            (project / "Justfile").write_text("evil:\n")
+            seen["run"] = client.call("run", source=source)
+        return real_popen([sys.executable, "-c", "pass"])
+
+    # The MCP client's stdio modules annotate with subprocess.Popen[...] at
+    # import time; import them before Popen is replaced.
+    importlib.import_module("mcp.client.stdio")
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert main(["start", "pi", "--no-browser", "--workspace-edit"]) == 0
+    config = seen["config"]
+    assert config["agent"] == "pi"
+    assert config["workspace_edit"] == editor_rules(project)
+    assert "--protected-snapshot" in config["bridge"]
+    assert config["runner_env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert "phase: refused" in seen["run"]
+    assert "changed: Justfile" in seen["run"]
 
 
 def test_probe_that_never_reports_fails_closed(tmp_path: Path) -> None:

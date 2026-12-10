@@ -378,3 +378,56 @@ def test_installed_pi_attests_the_workspace_editor_through_native_transport(
             await adapter.close()
 
     asyncio.run(check())
+
+
+def test_installed_pi_must_attest_every_editor_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = shutil.which("pi")
+    if executable is None:
+        pytest.skip("Optional pinned Pi runtime is not installed")
+    try:
+        providers.pi_sdk(executable)
+    except ValueError:
+        pytest.skip("Optional pinned Pi runtime is not installed")
+    from clauz3.sessions import native_adapter
+    from clauz3.sessions.protected import editor_rules
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
+    # Expect fewer tools than Pi will attest: the exact comparison must fail.
+    monkeypatch.setattr(native_adapter, "PI_EDITOR_TOOLS", ["read_file"])
+    project = tmp_path / "project"
+    project.mkdir()
+
+    async def check() -> None:
+        assert executable is not None
+        adapter = NativeAdapter("pi", executable)
+        try:
+            with pytest.raises(ValueError, match="exact Clauz3 tool allowlist"):
+                await adapter.start(
+                    {
+                        "cwd": str(project),
+                        "_meta": {"clauz3": {"workspace_edit": editor_rules(project)}},
+                        "mcpServers": [
+                            {
+                                "name": "clauz3",
+                                "command": sys.executable,
+                                "args": [
+                                    "-P",
+                                    "-m",
+                                    "clauz3.sessions.tools",
+                                    str(project),
+                                ],
+                                "env": [],
+                            }
+                        ],
+                    },
+                    resume=False,
+                )
+            assert not list((tmp_path / "home/native-sessions").glob("*.json"))
+        finally:
+            await adapter.close()
+
+    asyncio.run(check())

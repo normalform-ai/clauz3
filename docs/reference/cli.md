@@ -579,7 +579,8 @@ anything is written. The pinned SDK's exact allowlist is the six bridge tools
 plus these three, and the session's ready file must attest exactly those nine
 before the conversation starts. Pi's own tools stay unavailable. A
 conversation cannot switch between restricted and workspace-edit Pi; resume
-keeps the tier.
+keeps the tier. Node and the Pi runtime must live outside the project, like
+Clauz3 itself. A `core.hooksPath` of `.` makes every write a protected one.
 
 The check also refuses a run after any new or changed symlink anywhere in the
 project, `.git` included, that resolves outside it, since an editor could write outside the
