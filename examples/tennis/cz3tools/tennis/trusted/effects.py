@@ -1,11 +1,15 @@
 """MOCK trusted effects for a weekly tennis-booking agent run from cron.
 
-None of these restrict the agent: it may list any day's courts, book any
-court at any time and price, and email anyone. The contracts decide which
-runs are acceptable, so the user approves the program once and cron reruns it.
+None of these restrict the agent: it may list any day's free slots, book any
+slot on any day, and email anyone. The contracts decide which runs are
+acceptable, so the user approves the program once and cron reruns it.
+
+``free_slots`` is one query that returns rows, so a program iterates over its
+result. Each iteration reads its own row; no trusted call inside the loop
+decides whether the program books.
 """
 
-from cz3tools.tennis.trusted.schemas import Court
+from cz3tools.tennis.trusted.schemas import Slot
 
 import clauz3
 
@@ -13,26 +17,15 @@ import clauz3
 @clauz3.trusted
 @clauz3.ensures(lambda result: len(result) <= 10)
 @clauz3.mock
-def courts(day: str) -> list[Court]:
-    """MOCK: the club's courts open on the coming ``day``, at most 10."""
+def free_slots(day: str, start: str, end: str) -> list[Slot]:
+    """MOCK: free hours on the coming ``day`` from ``start`` to ``end``, at most 10."""
     return []
 
 
 @clauz3.trusted
 @clauz3.mock
-def first_free(court: Court, day: str, start: str, end: str) -> str:
-    """MOCK: the first free hour at ``court`` between ``start`` and ``end``, or ""."""
-    return ""
-
-
-@clauz3.trusted
-@clauz3.mock
-def book(court: Court, day: str, time: str, cost: int) -> None:
-    """MOCK: book ``court`` on the coming ``day`` at ``time``.
-
-    ``cost`` is the most the user authorises; the real effect refuses a
-    booking that would charge more.
-    """
+def book(slot: Slot, day: str) -> None:
+    """MOCK: book ``slot`` on the coming ``day``, paying ``slot.price``."""
     pass
 
 

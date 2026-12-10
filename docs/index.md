@@ -55,17 +55,18 @@ page.
 The user asks: *"Book me a court on Saturday morning, $30 max, and tell Pat."*
 
 <p align="center">
-  <img src="assets/figure-tennis.svg" alt="UML sequence diagram of a ClauZ3 run for the tennis booking. The user asks the agent to book a Saturday-morning court for at most $30 and tell Pat. The agent submits a short program with four guarantees; ClauZ3 proves them for any list of courts. The approval card shows only the four guarantees; the user approves and ClauZ3 verifies the signed receipt. The Python interpreter then runs the program, calling the court booking service to list courts, find a free slot and book one court, and the email API to send one email. The result returns to the agent and the user." width="900">
+  <img src="assets/figure-tennis.svg" alt="UML sequence diagram of a ClauZ3 run for the tennis booking. The user asks the agent to book a Saturday-morning court for at most $30 and tell Pat. The agent submits a short program with four guarantees; ClauZ3 proves them for any list of free slots. The approval card shows only the four guarantees; the user approves and ClauZ3 verifies the signed receipt. The Python interpreter then runs the program, calling the court booking service to list Saturday's free slots and book one, and the email API to send one email. The result returns to the agent and the user." width="900">
 </p>
 
-**1. The agent writes a short program.** It loops over Saturday's courts,
-books the first free one that costs at most $30, emails Pat, and stops. It
-attaches four guarantees about the program's side effects:
+**1. The agent writes a short program.** It asks the club for Saturday
+morning's free slots, one row per court and hour with its price, books the
+first slot that costs at most $30, emails Pat, and stops. It attaches four
+guarantees about the program's side effects:
 
 {{ include_file("examples/tennis/cases/weekly_booking_pass.py") }}
 
 **2. You approve the guarantees, not the code.** The prover checks the
-guarantees against *every* list of courts the club could return, before
+guarantees against *every* list of free slots the club could return, before
 anything runs. The approval card shows only these four lines, each with the
 sentence its contract's author wrote ("Guarantee at most n courts are
 booked."):
@@ -73,7 +74,7 @@ booked."):
 {{ include_lines("examples/tennis/cases/weekly_booking_pass.py", "@clauz3.guarantee(") }}
 
 - at most one booking;
-- no booking authorises more than $30;
+- no booked slot costs more than $30;
 - every booking is on Saturday;
 - every email goes to Pat.
 
@@ -82,7 +83,7 @@ what it can do.
 
 **3. The approved program runs.** ClauZ3's Python interpreter runs the
 approved program. The program reaches the outside world only through the
-trusted effects it imports: `courts`, `first_free` and `book` call the club's
+trusted effects it imports: `free_slots` and `book` call the club's
 booking service, and `email` calls the email API. (In the repo these effects
 are mocks that stand in for the live services.) The run books one court,
 emails Pat, and stops. A different program, or weaker guarantees, needs a new
@@ -90,12 +91,17 @@ approval.
 
 ??? note "The trusted layer behind these guarantees"
 
-    The effects don't restrict the agent: it may list any day's courts, book
-    any court at any price, and email anyone. The contracts decide which
-    programs are acceptable. The one promise the layer makes is that `courts`
-    returns at most 10 courts, and the proof relies on it. The module docstring mentions
+    The effects don't restrict the agent: it may list any day's free slots,
+    book any slot on any day, and email anyone. The contracts decide which
+    programs are acceptable. `free_slots` promises at most 10 slots, though
+    this proof holds for a list of any length. A `Slot` is sealed, so only the
+    club's service can make one: the prover refuses a program that invents a
+    cheaper slot. The loop reads one row of a single query per iteration,
+    which is the shape the paper's soundness theorem covers. The module docstring mentions
     rerunning the approved program from cron. That is a deployment choice, and
     each run is still bounded by the same four guarantees.
+
+    {{ include_file("examples/tennis/cz3tools/tennis/trusted/schemas.py") | indent(4) }}
 
     {{ include_file("examples/tennis/cz3tools/tennis/trusted/effects.py") | indent(4) }}
 
@@ -103,25 +109,25 @@ approval.
 
 ### What if the agent got it wrong?
 
-Suppose the agent forgets the `break`, so the loop books every free court it
-finds:
+Suppose the agent forgets the `break`, so the loop books every free slot
+within budget:
 
 {{ include_file("examples/tennis/cases/missing_break_fail.py") }}
 
-The prover rejects it with a counterexample: a club with two courts, both free
-and both within budget, so both are booked and `max_bookings(1)` fails.
+The prover rejects it with a counterexample: a club with two free slots, both
+within budget, so both are booked and `max_bookings(1)` fails.
 
 ```console
 $ cd examples/tennis
 $ clauz3 prove --trusted-root cz3tools/tennis/trusted cases/missing_break_fail.py
-main: failed guarantee. Example: courts_result_0=[Court(name='\x01', cost=-1), Court(name='\x01', cost=-1)].
+main: failed guarantee. Example: free_slots_result_0=[Slot(court='\x01', time='', price=-1), Slot(court='\x01', time='', price=-1)].
 ```
 
-(Z3 picks any values that work, so the exact witness can vary. The costs are
-negative here because the layer does not declare that costs are non-negative.) Nothing runs and nothing reaches
+(Z3 picks any values that work, so the exact witness can vary. The prices are
+negative here because the layer does not declare that prices are non-negative.) Nothing runs and nothing reaches
 you for approval. The [other failing cases](https://github.com/normalform-ai/clauz3/tree/main/examples/tennis/cases)
-drop the price check, book Sunday, or email the club's list, and each breaks
-one guarantee.
+drop the price check, book twice, book Sunday, or email the club's list, and
+each breaks one guarantee.
 
 ## How it fits together
 
