@@ -169,6 +169,12 @@ def send_postponed(dest: str, value: "Public | None" = None) -> None:
 @clauz3.mock
 def send_dotted(dest: str, value: "schemas.Public") -> None:
     pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def send_forward(dest: str, value: Optional["Public"] = None) -> None:
+    pass
 """
 
 CONTRACTS = """
@@ -439,7 +445,7 @@ class Mine(clauz3.Row, sealed=True):
             "requires a Public row, not Laundered",
         ),
         ("", 'send("pi", read("a"))', "requires a Public row, not Secret"),
-        (PROGRAM_SEALED, 'print(Mine(kind="x"))', "takes no class keywords"),
+        (PROGRAM_SEALED, 'print(Mine(kind="x"))', "a program may not declare one"),
     ],
 )
 def test_the_prover_refuses_rows_that_are_not_the_parameters_schema(
@@ -482,7 +488,13 @@ def test_the_interpreter_refuses_rows_that_are_not_the_parameters_schema(
         )
 
 
-BOUNDARY_CALLS = ["send_union", "send_optional", "send_postponed", "send_dotted"]
+BOUNDARY_CALLS = [
+    "send_union",
+    "send_optional",
+    "send_postponed",
+    "send_dotted",
+    "send_forward",
+]
 
 
 @pytest.mark.parametrize("call", BOUNDARY_CALLS)
@@ -672,10 +684,11 @@ def test_the_interpreter_resolves_postponed_row_annotations() -> None:
 
     annotation = inspect.signature(ship).parameters["value"].annotation
     assert annotation == "Box"
-    assert _row_schemas(annotation, ship) == ([Box], False)
-    assert _row_schemas("Box | None", ship) == ([Box], True)
-    assert _row_schemas("str", ship) == ([], False)
-    assert _row_schemas(clauz3.Row, ship) == ([], False)
+    assert _row_schemas(annotation, ship) == ([Box], False, False)
+    assert _row_schemas("Box | None", ship) == ([Box], True, False)
+    assert _row_schemas("str", ship) == ([], False, False)
+    assert _row_schemas(clauz3.Row, ship) == ([], False, False)
+    assert _row_schemas("Optional[Phantom]", ship) == ([], True, True)
 
 
 @pytest.mark.parametrize(
@@ -695,42 +708,137 @@ def test_differential_runs_bare_row_returns(case: str) -> None:
     assert report.runs
 
 
-def test_an_unresolvable_parameter_annotation_does_not_crash(tmp_path: Path) -> None:
-    """Review on #96: inference of a ``TYPE_CHECKING``-only name must not raise.
+GHOST = """
+from __future__ import annotations
 
-    It infers as ``Uninferable``, names no Row schema, and so is not checked,
-    in the prover as in the interpreter (whose module lookup finds nothing).
-    """
-    pkg = _write_layer(tmp_path)
-    (tmp_path / pkg / "ghost.py").write_text(
-        textwrap.dedent("""
-        from __future__ import annotations
+from typing import TYPE_CHECKING, Optional, Union
 
-        from typing import TYPE_CHECKING
+import clauz3
 
-        import clauz3
+if TYPE_CHECKING:
+    import no_such_module_anywhere as phantoms
+    from no_such_module_anywhere import Phantom
 
-        if TYPE_CHECKING:
-            from no_such_module_anywhere import Phantom
+    from {pkg}.schemas import Public as GuardedPublic
+else:
+    from {pkg}.schemas import Public as EitherPublic
 
 
-        @clauz3.trusted
-        @clauz3.mock
-        def haunt(value: Phantom) -> None:
-            pass
-        """)
-    )
-    source = f"""
-from {pkg}.ghost import haunt
+@clauz3.trusted
+@clauz3.mock
+def haunt(value: Phantom) -> None:
+    pass
 
 
-def main() -> None:
-    haunt("x")
+@clauz3.trusted
+@clauz3.mock
+def haunt_optional(value: Optional[Phantom] = None) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def haunt_union(value: Phantom | None = None) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def haunt_typing_union(value: Union[Phantom, None] = None) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def haunt_quoted(value: "Phantom") -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def haunt_dotted(value: phantoms.Phantom) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def unbound(value: Nowhere) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def builtin(value: str) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def guarded(value: GuardedPublic) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def either(value: EitherPublic) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def garbled(value: "Public |") -> None:
+    pass
 """
-    results = prove_text(
+
+
+@pytest.mark.parametrize(
+    ("call", "argument", "message"),
+    [
+        # Review on #96: an unresolvable annotation takes a non-row as before,
+        ("haunt", '"x"', None),
+        # but a row argument to it is refused rather than let through,
+        ("haunt", 'publish(read("a"), 11)', "cannot be resolved"),
+        # also when the unresolvable name sits inside Optional, a union, a
+        # quoted string or a dotted name (review on #98),
+        ("haunt_optional", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_union", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_typing_union", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_quoted", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_dotted", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("haunt_optional", '"x"', None),
+        # and an unbound name behaves the same way in both engines.
+        ("unbound", 'publish(read("a"), 11)', "cannot be resolved"),
+        ("unbound", '"x"', None),
+        # A builtin annotation resolves: a row passed to it is not refused.
+        ("builtin", 'publish(read("a"), 11)', None),
+        # A real schema imported only under TYPE_CHECKING is invisible at run
+        # time, so both engines refuse a row even of that schema (review on
+        # #98: the prover used to accept it and the interpreter refuse it),
+        ("guarded", 'publish(read("a"), 11)', "cannot be resolved"),
+        # while an import in the ``else`` branch runs and is checked normally.
+        ("either", 'publish(read("a"), 11)', None),
+        # and an unparsable annotation refuses instead of crashing.
+        ("garbled", 'publish(read("a"), 11)', "annotation"),
+    ],
+)
+def test_unresolvable_parameter_annotations_fail_closed_in_both_engines(
+    tmp_path: Path, call: str, argument: str, message: str | None
+) -> None:
+    pkg = _write_layer(tmp_path)
+    (tmp_path / pkg / "ghost.py").write_text(GHOST.replace("{pkg}", pkg))
+    source = _program(pkg, f"from {pkg}.ghost import {call}\n", f"{call}({argument})")
+    proof = prove_text(
         source,
         trusted_roots=[tmp_path / pkg],
         import_paths=[tmp_path],
         source_name="<p>",
-    )
-    assert results[0].proof.conclusion is Conclusion.OK, results[0].proof
+    )[0].proof
+    policy = build_policy(trusted_roots=[tmp_path / pkg], import_roots=[tmp_path])
+    if message is None:
+        assert proof.conclusion is Conclusion.OK, proof
+        execute(source, source_name="p.py", policy=policy, import_roots=[tmp_path])
+        return
+    assert proof.conclusion is Conclusion.SKIP, proof
+    assert message in str(proof.error)
+    with pytest.raises(UnsupportedNode, match=message):
+        execute(source, source_name="p.py", policy=policy, import_roots=[tmp_path])

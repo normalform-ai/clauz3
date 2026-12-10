@@ -5,7 +5,7 @@ import typing
 import z3
 
 from .._ownership import Ownership
-from ._layer import BreakInfo, ExceptionInfo, FactInfo, Layer, ReturnInfo
+from ._layer import BreakInfo, ExceptionInfo, FactInfo, LazyDomain, Layer, ReturnInfo
 from ._quantifier import Quantifier
 from ._scope import Scope
 from ._trace import Trace
@@ -34,6 +34,11 @@ class Context(typing.NamedTuple):
     # Generated domains on free input symbols are jointly satisfiable when
     # there are no other assumptions. Keep provenance for that fast path.
     pure_domains: Layer[BoolSort]
+
+    # Unicode domains whose truth in a model can be checked by decoding the
+    # model's strings (see ``_domains.lazy_domain_holds``). The theorem
+    # solves without them first and keeps a model only after that check.
+    lazy_domains: Layer[LazyDomain]
 
     # Expected are checks we do validate. For example, all `assert` statements.
     expected: Layer[BoolSort]
@@ -66,6 +71,7 @@ class Context(typing.NamedTuple):
             frame=object(),
             given=Layer(),
             pure_domains=Layer(),
+            lazy_domains=Layer(),
             expected=Layer(),
             exceptions=Layer(),
             returns=Layer(),
@@ -120,6 +126,7 @@ class Context(typing.NamedTuple):
             scope=self.scope.make_child(),
             given=self.given.make_child(),
             pure_domains=self.pure_domains.make_child(),
+            lazy_domains=self.lazy_domains.make_child(),
             expected=self.expected.make_child(),
             exceptions=self.exceptions.make_child(),
             returns=self.returns.make_child(),

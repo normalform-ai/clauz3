@@ -50,10 +50,17 @@ that changes.
   one `∀` per `str` field; it is now a single `∀ i` whose body bounds every
   field at `i` (each conjunct guarded by its own field's length). This is
   equivalent, applies to query rows too, and makes refutations over rows
-  with several text fields cheaper. An `ensures` that fixes a text field to
-  a literal (`result.kind == "released"`) still costs the solver something
-  here; on the data-use cases a failing proof spends roughly 0.5 s more in
-  Z3 than the one-element-list version, which had no such field.
+  with several text fields cheaper.
+- **Unicode domains are checked lazily.** Z3 5.x is slow to satisfy the
+  domain quantifier once an `ensures` fixes a row field to a literal (`kind
+  == "released"`). That doubled the data-use library's proof time, from 28 s
+  to 55 s of CPU for its 21 cases; Z3 4.16, which clauz3 locks, shows only
+  32 s. The prover now solves each obligation without the generated domains
+  of fresh strings, rows and query results. An `unsat` answer holds a
+  fortiori. A `sat` model counts only once decoding shows every bounded
+  string is valid Unicode; otherwise the complete check runs. This is an
+  implementation strategy, not an encoding change: the formula decided is
+  the same, so the Lean model needs no new obligation.
 - **Sealing and the boundary check** add no solver terms. They are
   admission rules: the symbolic executor refuses the constructor call
   `S(...)` for a sealed `S`, and a trusted call whose Row-annotated

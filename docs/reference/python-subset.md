@@ -511,6 +511,25 @@ external symbolic values, including nested strings; it does not narrow the
 runtime string domain. Custom solver models must use the shared string
 constructors rather than native Z3 `StringSort`/`StringVal` values.
 
+The domains of fresh trusted strings, bare rows and query results are
+checked **lazily**. Each obligation is first solved without them. An
+`unsat` answer then holds with them too, because they only add assumptions.
+A `sat` model is reported as a counterexample only after the prover decodes
+every string those domains bound and finds each code point at most
+U+10FFFF, which is exactly what the domains state. Any other outcome
+(`unknown`, an invalid code point, a query result of more than 1,000 rows)
+falls back to the complete check, so no conclusion depends on the shortcut.
+The relaxed check runs for at most 2 s, so an obligation it cannot decide
+can now take up to 2 s longer than the solver timeout before falling back.
+Only domains that reach the assumptions unchanged are lazy: one added under
+a branch or inside a loop body is rewritten on the way and stays in every
+check.
+The vacuity check uses the same rule: a model of the other assumptions
+whose strings decode as valid Unicode shows they are satisfiable. Z3 can
+take a long time to satisfy a domain quantifier, and Z3 5.x markedly so
+over a row field an `ensures` fixes to a literal, while most models never
+need it.
+
 When Z3 cannot decide an obligation involving nested sequences, the prover
 also searches for a small concrete counterexample under the original
 constraints. This incomplete search tries small sequence shapes with lengths

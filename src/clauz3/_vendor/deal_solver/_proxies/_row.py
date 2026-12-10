@@ -75,7 +75,8 @@ def row_schema_from_class_def(class_def: astroid.ClassDef) -> type | None:
         # synthetic schema below, so a sealed schema would silently become
         # unsealed. The interpreter refuses such a declaration too.
         raise UnsupportedError(
-            f'{class_def.name}: a Row declared in a program takes no class keywords',
+            f'{class_def.name}: a Row with class keywords must be trusted code '
+            'that can be imported; a program may not declare one',
         )
 
     annotations = _annotations_from_class_def(class_def)

@@ -1146,62 +1146,104 @@ def _check_row_arguments(
 ) -> None:
     """Refuse a trusted argument that is not a row of its parameter's schema.
 
-    The prover refuses the same call (``_check_row_arguments`` in the solver):
-    a parameter annotated with a ``clauz3.Row`` schema, alone or in a union
-    such as ``Data | None``, takes a row of exactly that schema, so a
+    The prover refuses the same calls (``_check_row_arguments`` in the
+    solver): a parameter annotated with a ``clauz3.Row`` schema, alone or in
+    a union such as ``Data | None``, takes a row of exactly that schema, so a
     program-declared look-alike cannot stand in for a sealed row a trusted
-    function produced.
+    function produced; and a row passed to a parameter whose annotation names
+    something that cannot be resolved is refused, since that name might be a
+    Row schema.
     """
     signature = inspect.signature(value.func)
     bound = signature.bind_partial(*args, **kwargs)
     target = inspect.unwrap(value.func)
     for name, argument in bound.arguments.items():
-        schemas, allows_none = _row_schemas(
-            signature.parameters[name].annotation, target
-        )
-        if not schemas or (argument is None and allows_none):
+        rows = _row_schemas(signature.parameters[name].annotation, target)
+        if not rows.schemas:
+            if rows.unresolved and isinstance(argument, Row):
+                raise UnsupportedNode(
+                    f"{value.qualname}() parameter {name!r} takes a row but its "
+                    "annotation cannot be resolved",
+                )
             continue
-        if not any(type(argument) is schema for schema in schemas):
-            wanted = " or ".join(schema.__name__ for schema in schemas)
+        if argument is None and rows.allows_none:
+            continue
+        if not any(type(argument) is schema for schema in rows.schemas):
+            wanted = " or ".join(schema.__name__ for schema in rows.schemas)
             raise UnsupportedNode(
                 f"{value.qualname}() parameter {name!r} requires a "
                 f"{wanted} row, not {type_name(argument)}",
             )
 
 
-def _row_schemas(annotation: Any, func: Any) -> tuple[list[type[Row]], bool]:
-    """The Row schemas a parameter annotation names, and whether it admits None.
+class _AnnotationRows(typing.NamedTuple):
+    """What a parameter annotation says about rows (the solver's ``AnnotationRows``)."""
+
+    schemas: list[type[Row]]
+    allows_none: bool = False
+    unresolved: bool = False
+
+
+def _merge_rows(found: list[_AnnotationRows], allows_none: bool) -> _AnnotationRows:
+    return _AnnotationRows(
+        [schema for rows in found for schema in rows.schemas],
+        allows_none or any(rows.allows_none for rows in found),
+        any(rows.unresolved for rows in found),
+    )
+
+
+def _row_schemas(annotation: Any, func: Any) -> _AnnotationRows:
+    """The Row schemas a parameter annotation names, structurally.
 
     A postponed annotation (``from __future__ import annotations``) is parsed
-    and its names looked up in the trusted function's own module, the same
-    bindings the prover's inference finds. ``X | None``, ``Optional[X]`` and
-    ``Union[...]`` are looked through. ``clauz3.Row`` itself names no schema.
+    and its names looked up in the trusted function's own module, then in
+    builtins: the same bindings the prover's inference finds. ``X | None``,
+    ``Optional[X]``, ``Union[...]`` and forward references are looked through.
+    ``clauz3.Row`` itself names no schema.
     """
+    if isinstance(annotation, typing.ForwardRef):
+        # ``Optional["Public"]`` keeps its member as a forward reference.
+        annotation = annotation.__forward_arg__
     if isinstance(annotation, str):
         module = sys.modules.get(func.__module__)
-        return _row_schemas_in_source(ast.parse(annotation, mode="eval").body, module)
+        return _row_schemas_in_source(_parse_annotation(annotation), module)
     if annotation is None or annotation is type(None):
-        return [], True
-    members = typing.get_args(annotation)
+        return _AnnotationRows([], allows_none=True)
     if typing.get_origin(annotation) in (typing.Union, types.UnionType):
-        found = [_row_schemas(member, func) for member in members]
-        return (
-            [schema for schemas, _ in found for schema in schemas],
-            any(allows for _, allows in found),
-        )
+        members = typing.get_args(annotation)
+        return _merge_rows([_row_schemas(member, func) for member in members], False)
     if isinstance(annotation, type) and issubclass(annotation, Row):
-        return ([] if annotation is Row else [annotation]), False
-    return [], False
+        return _AnnotationRows([] if annotation is Row else [annotation])
+    return _AnnotationRows([])
 
 
-def _row_schemas_in_source(node: ast.expr, module: Any) -> tuple[list[type[Row]], bool]:
+def _parse_annotation(annotation: str) -> ast.expr:
+    """Parse a postponed annotation, refusing one that is not an expression.
+
+    The prover refuses the same string (``AstroidSyntaxError``) rather than
+    crash, so a typo in a trusted signature fails closed in both engines.
+    """
+    try:
+        return ast.parse(annotation, mode="eval").body
+    except SyntaxError as exc:
+        raise UnsupportedNode(f"cannot parse annotation {annotation!r}") from exc
+
+
+def _row_schemas_in_source(node: ast.expr, module: Any) -> _AnnotationRows:
     """``_row_schemas`` for a postponed annotation's parsed expression."""
     if isinstance(node, ast.Constant) and node.value is None:
-        return [], True
+        return _AnnotationRows([], allows_none=True)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        # A quoted annotation under ``from __future__ import annotations``.
+        return _row_schemas_in_source(_parse_annotation(node.value), module)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        left, left_none = _row_schemas_in_source(node.left, module)
-        right, right_none = _row_schemas_in_source(node.right, module)
-        return [*left, *right], left_none or right_none
+        return _merge_rows(
+            [
+                _row_schemas_in_source(node.left, module),
+                _row_schemas_in_source(node.right, module),
+            ],
+            False,
+        )
     if isinstance(node, ast.Subscript):
         origin = (
             node.value.attr
@@ -1209,27 +1251,37 @@ def _row_schemas_in_source(node: ast.expr, module: Any) -> tuple[list[type[Row]]
             else (node.value.id if isinstance(node.value, ast.Name) else "")
         )
         if origin not in {"Optional", "Union"}:
-            return [], False
+            return _AnnotationRows([])
         members = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-        found = [_row_schemas_in_source(member, module) for member in members]
-        return (
-            [schema for schemas, _ in found for schema in schemas],
-            origin == "Optional" or any(allows for _, allows in found),
+        return _merge_rows(
+            [_row_schemas_in_source(member, module) for member in members],
+            origin == "Optional",
         )
     if isinstance(node, (ast.Name, ast.Attribute)):
         resolved = _resolve_dotted(node, module)
+        if resolved is _UNRESOLVED:
+            return _AnnotationRows([], unresolved=True)
         if isinstance(resolved, type) and issubclass(resolved, Row):
-            return ([] if resolved is Row else [resolved]), False
-    return [], False
+            return _AnnotationRows([] if resolved is Row else [resolved])
+    return _AnnotationRows([])
+
+
+_UNRESOLVED = object()
 
 
 def _resolve_dotted(node: ast.expr, module: Any) -> Any:
-    """The object a dotted name (``schemas.Data``) denotes in ``module``."""
+    """The object a dotted name (``schemas.Data``) denotes, or ``_UNRESOLVED``."""
     if isinstance(node, ast.Name):
-        return getattr(module, node.id, None)
+        found = getattr(module, node.id, _UNRESOLVED)
+        if found is _UNRESOLVED:
+            found = getattr(builtins, node.id, _UNRESOLVED)
+        return found
     if isinstance(node, ast.Attribute):
-        return getattr(_resolve_dotted(node.value, module), node.attr, None)
-    return None
+        owner = _resolve_dotted(node.value, module)
+        if owner is _UNRESOLVED:
+            return _UNRESOLVED
+        return getattr(owner, node.attr, _UNRESOLVED)
+    return _UNRESOLVED
 
 
 def _apply_boundary(

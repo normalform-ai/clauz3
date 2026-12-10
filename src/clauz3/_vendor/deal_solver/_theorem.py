@@ -11,9 +11,9 @@ from clauz3.diagnostics import proof as proof_monitor
 
 from ._annotations import ann2type
 from ._cached_property import cached_property
-from ._context import Context
+from ._context import Context, LazyDomain
 from ._counterexamples import sequence_counterexample
-from ._domains import add_value_domain
+from ._domains import add_value_domain, lazy_domain_holds
 from ._eval_contracts import Contract, Contracts, eval_contracts
 from ._eval_expr import eval_expr
 from ._eval_stmt import eval_func
@@ -23,6 +23,9 @@ from ._proxies import BoolSort
 
 
 DEFAULT_TIMEOUT = 5.0
+#: The longest a check without the lazy Unicode domains may run before the
+#: theorem falls back to the complete check.
+LAZY_DOMAIN_TIMEOUT_MS = 2_000
 MAX_ASSUMPTION_CHECK_TIMEOUT = 1.0
 MAX_QUANTIFIER_SCAN_NODES = 100_000
 
@@ -83,6 +86,9 @@ class Constraint(typing.NamedTuple):
     condition: BoolSort
     description: str
     details: dict[str, object] | None = None
+    #: ``condition`` without the lazily checked Unicode domains, or None when
+    #: the theorem has none (see ``Theorem._lazy_domains``).
+    relaxed: BoolSort | None = None
 
 
 class Theorem:
@@ -222,29 +228,19 @@ class Theorem:
             descr = exc.name
             if exc.message:
                 descr += ': {}'.format(exc.message)
-            yield Constraint(
-                description=descr,
-                condition=self._imply(
-                    given=assumptions,
-                    expected=exc.cond,
-                ),
-            )
+            yield self._constraint(descr, given=assumptions, expected=exc.cond)
         for constraint in self._context.expected:
-            yield Constraint(
-                description='assertion',
+            yield self._constraint(
+                'assertion',
+                given=assumptions,
+                expected=constraint.m_not(ctx=self._context),
                 details=proof_monitor.details(constraint.expr),
-                condition=self._imply(
-                    given=assumptions,
-                    expected=constraint.m_not(ctx=self._context),
-                ),
             )
         for constraint in contracts.post:
-            yield Constraint(
-                description='post-condition',
-                condition=self._imply(
-                    given=assumptions,
-                    expected=constraint.m_not(ctx=self._context),
-                ),
+            yield self._constraint(
+                'post-condition',
+                given=assumptions,
+                expected=constraint.m_not(ctx=self._context),
             )
         try:
             for guarantee in self.get_guarantees(self._func):
@@ -259,20 +255,67 @@ class Theorem:
                         guarantee.as_string(),
                     )
                 constraint = value.m_bool(ctx=self._context)
-                yield Constraint(
-                    description='guarantee',
+                yield self._constraint(
+                    'guarantee',
+                    given=assumptions,
+                    expected=constraint.m_not(ctx=self._context),
                     details=(
                         {**proof_monitor.location(guarantee), 'predicate': guarantee.as_string()[:300]}
                         if proof_monitor.active() else None
-                    ),
-                    condition=self._imply(
-                        given=assumptions,
-                        expected=constraint.m_not(ctx=self._context),
                     ),
                 )
         except UnsupportedError as exc:
             exc.phase = 'guarantee expression'
             raise
+
+    def _constraint(
+        self,
+        description: str,
+        *,
+        given: BoolSort,
+        expected: BoolSort,
+        details: dict[str, object] | None = None,
+    ) -> Constraint:
+        """A constraint, with its condition also built without lazy domains."""
+        relaxed = None
+        if self._lazy_domains:
+            relaxed = self._imply(given=self._relaxed_assumptions, expected=expected)
+        return Constraint(
+            condition=self._imply(given=given, expected=expected),
+            description=description,
+            details=details,
+            relaxed=relaxed,
+        )
+
+    @cached_property
+    def _lazy_domains(self) -> list[LazyDomain]:
+        """The lazily checked domains that are top-level assumption terms.
+
+        A generated Unicode domain over a fresh string, row or query result is
+        a separate given. Z3 can be slow to satisfy such a quantifier, and Z3
+        5.x markedly so over a row field an ``ensures`` fixes to a literal. It
+        is also rarely needed: most models of the other assumptions already
+        give every string valid code points. So these domains are left out of
+        a first check and verified in its model instead (``_prove_lazily``).
+        A domain that was rewritten on the way (guarded by a branch, closed
+        over a loop frame) is not a top-level term and stays in every check.
+        """
+        top_level = {term.get_id() for term in self._assumption_terms}
+        return [
+            domain for domain in self._context.lazy_domains
+            if domain.term.expr.get_id() in top_level
+        ]
+
+    @cached_property
+    def _relaxed_assumptions(self) -> BoolSort:
+        lazy = {domain.term.expr.get_id() for domain in self._lazy_domains}
+        return BoolSort(expr=z3.And(*[
+            term for term in self._assumption_terms if term.get_id() not in lazy
+        ]))
+
+    def _lazy_domains_hold(self, model: z3.ModelRef) -> bool:
+        """Whether every lazy domain is true in ``model``, by decoding it."""
+        return all(lazy_domain_holds(domain.value, model) for domain in self._lazy_domains)
 
     def _imply(self, given: BoolSort, expected: BoolSort) -> BoolSort:
         # A & (A => E) is A & E. Normalize the local bad-path condition before
@@ -300,12 +343,14 @@ class Theorem:
                 return assumptions_proof
 
             for constraint in self.constraints:
-                solver = z3.Solver(ctx=self._z3_context)
-                timeout_ms = proof_monitor.solver_timeout_ms(int(self._timeout * 1000))
-                solver.set('timeout', timeout_ms)
-                solver.add(constraint.condition.expr)
                 proof_monitor.checking(constraint.description, constraint.details)
-                proof = self._prove(solver=solver, descr=constraint.description, timeout=timeout_ms / 1000)
+                proof = self._prove_lazily(constraint)
+                if proof is None:
+                    solver = z3.Solver(ctx=self._z3_context)
+                    timeout_ms = proof_monitor.solver_timeout_ms(int(self._timeout * 1000))
+                    solver.set('timeout', timeout_ms)
+                    solver.add(constraint.condition.expr)
+                    proof = self._prove(solver=solver, descr=constraint.description, timeout=timeout_ms / 1000)
                 proof_monitor.result(proof.conclusion.value, str(proof))
                 if proof_monitor.active() and proof.conclusion != Conclusion.OK:
                     return proof
@@ -336,6 +381,52 @@ class Theorem:
                 example=None,
             ))
         return self._select_proof(proofs=proofs)
+
+    def _prove_lazily(self, constraint: Constraint) -> Proof | None:
+        """Decide a constraint without its lazy domains, when that is sound.
+
+        The relaxed condition drops conjuncts, so ``unsat`` for it is ``unsat``
+        for the full condition: the obligation holds. A ``sat`` model is a
+        counterexample to the full condition only if it also satisfies every
+        dropped domain, which ``_lazy_domains_hold`` checks by decoding the
+        model's strings. Anything else (``unknown``, or a model with an
+        invalid code point) returns None and the caller runs the complete
+        check, so the conclusion never depends on the shortcut.
+        """
+        if constraint.relaxed is None:
+            return None
+        budget = min(int(self._timeout * 1000), LAZY_DOMAIN_TIMEOUT_MS)
+        remaining = proof_monitor.remaining_cpu_ms()
+        if remaining is not None:
+            # Under a CPU budget, leave most of it for the complete check
+            # (as ``_fewest_rows`` does), so an undecided shortcut cannot
+            # turn an in-budget obligation into a deadline skip.
+            budget = min(budget, int(remaining) // 4)
+            if budget < 1:
+                return None
+        solver = z3.Solver(ctx=self._z3_context)
+        solver.set('timeout', proof_monitor.solver_timeout_ms(budget))
+        solver.add(constraint.relaxed.expr)
+        result = solver.check()
+        if result == z3.unsat:
+            return Proof(
+                conclusion=Conclusion.OK,
+                description=constraint.description,
+                error=None,
+                example=None,
+            )
+        if result != z3.sat:
+            return None
+        model = solver.model()
+        if not self._lazy_domains_hold(model):
+            return None
+        smallest = _fewest_rows(solver, model)
+        return Proof(
+            conclusion=Conclusion.FAIL,
+            description=constraint.description,
+            error=None,
+            example=Model(smallest if self._lazy_domains_hold(smallest) else model),
+        )
 
     @cached_property
     def _assumption_terms(self) -> list[z3.BoolRef]:
@@ -400,10 +491,32 @@ class Theorem:
             return None
         # Retain the plain conjuncts in this solver and add every remaining
         # frozen term, so this second query includes the complete antecedent.
-        solver.add(*[
+        # Lazy domains go last: when a model of everything else already
+        # satisfies them, the antecedent is satisfiable and cannot be vacuous.
+        lazy = {domain.term.expr.get_id() for domain in self._lazy_domains}
+        eager = [
             term
             for term, has_quantifier in zip(terms, quantified, strict=True)
-            if has_quantifier
+            if has_quantifier and term.get_id() not in lazy
+        ]
+        if lazy:
+            if eager or not plain_terms:
+                solver.add(*eager)
+                eager = []
+                if proof_monitor.active():
+                    solver.set('timeout', proof_monitor.solver_timeout_ms(int(timeout * 1000)))
+                result = solver.check()
+                if result == z3.unsat:
+                    return self._vacuous_proof()
+            else:
+                # The plain check just returned sat on exactly these terms.
+                result = z3.sat
+            if result == z3.sat and self._lazy_domains_hold(solver.model()):
+                return None
+        solver.add(*eager, *[
+            term
+            for term, has_quantifier in zip(terms, quantified, strict=True)
+            if has_quantifier and term.get_id() in lazy
         ])
         if proof_monitor.active():
             solver.set('timeout', proof_monitor.solver_timeout_ms(int(timeout * 1000)))

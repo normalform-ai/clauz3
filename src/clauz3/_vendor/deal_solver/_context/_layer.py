@@ -57,6 +57,13 @@ class ExceptionInfo(typing.NamedTuple):
         return _is_small(self.cond.expr) and z3.is_false(z3.simplify(self.cond.expr))
 
 
+class LazyDomain(typing.NamedTuple):
+    """A generated Unicode domain and the value whose strings it bounds."""
+
+    term: BoolSort      # the given, exactly as added to ``Context.given``
+    value: ProxySort    # a str, row or query-result proxy
+
+
 class BreakInfo(typing.NamedTuple):
     """A ``break`` reached under ``cond`` in the innermost enclosing loop body."""
 
