@@ -102,5 +102,5 @@ the change, then start a new session.
 
 ## Resume
 
-`clauz3 resume <session-id>` keeps the tier, takes a fresh snapshot and checks
-the tool surface again.
+`clauz3 resume <session-id>` keeps the tier and checks the tool surface
+again. It refuses if a protected path changed since the session started.

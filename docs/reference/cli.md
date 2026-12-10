@@ -507,8 +507,10 @@ was added, removed or changed:
 **The runtime must live outside the project.** The agent may edit anything
 unprotected inside the project, so a workspace-edit session refuses to start
 when Clauz3's Python environment (`sys.prefix`), its interpreter, the
-`clauz3` package or the agent's executable is inside the project, such as a
-project `.venv` or `node_modules/.bin/claude`. A `.pth` file or a patched
+`clauz3` package, any entry of its import path (`sys.path`, `PYTHONPATH`,
+`PYTHONHOME`, `PYTHONUSERBASE`), its session store, the agent's executable or
+Claude's configuration is inside the project, such as a project `.venv`,
+`PYTHONPATH=src` or `node_modules/.bin/claude`. A `.pth` file or a patched
 prover there would run before any check. Install Clauz3 outside the project,
 for example with `uv tool install clauz3`.
 
@@ -556,8 +558,10 @@ the tools Claude reports in its `init` event. Unless they are exactly `Read`,
 the only, connected, MCP server, startup fails and the agent does not start.
 No model request is made. Clauz3's own processes run with
 `PYTHONDONTWRITEBYTECODE=1`, so proofs leave no bytecode caches in protected
-folders. Resume keeps the tier, takes a new snapshot and checks the tools
-again.
+folders. Resume keeps the tier and checks the tools again. The first
+snapshot is kept in the session store, and resume refuses if a protected
+path changed since the session started; revert the change or start a new
+session.
 
 The check also refuses a run after any new or changed symlink anywhere in the
 project, `.git` included, that resolves outside it, since an editor could write outside the

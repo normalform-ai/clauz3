@@ -28,7 +28,7 @@ from clauz3.sessions.protected import (
     MODULE_SUFFIXES,
     PROTECTED_DIRS,
     PROTECTED_FILES,
-    hooks_path,
+    git_paths,
 )
 
 #: Characters Claude's permission rules read as patterns in a path.
@@ -96,13 +96,14 @@ def claude_deny_rules(project: Path, extra: Iterable[str] = ()) -> list[str]:
     ...
     ValueError: --workspace-edit cannot protect /a[1]: it contains ...
     """
+    extra = list(extra)
     folders = list(PROTECTED_DIRS)
-    if (hooks := hooks_path(project)) is not None:
-        folders.append(hooks)
+    # The hooks folder, and git configuration files ([include] targets).
+    git = git_paths(project)
     files = list(PROTECTED_FILES)
-    for path in extra:
+    for path in [*extra, *git]:
         (folders if (project / path).is_dir() else files).append(path)
-    for path in [project.as_posix(), *extra, *([hooks] if hooks else [])]:
+    for path in [project.as_posix(), *extra, *git]:
         if any(c in GLOB_CHARACTERS for c in path):
             raise ValueError(
                 f"--workspace-edit cannot protect {path}: it contains one of "

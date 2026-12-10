@@ -49,10 +49,17 @@ from clauz3.libraries.setup import choose_libraries
 from clauz3.runner import discover_trusted_roots
 from clauz3.sessions import providers
 from clauz3.sessions.bridges import enabled_bridge_names
-from clauz3.sessions.protected import relative_extras, take_snapshot
+from clauz3.sessions.protected import (
+    Snapshot,
+    changes,
+    relative_extras,
+    take_snapshot,
+)
 from clauz3.sessions.records import (
     SessionRecord,
+    load_protected_snapshot,
     load_session,
+    save_protected_snapshot,
     save_session,
     selection_fingerprints,
     session_lease,
@@ -870,12 +877,25 @@ def start_session(
                     json.dumps([skill.record() for skill in skills])
                 )
             protected_snapshot = None
+            snapshot = None
             if workspace_edit:
+                if _resume is not None:
+                    # A resume continues the original session: protected
+                    # changes made since it started are not silently accepted.
+                    original = Snapshot.from_json(
+                        load_protected_snapshot(record.session_id)
+                    )
+                    if found := changes(original):
+                        raise StartError(
+                            "cannot resume: protected paths changed since this "
+                            "session started: "
+                            + ", ".join(found[:10])
+                            + "; review them and use clauz3 start for a new session"
+                        )
                 # Taken before any agent starts, outside the project.
+                snapshot = take_snapshot(cwd, protected_extra)
                 protected_snapshot = Path(session_directory) / "protected.json"
-                protected_snapshot.write_text(
-                    take_snapshot(cwd, protected_extra).to_json()
-                )
+                protected_snapshot.write_text(snapshot.to_json())
             _check_bridge(cwd, roots, base_env, skills_snapshot, protected_snapshot)
             print(
                 "MCP bridge checked: run, tools, libraries, status, "
@@ -1117,6 +1137,8 @@ def start_session(
                     )
                 if _resume is None:
                     save_session(record)
+                    if snapshot is not None:
+                        save_protected_snapshot(record.session_id, snapshot.to_json())
                 print(f"Clauz3 session: {record.session_id}", file=sys.stderr)
                 harness = subprocess.Popen(
                     (
@@ -1198,23 +1220,41 @@ def _check_runtime_outside(project: Path, executables: list[str]) -> None:
     clauz3.sessions.launcher.StartError: --workspace-edit needs ...
     """
     import clauz3
+    from clauz3.libraries.discovery import global_library_root
 
+    home = Path.home()
+    claude_config = os.environ.get("CLAUDE_CONFIG_DIR")
     candidates = [
         Path(sys.prefix),
         Path(sys.base_prefix),
         Path(sys.executable),
         Path(clauz3.__file__).parent,
         *map(Path, executables),
+        # Everything Python may import from, here and in every subprocess.
+        *(Path(entry) for entry in sys.path if entry),
+        *(
+            project / entry
+            for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE")
+            for entry in os.environ.get(name, "").split(os.pathsep)
+            if entry
+        ),
+        # Session records (their fingerprints guard resume) and Claude's own
+        # configuration.
+        global_library_root(),
+        Path(claude_config) if claude_config else home / ".claude",
+        home / ".claude.json",
     ]
     for candidate in candidates:
         real = candidate.resolve()
         if real.is_relative_to(project):
             raise StartError(
-                "--workspace-edit needs Clauz3's Python environment and the agent "
-                f"runtime outside the project, but {real} is inside it: the agent "
-                "could edit the code that checks it. Install clauz3 with "
+                "--workspace-edit needs Clauz3's Python environment, its import "
+                "path (PYTHONPATH), its session store and the agent runtime and "
+                f"configuration outside the project, but {real} is inside it: the "
+                "agent could edit what checks it. Install clauz3 with "
                 "`uv tool install clauz3` (or another environment outside the "
-                "project) and the agent CLI outside the project."
+                "project), unset PYTHONPATH, and install the agent CLI outside "
+                "the project."
             )
 
 

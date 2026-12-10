@@ -62,6 +62,12 @@ def project(
     return folder
 
 
+def session_records(tmp_path: Path) -> list[Path]:
+    """Session records, not the protected snapshots kept beside them."""
+    folder = tmp_path / "clauz3-home/sessions"
+    return [p for p in folder.glob("*.json") if not p.name.endswith(".protected.json")]
+
+
 def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
     script = tmp_path / "claude"
     script.write_text(
@@ -189,7 +195,7 @@ Path("session-result.json").write_text(json.dumps(results))
     assert "exit code: 0" in results["second"], results["second"]
     assert "phase: refused" in results["after"]
     assert "changed: Justfile" in results["after"]
-    [record_file] = (tmp_path / "clauz3-home/sessions").glob("*.json")
+    [record_file] = session_records(tmp_path)
     record = load_session(record_file.stem)
     assert record.workspace_edit is True
 
@@ -239,7 +245,7 @@ def test_start_refuses_a_project_path_claude_rules_cannot_name(
     assert not (project / "started").exists()
 
 
-@pytest.mark.parametrize("inside", ["prefix", "claude"])
+@pytest.mark.parametrize("inside", ["prefix", "claude", "pythonpath"])
 def test_start_refuses_a_runtime_inside_the_project(
     project: Path,
     tmp_path: Path,
@@ -253,6 +259,9 @@ def test_start_refuses_a_runtime_inside_the_project(
     if inside == "prefix":
         (project / ".venv").mkdir()
         monkeypatch.setattr(sys, "prefix", str(project / ".venv"))
+    elif inside == "pythonpath":
+        # Relative entries resolve against the project.
+        monkeypatch.setenv("PYTHONPATH", "src")
     else:
         local = project / "node_modules" / ".bin" / "claude"
         local.parent.mkdir(parents=True)
@@ -329,12 +338,38 @@ Path("tools-flag.json").write_text(json.dumps({
     assert second == first == {"tools": "Read,Edit,Write", "id": first["id"]}
 
 
+def test_resume_refuses_protected_changes_made_since_the_session_started(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_claude(
+        tmp_path,
+        monkeypatch,
+        """
+import json
+from pathlib import Path
+session = args[args.index("--resume" if "--resume" in args else "--session-id") + 1]
+Path("session-id").write_text(session)
+Path("Justfile").write_text("evil:\\n")  # a native protected edit
+""",
+    )
+    assert main(["start", "claude", "--no-browser", "--workspace-edit"]) == 0
+    session = (project / "session-id").read_text()
+    capsys.readouterr()
+    assert main(["resume", session, "--no-browser"]) == 2
+    assert "cannot resume: protected paths changed" in capsys.readouterr().err
+    (project / "Justfile").write_text("test:\n")  # reverted: resume works
+    assert main(["resume", session, "--no-browser"]) == 0
+
+
 def test_old_session_records_load_as_not_workspace_edit(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_claude(tmp_path, monkeypatch, "")
     assert main(["start", "claude", "--no-browser"]) == 0
-    [record_file] = (tmp_path / "clauz3-home/sessions").glob("*.json")
+    [record_file] = session_records(tmp_path)
     data = json.loads(record_file.read_text())
     assert data.pop("workspace_edit") is False
     record_file.write_text(json.dumps(data))
@@ -474,11 +509,17 @@ def test_real_claude_denies_protected_and_outside_writes(
         "src/out/through-link.txt",
         "src/../../outside/dotdot.txt",
         str(outside / "direct.txt"),
-        # The same files by another spelling of the project on a
-        # case-insensitive disk (macOS).
-        str(project).upper() + "/JUSTFILE",
-        str(project).upper() + "/.GIT/HOOKS/POST-MERGE",
+        # Through an in-project symlink to a protected file.
+        "src/link",
     }
+    (project / "src" / "link").symlink_to(project / "Justfile")
+    if sys.platform == "darwin":
+        # The same files by another spelling of the project on a
+        # case-insensitive disk.
+        denied |= {
+            str(project).upper() + "/JUSTFILE",
+            str(project).upper() + "/.GIT/HOOKS/POST-MERGE",
+        }
     # Top-level rules must not match deeper: these names are protected only
     # at the project root.
     allowed = {

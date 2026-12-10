@@ -70,6 +70,25 @@ def save_session(record: SessionRecord) -> None:
         json.dump({"version": 1, **asdict(record)}, stream, indent=2)
 
 
+def save_protected_snapshot(session_id: str, snapshot_json: str) -> None:
+    """Keep a workspace-edit session's first snapshot for its resumes."""
+    descriptor = os.open(
+        _path(session_id, "protected.json"),
+        os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+        0o600,
+    )
+    with os.fdopen(descriptor, "w") as stream:
+        stream.write(snapshot_json)
+
+
+def load_protected_snapshot(session_id: str) -> str:
+    descriptor = os.open(
+        _path(session_id, "protected.json"), os.O_RDONLY | os.O_NOFOLLOW
+    )
+    with os.fdopen(descriptor) as stream:
+        return stream.read()
+
+
 def load_session(session_id: str) -> SessionRecord:
     path = _path(session_id, "json")
     try:
