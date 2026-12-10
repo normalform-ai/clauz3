@@ -35,6 +35,7 @@ def create_session_tools(
     roots: list[Path],
     skills: tuple[SkillDocument, ...] | None = None,
     protected: Snapshot | None = None,
+    protected_file: Path | None = None,
 ) -> FastMCP:
     server = FastMCP("clauz3")
     status_file = os.environ.get(STATUS_FILE_ENV)
@@ -43,6 +44,7 @@ def create_session_tools(
         roots,
         status_file=Path(status_file) if status_file else None,
         protected=protected,
+        protected_file=protected_file,
     )
     # Freeze documentation before serving agent requests. No code is imported.
     catalogue = snapshot_catalogue(cwd, roots)
@@ -179,7 +181,9 @@ if __name__ == "__main__":
         protected = Snapshot.from_json(args.protected_snapshot.read_text())
         if protected.project != args.cwd.resolve():
             parser.error("the protected-path snapshot is for another project")
-    server = create_session_tools(args.cwd, args.roots, skills, protected)
+    server = create_session_tools(
+        args.cwd, args.roots, skills, protected, args.protected_snapshot
+    )
     if args.check:
         print(json.dumps([tool.name for tool in asyncio.run(server.list_tools())]))
     else:

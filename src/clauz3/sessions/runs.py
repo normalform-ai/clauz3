@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -155,15 +156,19 @@ def check_protected_session(protected: Snapshot, roots: list[Path]) -> None:
         raise ValueError(f"workspace edit: {problem}")
     project = protected.project.resolve()
     for root in roots:
-        real = root.resolve()
-        if real.is_relative_to(project):
-            relative = real.relative_to(project).as_posix()
-            if relative not in protected.entries:
-                raise ValueError(
-                    f"workspace edit: the trusted root {relative} is not a "
-                    "protected path, so the agent could edit it. Install the "
-                    "library under .clauz3/ (clauz3 install) or cz3tools/."
-                )
+        # The path imports use, and the real one; either must be covered.
+        paths = [Path(os.path.normpath(root)), root.resolve()]
+        keys = [
+            p.relative_to(project).as_posix()
+            for p in paths
+            if p.is_relative_to(project)
+        ]
+        if keys and not any(key in protected.entries for key in keys):
+            raise ValueError(
+                f"workspace edit: the trusted root {keys[0]} is not a protected "
+                "path, so the agent could edit it. Install the library under "
+                ".clauz3/ (clauz3 install) or cz3tools/."
+            )
 
 
 class Runs:
@@ -174,21 +179,31 @@ class Runs:
         *,
         status_file: Path | None = None,
         protected: Snapshot | None = None,
+        protected_file: Path | None = None,
     ) -> None:
         self.cwd = cwd
         self.roots = roots
         # A workspace-edit session's startup snapshot of its protected paths.
         self.protected = protected
-        # The worker's import guard reads it from a private file.
+        # The worker's import guard reads it from a private file: the bridge's
+        # own snapshot file, or a copy.
         self.protected_file: str | None = None
+        # Bytecode goes to, and is read only from, a private folder: a .pyc
+        # planted in a project __pycache__ is never loaded.
+        self.pycache: str | None = None
         if protected is not None:
             check_protected_session(protected, roots)
-            descriptor, self.protected_file = tempfile.mkstemp(
-                prefix="clauz3-protected-", suffix=".json"
-            )
-            with os.fdopen(descriptor, "w") as stream:
-                stream.write(protected.to_json())
-            weakref.finalize(self, os.unlink, self.protected_file)
+            if protected_file is not None:
+                self.protected_file = str(protected_file)
+            else:
+                descriptor, self.protected_file = tempfile.mkstemp(
+                    prefix="clauz3-protected-", suffix=".json"
+                )
+                with os.fdopen(descriptor, "w") as stream:
+                    stream.write(protected.to_json())
+                weakref.finalize(self, os.unlink, self.protected_file)
+            self.pycache = tempfile.mkdtemp(prefix="clauz3-pycache-")
+            weakref.finalize(self, shutil.rmtree, self.pycache, True)
         self.timeout = proof_timeout()
         self.wall_timeout = proof_wall_timeout()
         self.records: dict[str, dict[str, object]] = {}
@@ -427,8 +442,11 @@ class Runs:
                 env={
                     **os.environ,
                     **(
-                        {SNAPSHOT_ENV: self.protected_file}
-                        if self.protected_file is not None
+                        {
+                            SNAPSHOT_ENV: self.protected_file,
+                            "PYTHONPYCACHEPREFIX": self.pycache,
+                        }
+                        if self.protected_file is not None and self.pycache
                         else {}
                     ),
                 },

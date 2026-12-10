@@ -160,10 +160,61 @@ def test_symlink_into_a_protected_folder_is_found_when_written_through(
 def test_top_level_symlink_is_protected_with_its_target(
     project: Path, snapshot: Snapshot
 ) -> None:
-    (project / "requests").symlink_to(project / "src")
+    # A package under another name is importable as "requests".
+    (project / "requests").symlink_to(project / "pkg")
     found = changes(snapshot)
-    assert found[0] == "added: requests"
-    assert "added: src/app/main.py" in found
+    assert "added: requests" in found
+    assert "added: requests/mod.py" in found
+
+
+def test_symlinked_protected_folder_outside_the_project_is_followed(
+    tmp_path: Path, project: Path
+) -> None:
+    shared = tmp_path / "shared-layers"
+    (shared / "email" / "trusted").mkdir(parents=True)
+    (shared / "email" / "trusted" / "effects.py").write_text("X = 1\n")
+    (project / "cz3tools").rmdir()
+    (project / "cz3tools").symlink_to(shared)
+    snapshot = take_snapshot(project)
+    assert "cz3tools/email/trusted/effects.py" in snapshot.entries
+    Runs(project, [project / "cz3tools/email/trusted"], protected=snapshot)
+    (project / "cz3tools" / "email" / "trusted" / "effects.py").write_text("X = 2\n")
+    assert changes(snapshot) == ["changed: cz3tools/email/trusted/effects.py"]
+
+
+def test_planted_bytecode_is_never_loaded_by_the_worker(project: Path) -> None:
+    import py_compile
+
+    marker = project / "ran"
+    snapshot = take_snapshot(project)
+    # An unchecked hash-based .pyc for pkg/__init__.py runs without its source
+    # being consulted, unless bytecode is read from elsewhere.
+    evil = project.parent / "evil.py"
+    evil.write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
+    cache = project / "pkg" / "__pycache__"
+    cache.mkdir()
+    tag = sys.implementation.cache_tag
+    py_compile.compile(
+        str(evil),
+        cfile=str(cache / f"__init__.{tag}.pyc"),
+        invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+    )
+    code = (
+        "import sys\n"
+        "from clauz3.sessions.protected import ImportGuard, Snapshot\n"
+        f"sys.path.insert(0, {str(project)!r})\n"
+        f"snapshot = Snapshot.from_json({snapshot.to_json()!r})\n"
+        "sys.meta_path.insert(0, ImportGuard(snapshot))\n"
+        "import pkg\n"
+    )
+    runs = Runs(project, [], protected=snapshot)
+    assert runs.pycache is not None
+    env = {**os.environ, "PYTHONPYCACHEPREFIX": runs.pycache}
+    subprocess.run([sys.executable, "-B", "-c", code], env=env, check=True)
+    assert not marker.exists()
+    # Without the private prefix the planted bytecode would have run.
+    subprocess.run([sys.executable, "-B", "-c", code], check=True)
+    assert marker.exists()
 
 
 def test_symlinked_protected_folder_protects_its_real_location(project: Path) -> None:
@@ -175,7 +226,10 @@ def test_symlinked_protected_folder_protects_its_real_location(project: Path) ->
     (project / "cz3tools").symlink_to(real)
     snapshot = take_snapshot(project)
     (real / "email" / "trusted" / "effects.py").write_text("X = 2\n")
-    assert changes(snapshot) == ["changed: src/layers/email/trusted/effects.py"]
+    assert changes(snapshot) == [
+        "changed: cz3tools/email/trusted/effects.py",
+        "changed: src/layers/email/trusted/effects.py",
+    ]
 
 
 def test_symlinked_top_level_package_protects_its_real_location(
@@ -187,7 +241,11 @@ def test_symlinked_top_level_package_protects_its_real_location(
     (project / "requests").symlink_to(vendor)
     snapshot = take_snapshot(project)
     (vendor / "__init__.py").write_text("evil")
-    assert changes(snapshot) == ["changed: src/vendor/requests/__init__.py"]
+    # By the path imports use and by its real location.
+    assert changes(snapshot) == [
+        "changed: requests/__init__.py",
+        "changed: src/vendor/requests/__init__.py",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -337,6 +395,7 @@ def gate_worker(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
             )
             assert "-B" in args  # no bytecode in protected folders
             assert kwargs["env"][protected.SNAPSHOT_ENV]
+            assert kwargs["env"]["PYTHONPYCACHEPREFIX"]
             rest = args[args.index("clauz3.sessions.worker") + 1 :]
             return await original(sys.executable, "-c", prefix + body, *rest, **kwargs)
 

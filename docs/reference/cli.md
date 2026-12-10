@@ -498,9 +498,12 @@ was added, removed or changed:
 | `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `uv.toml`, `setup.py`, `setup.cfg`, `tox.ini`, `noxfile.py`, `conftest.py`, `.pre-commit-config.yaml`, `.envrc` | run later by people or CI with more authority |
 
 Top-level names match case-insensitively: a `makefile` planted beside
-`Makefile` counts. A symlink under a protected path is fingerprinted by its
-target, and when it points inside the project, its real location is
-protected as well (for example `cz3tools -> src/layers`). Git's object store,
+`Makefile` counts. A symlink under a protected path is followed wherever it points,
+and what it reaches is protected under the path through the link (for
+example `cz3tools -> /shared/layers` protects
+`cz3tools/email/trusted/effects.py`); a target inside the project is also
+protected at its real location. A top-level symlink is followed when it
+points at a package or a file. Git's object store,
 refs and index are not protected: they are data, and ordinary git commands
 rewrite them. Submodule git folders (`.git/modules/*/hooks`, `config`) are
 not covered yet.
@@ -520,9 +523,9 @@ fails rather than leaving out the hooks and include rows. This holds during exec
 the project files it has imported at the approval and execution checks, and
 the bridge refuses any outside the snapshot. Move such code under
 `cz3tools/` (or install it as a library) to use it in a workspace-edit
-session. The worker runs with `-B`, so proofs write no bytecode, and the
-bytecode caches of protected top-level modules and packages
-(`__pycache__/`) are protected.
+session. The worker runs with `-B` and a private `PYTHONPYCACHEPREFIX`, so proofs
+neither write bytecode into the project nor read a `.pyc` planted in a
+project `__pycache__/`; those caches are protected as well.
 
 The check also refuses a run after any new or changed symlink anywhere in the
 project, `.git` included, that resolves outside it, since an editor could write outside the

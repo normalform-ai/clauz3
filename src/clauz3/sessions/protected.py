@@ -7,22 +7,17 @@ does not rely on those rules: the launcher snapshots the protected paths before
 the agent starts, and the bridge compares the workspace against that snapshot
 before every proof and again before every approval request.
 
-The snapshot covers:
+The snapshot covers (``PROTECTED_DIRS`` and ``PROTECTED_FILES`` are the
+single list; ``docs/reference/cli.md#workspace-edit`` explains each row):
 
-* whole folders: ``.clauz3/``, ``cz3tools/``, legacy ``tools/``, the agent
-  runtimes' folders (``.agents/``, ``.agent/``, ``.claude/``, ``.codex/``,
-  ``.pi/``), ``.github/``, and git's ``hooks/`` and ``info/`` (plus a
-  ``core.hooksPath`` folder inside the project);
-* single files: git's ``config``, a ``.git`` file, agent instruction files,
-  build and CI files (``Justfile``, ``Makefile``, ``pyproject.toml`` ...);
-* everything the project root offers as an import: the project root is an
-  import root of trusted code, so a top-level ``requests.py`` or
-  ``requests/__init__.py`` would shadow a real package. Every top-level module
-  file, every top-level folder's ``__init__`` file and every top-level symlink
-  is protected;
-* explicit extra paths (an operator's ``--policy`` file and ``--skills-dir``
-  folders inside the project);
-* every symlink in the project: a new or changed symlink that resolves outside
+* whole folders in ``PROTECTED_DIRS`` and single files in ``PROTECTED_FILES``,
+  plus git's ``core.hooksPath`` folder and configuration files inside the
+  project, and the operator's ``--policy`` and ``--skills-dir`` paths;
+* everything the project root offers as an import: every top-level module
+  file, every top-level folder's ``__init__`` file and bytecode cache, the
+  top-level ``__pycache__`` and every top-level symlink;
+* whatever a symlink under those points to, keyed by the path through it;
+* every symlink in the project: a new or changed one that resolves outside
   the project lets an editor write outside it.
 
 Top-level names match case-insensitively, as they do on macOS.
@@ -179,25 +174,51 @@ def relative_extras(project: Path, paths: Iterable[Path]) -> tuple[str, ...]:
 def take_snapshot(project: Path, extra: Iterable[str] = ()) -> Snapshot:
     """Fingerprint the protected paths of ``project`` (an absolute, real path).
 
-    A symlink under a protected path is fingerprinted by its target, and when
-    it resolves inside the project, what it points to is protected too: the
-    agent must not reach a trusted source through its real location.
+    A symlink under a protected path is followed wherever it points, and
+    what it reaches is keyed by the path through the link, which is the path
+    an import or an editor uses (``cz3tools -> /shared/layers`` protects
+    ``cz3tools/email/trusted/effects.py``). A target inside the project is
+    also keyed by its real path. A top-level symlink outside the protected
+    names is followed when it points at a package or a file; ``.git`` is
+    never followed (its config, hooks and info are walked through it).
     """
     extra = tuple(extra)
     entries: dict[str, str] = {}
-    pending = [project / relative for relative in _protected_roots(project, extra)]
+    roots, protected_heads = _protected_roots(project, extra)
     seen: set[Path] = set()
-    while pending:
-        for path in _walk(pending.pop()):
-            relative = path.relative_to(project).as_posix()
+
+    def visit(path: Path, key: str, follow: bool) -> None:
+        for item in _walk(path):
+            sub = item.relative_to(path).as_posix()
+            relative = key if sub == "." else f"{key}/{sub}"
             if relative in entries:
                 continue
-            entries[relative] = _fingerprint(path)
-            if path.is_symlink():
-                target = path.resolve()
-                if target.is_relative_to(project) and target not in seen:
-                    seen.add(target)
-                    pending.append(target)
+            entries[relative] = _fingerprint(item)
+            if not item.is_symlink() or not follow:
+                continue
+            target = item.resolve()
+            if target in seen or not target.is_dir():
+                continue
+            seen.add(target)
+            visit(target, relative, follow)
+            if target.is_relative_to(project):
+                visit(target, target.relative_to(project).as_posix(), follow)
+
+    for relative in roots:
+        path = project / relative
+        top = relative.split("/", 1)[0]
+        if top.casefold() in protected_heads or "/" in relative:
+            visit(path, relative, follow=top != ".git" or "/" in relative)
+        elif path.is_symlink() and top != ".git":
+            # A generic top-level link: a package or module it points at is
+            # importable under its name.
+            target = path.resolve()
+            package = target.is_dir() and any(
+                child.name.split(".", 1)[0] == "__init__" for child in _listing(target)
+            )
+            visit(path, relative, follow=package)
+        else:
+            visit(path, relative, follow=False)
     links = {
         path.relative_to(project).as_posix(): os.readlink(path)
         for path in _symlinks(project)
@@ -285,20 +306,34 @@ class ImportGuard(importlib.abc.MetaPathFinder):
         return None
 
     def check(self, fullname: str, origin: str) -> None:
-        """Raise if ``origin`` is an unprotected or changed project file."""
-        real = os.path.realpath(origin)
-        if os.path.commonpath([self.project, real]) != self.project:
+        """Raise if ``origin`` is an unprotected or changed project file.
+
+        The path the import used is checked first (it may run through a
+        symlink under a protected folder), then the file's real path.
+        """
+        keys = []
+        for candidate in (os.path.normpath(origin), os.path.realpath(origin)):
+            if os.path.commonpath([self.project, candidate]) == self.project:
+                keys.append(
+                    (
+                        Path(os.path.relpath(candidate, self.project)).as_posix(),
+                        candidate,
+                    )
+                )
+        if not keys:
             return
-        relative = Path(os.path.relpath(real, self.project)).as_posix()
-        expected = self.entries.get(relative)
-        if expected is None:
+        relative = keys[0][0]
+        known = [(key, path) for key, path in keys if key in self.entries]
+        if not known:
             raise ImportError(
                 f"refused to import {fullname} from {relative}: the agent may "
                 "edit it in this workspace-edit session. Move trusted "
                 "dependencies under cz3tools/ or install them as a library.",
                 name=fullname,
             )
-        if _fingerprint(Path(real)) != expected:
+        if not any(
+            _fingerprint(Path(path)) == self.entries[key] for key, path in known
+        ):
             raise ImportError(
                 f"refused to import {fullname} from {relative}: it changed since "
                 "this workspace-edit session started.",
@@ -338,14 +373,18 @@ def check(before: Snapshot) -> None:
         raise ProtectedPathsChanged(found)
 
 
-def _protected_roots(project: Path, extra: tuple[str, ...]) -> list[str]:
-    """Project-relative paths whose whole subtree is fingerprinted.
+def _protected_roots(
+    project: Path, extra: tuple[str, ...]
+) -> tuple[list[str], set[str]]:
+    """Project-relative paths whose whole subtree is fingerprinted, and the
+    case-folded top-level names that are protected as such.
 
     A top-level name matches every entry that equals it in any case, so a
     ``makefile`` beside ``Makefile`` is protected too.
     """
     names: list[str] = [*PROTECTED_DIRS, *PROTECTED_FILES, *extra]
     names += git_paths(project)
+    heads = {name.split("/", 1)[0].casefold() for name in names}
     listing = _listing(project)
     by_case: dict[str, list[str]] = {}
     for entry in listing:
@@ -378,7 +417,7 @@ def _protected_roots(project: Path, extra: tuple[str, ...]) -> list[str]:
             if initializers:
                 # A package's bytecode cache holds its initializer's .pyc.
                 roots.append(f"{name}/__pycache__")
-    return list(dict.fromkeys(roots))
+    return list(dict.fromkeys(roots)), heads
 
 
 def _listing(folder: Path) -> list[Path]:
@@ -404,7 +443,10 @@ def _fingerprint(path: Path) -> str:
     """``dir``, ``link:<target>`` or ``file:<mode>:<sha256>`` for ``path``."""
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode):
-        return f"link:{os.readlink(path)}"
+        # A link to a file stands for that file's content too.
+        target = path.resolve()
+        content = _fingerprint(target) if target.is_file() else ""
+        return f"link:{os.readlink(path)}" + (f":{content}" if content else "")
     if stat.S_ISDIR(info.st_mode):
         return "dir"
     digest = hashlib.sha256()
@@ -416,12 +458,17 @@ def _fingerprint(path: Path) -> str:
 
 
 def _symlinks(project: Path) -> Iterator[Path]:
+    git_objects = project / ".git" / "objects"
     for folder, dirs, files in os.walk(project, followlinks=False):
         here = Path(folder)
         for name in [*dirs, *files]:
             path = here / name
             if path.is_symlink():
                 yield path
+        if here == git_objects:
+            # Content-addressed and often huge: links at its top level are
+            # checked, its fan-out folders are not walked.
+            dirs[:] = []
 
 
 def git_paths(project: Path) -> list[str]:
