@@ -15,9 +15,9 @@ def max_bookings(n: int) -> ContractSpec:
 
 
 @contract
-def max_cost(limit: int) -> ContractSpec:
-    """Guarantee no booking authorises more than limit."""
-    return Book.all(lambda b: b.cost <= limit)
+def max_price(limit: int) -> ContractSpec:
+    """Guarantee no booked slot costs more than limit."""
+    return Book.all(lambda b: b.slot.price <= limit)
 
 
 @contract

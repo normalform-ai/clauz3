@@ -381,7 +381,7 @@ def read_preview(path: str) -> str:
 <section class="center">
   <h2>One run, end to end</h2>
   <img src="../assets/figure-tennis.svg"
-       alt="UML sequence diagram of a ClauZ3 run for the tennis booking. The user asks the agent to book a Saturday-morning court for at most $30 and tell Pat. The agent submits a short program with four guarantees; ClauZ3 proves them for any list of courts. The approval card shows only the four guarantees; the user approves and ClauZ3 verifies the signed receipt. The Python interpreter then runs the program, calling the court booking service to list courts, find a free slot and book one court, and the email API to send one email. The result returns to the agent and the user."
+       alt="UML sequence diagram of a ClauZ3 run for the tennis booking. The user asks the agent to book a Saturday-morning court for at most $30 and tell Pat. The agent submits a short program with four guarantees; ClauZ3 proves them for any list of free slots. The approval card shows only the four guarantees; the user approves and ClauZ3 verifies the signed receipt. The Python interpreter then runs the program, calling the court booking service to list Saturday's free slots and book one, and the email API to send one email. The result returns to the agent and the user."
        style="max-height: 640px; width: auto; box-shadow: 0 4px 14px rgba(0,0,0,0.08); border-radius: 10px;">
   <p class="note" style="text-align: center;">
     “Book me a court on Saturday morning, $30 max, and tell Pat.” The agent
@@ -395,26 +395,25 @@ def read_preview(path: str) -> str:
   <p style="font-size: 0.7em; margin-bottom: 0.2em;"><code>examples/tennis/cases/weekly_booking_pass.py</code></p>
   <pre><code class="language-python" data-trim>
 from cz3tools.tennis.trusted import contracts as tennis
-from cz3tools.tennis.trusted.effects import book, courts, email, first_free
+from cz3tools.tennis.trusted.effects import book, email, free_slots
 
 import clauz3
 
 
-# Book the first free court, tell my partner, then stop.
+# Book the first free slot under $30, tell Pat, stop.
 @clauz3.guarantee(tennis.max_bookings(1))
-@clauz3.guarantee(tennis.max_cost(30))
+@clauz3.guarantee(tennis.max_price(30))
 @clauz3.guarantee(tennis.only_day("saturday"))
 @clauz3.guarantee(tennis.only_email("pat@example.com"))
 def main() -&gt; None:
-    for c in courts("saturday"):
-        slot = first_free(c, "saturday", "08:00", "12:00")
-        if slot != "" and c.cost &lt;= 30:
-            book(c, "saturday", slot, cost=c.cost)
-            email("pat@example.com", "Tennis Saturday at " + slot)
+    for s in free_slots("saturday", "08:00", "12:00"):
+        if s.price &lt;= 30:
+            book(s, "saturday")
+            email("pat@example.com", "Tennis at " + s.time)
             break
   </code></pre>
   <p class="note">The approval card shows only the four guarantees: at most
-    one booking, nothing over $30, Saturday only, email only to Pat.</p>
+    one booking, no slot over $30, Saturday only, email only to Pat.</p>
 </section>
 
 <section>
@@ -614,24 +613,23 @@ $ cat plan.py | clauz3 run
     is <span class="verdict pass">PROVED</span>. Forget the <code>break</code>:</p>
   <pre><code class="language-python" data-trim>
 from cz3tools.tennis.trusted import contracts as tennis
-from cz3tools.tennis.trusted.effects import book, courts, email, first_free
+from cz3tools.tennis.trusted.effects import book, email, free_slots
 
 import clauz3
 
 
-# No `break`: every free court is booked.
+# No `break`: every free slot under $30 is booked.
 @clauz3.guarantee(tennis.max_bookings(1))
-@clauz3.guarantee(tennis.max_cost(30))
+@clauz3.guarantee(tennis.max_price(30))
 @clauz3.guarantee(tennis.only_day("saturday"))
 @clauz3.guarantee(tennis.only_email("pat@example.com"))
 def main() -&gt; None:
-    for c in courts("saturday"):
-        slot = first_free(c, "saturday", "08:00", "12:00")
-        if slot != "" and c.cost &lt;= 30:
-            book(c, "saturday", slot, cost=c.cost)
-            email("pat@example.com", "Tennis Saturday at " + slot)
+    for s in free_slots("saturday", "08:00", "12:00"):
+        if s.price &lt;= 30:
+            book(s, "saturday")
+            email("pat@example.com", "Tennis at " + s.time)
   </code></pre>
-  <p style="font-size: 0.8em;"><span class="verdict fail">REFUSED</span> two free courts within budget: both booked.</p>
+  <p style="font-size: 0.8em;"><span class="verdict fail">REFUSED</span> two free slots within budget: both booked.</p>
 </section>
 
 <section>

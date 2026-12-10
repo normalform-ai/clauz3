@@ -2,7 +2,7 @@
 
 The witness values and the variable suffix depend on Z3 and on earlier proofs
 in the process, so only the command, the verdict and the shape of the
-counterexample (at least two courts) are pinned.
+counterexample (at least two slots) are pinned.
 """
 
 from pathlib import Path
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TENNIS = ROOT / "examples" / "tennis"
 TRUSTED = "cz3tools/tennis/trusted"
 CASE = "cases/missing_break_fail.py"
-PREFIX = "main: failed guarantee. Example: courts_result_"
+PREFIX = "main: failed guarantee. Example: free_slots_result_"
 
 
 def _quoted_output() -> str:
@@ -34,6 +34,6 @@ def test_home_page_counterexample_matches_prover(
     quoted = _quoted_output()
     assert output.startswith(PREFIX)
     assert quoted.startswith(PREFIX)
-    # Any club with two or more bookable courts refutes max_bookings(1).
-    assert output.count("Court(") >= 2
-    assert quoted.count("Court(") == 2
+    # Any club with two or more free slots within budget refutes max_bookings(1).
+    assert output.count("Slot(") >= 2
+    assert quoted.count("Slot(") == 2

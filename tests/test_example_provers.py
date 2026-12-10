@@ -331,7 +331,7 @@ CASES = [
     ("out-of-office", "no_domain_check_fail.py", Conclusion.FAIL, "guarantee"),
     ("out-of-office", "attaches_calendar_fail.py", Conclusion.FAIL, "guarantee"),
     ("out-of-office", "replies_twice_fail.py", Conclusion.FAIL, "guarantee"),
-    # tennis: weekly court booking with break, then email the partner.
+    # tennis: loop over one trusted query's rows, book with break, email.
     (
         "tennis",
         "weekly_booking_pass.py",
@@ -340,7 +340,8 @@ CASES = [
     ),
     ("tennis", "missing_break_fail.py", Conclusion.FAIL, "guarantee"),
     ("tennis", "wrong_recipient_fail.py", Conclusion.FAIL, "guarantee"),
-    ("tennis", "no_cost_check_fail.py", Conclusion.FAIL, "guarantee"),
+    ("tennis", "no_price_check_fail.py", Conclusion.FAIL, "guarantee"),
+    ("tennis", "books_twice_fail.py", Conclusion.FAIL, "guarantee"),
     ("tennis", "wrong_day_fail.py", Conclusion.FAIL, "guarantee"),
     # trading
     (
