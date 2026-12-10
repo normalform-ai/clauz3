@@ -88,9 +88,10 @@ class WorkspaceLibraries:
         self.staging: tempfile.TemporaryDirectory[str] | None = None
 
     def sources(self) -> dict[str, Library]:
-        catalogue, local = reconcile_registry(
-            catalog(), installed_libraries(self.project)
-        )
+        # Every catalogue entry stays a key, so a gh:org/repo dependency
+        # resolves even when a pinned copy gh:org/repo@<sha> is installed.
+        catalogue = catalog()
+        local, _ = reconcile_registry(catalogue, installed_libraries(self.project))
         return {lib.source: lib for lib in [*catalogue, *global_catalog(), *local]}
 
     def installed(self) -> list[str]:

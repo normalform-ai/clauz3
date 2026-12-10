@@ -409,56 +409,50 @@ _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 def reconcile_registry(
     catalogue: list[Library], local: list[Library]
-) -> tuple[list[Library], list[Library]]:
-    """Treat a library installed from a registry entry's pinned ref as that entry.
+) -> tuple[list[Library], set[str]]:
+    """Annotate project copies whose origin record names an accredited sha.
 
     ``clauz3 install gh:org/repo@<ref>`` (the listing's suggestion) records
-    the installed copy under the pinned source. When that ref is the full
-    commit sha the registry accredits, the installed copy is exactly the
-    accredited code: it keeps the entry's ref and accreditation and the
-    catalogue drops the duplicate entry. A branch or tag can move after
-    accreditation, so a copy installed by one never inherits accreditation,
-    nor does a copy from any other ref.
+    the copy under the pinned source in its ``.clauz3-origin.json``. That file
+    is only a claim: anyone can write one beside arbitrary code. So a copy
+    whose origin names the registry's accredited full commit sha is labelled
+    as such, explicitly unverified, never as accredited. A branch or tag can
+    move after accreditation, so it never matches.
+
+    Returns the annotated copies and the catalogue sources they stand in for,
+    which the listing may fold into the copy's record. The catalogue itself is
+    left whole, so ``gh:org/repo`` dependencies still resolve.
 
     >>> entry = Library("gh:o/r", "", (), ref="a" * 40, accreditation="accredited")
     >>> copy = Library(f"gh:o/r@{'a' * 40}", "", ("d",), visibility="project")
-    >>> catalogue, local = reconcile_registry([entry], [copy])
-    >>> catalogue, local[0].accreditation
-    ([], 'accredited')
+    >>> local, covered = reconcile_registry([entry], [copy])
+    >>> covered
+    {'gh:o/r'}
+    >>> local[0].accreditation
+    'unverified: its origin record names the accredited commit (accredited)'
     >>> branch = Library("gh:o/r", "", (), ref="main", accreditation="accredited")
     >>> on_main = Library("gh:o/r@main", "", ("d",), visibility="project")
-    >>> catalogue, local = reconcile_registry([branch], [on_main])
-    >>> len(catalogue), local[0].accreditation
-    (1, '')
-    >>> other = Library("gh:o/r@def", "", ("d",), visibility="project")
-    >>> len(reconcile_registry([entry], [other])[0])
-    1
+    >>> reconcile_registry([branch], [on_main])[1]
+    set()
     """
     pinned = {
         f"{lib.source}@{lib.ref}": lib
         for lib in catalogue
         if _FULL_SHA.fullmatch(lib.ref)
     }
-    local = [
+    annotated = [
         replace(
             lib,
             ref=pinned[lib.source].ref,
-            accreditation=pinned[lib.source].accreditation,
+            accreditation="unverified: its origin record names the accredited "
+            f"commit ({pinned[lib.source].accreditation})",
         )
         if lib.source in pinned
         else lib
         for lib in local
     ]
-    installed = {lib.source for lib in local}
-    catalogue = [
-        lib
-        for lib in catalogue
-        if not (
-            f"{lib.source}@{lib.ref}" in pinned
-            and f"{lib.source}@{lib.ref}" in installed
-        )
-    ]
-    return catalogue, local
+    covered = {pinned[lib.source].source for lib in local if lib.source in pinned}
+    return annotated, covered
 
 
 def install_command(library: Library) -> str:
@@ -492,11 +486,15 @@ def library_records(
     problems = problems or {}
     installed = installed_domains(project)
     result: list[LibraryRecord] = []
-    catalogue, local = reconcile_registry(
-        catalog(fetch=fetch), installed_libraries(project)
-    )
+    catalogue = catalog(fetch=fetch)
+    local, covered = reconcile_registry(catalogue, installed_libraries(project))
     described = {domain for library in local for domain in library.domains}
-    available = [lib for lib in catalogue if not (set(lib.domains) & described)]
+    # One record per installed registry library: its copy, with the entry's ref.
+    available = [
+        lib
+        for lib in catalogue
+        if not (set(lib.domains) & described) and lib.source not in covered
+    ]
     choices = {lib.source: lib for lib in [*available, *global_catalog(), *local]}
     for library in choices.values():
         text = json.dumps(asdict(library)).casefold()

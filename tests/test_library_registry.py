@@ -447,7 +447,7 @@ def home_checkout(root: Path) -> Path:
     return root
 
 
-def test_installing_the_suggested_pinned_ref_keeps_one_accredited_record(
+def test_installing_the_suggested_pinned_ref_keeps_one_record(
     tmp_path: Path,
     shared_file: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -469,10 +469,18 @@ def test_installing_the_suggested_pinned_ref_keeps_one_accredited_record(
     assert record["installed"] is True
     assert record["domains"] == ["hue"]
     assert record["ref"] == HOME_REF
-    assert record["accreditation"] == "accredited against clauz3 0.3.1 on 2026-12-09"
+    # The origin record is a claim, so the label says so.
+    assert record["accreditation"] == (
+        "unverified: its origin record names the accredited commit "
+        "(accredited against clauz3 0.3.1 on 2026-12-09)"
+    )
     assert record["install_command"] == " ".join(command)
+    # The workspace keeps the catalogue key too, for gh:org/repo dependencies.
     sources = WorkspaceLibraries(tmp_path, tmp_path / "storage", []).sources()
-    assert [s for s in sources if "clauz3-tools-home" in s] == [command[-1]]
+    assert sorted(s for s in sources if "clauz3-tools-home" in s) == [
+        "gh:normalform-ai/clauz3-tools-home",
+        command[-1],
+    ]
 
 
 def test_installing_another_ref_is_not_the_accredited_entry(
@@ -528,10 +536,26 @@ def test_a_branch_ref_never_confers_accreditation(
     assert not records["gh:normalform-ai/clauz3-tools-home@main"].get("accreditation")
 
 
-def test_file_url_with_a_host_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "file://server/share/registry.yaml")
+@pytest.mark.parametrize(
+    "url", ["file://server/share/registry.yaml", "file:////server/share/registry.yaml"]
+)
+def test_file_url_with_a_host_is_refused(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", url)
     with pytest.raises(ManifestError, match="must name a local file"):
         catalog()
+
+
+def test_unquoted_yaml_datetime_is_read_as_its_date(shared_file: Path) -> None:
+    record = (
+        ", accreditation: {status: failed, clauz3: '0.3.1', date: 2026-12-09T10:00:00}"
+    )
+    shared_file.write_text(ENTRY % ("gh:a/b", "v1", record), encoding="utf-8")
+    assert repository_sources()["gh:a/b"] == (
+        "v1",
+        "failed accreditation against clauz3 0.3.1 on 2026-12-09",
+    )
 
 
 def test_download_stops_at_its_deadline(
@@ -541,3 +565,43 @@ def test_download_stops_at_its_deadline(
     started = time.monotonic()
     assert registry._download(f"{server}/slow.yaml") is None
     assert time.monotonic() - started < 1.5
+
+
+def test_a_forged_origin_record_is_never_shown_as_accredited(
+    tmp_path: Path, shared_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Anyone can write .clauz3-origin.json beside arbitrary trusted code."""
+    domain = home_checkout(tmp_path)  # authored cz3tools/hue in the project
+    origin = {"source": f"gh:normalform-ai/clauz3-tools-home@{HOME_REF}"}
+    (domain / "cz3tools/hue/.clauz3-origin.json").write_text(
+        json.dumps(origin), encoding="utf-8"
+    )
+    assert main(["libraries", "home", "--json"]) == 0
+    [record] = json.loads(capsys.readouterr().out)
+    assert record["accreditation"].startswith("unverified:")
+    assert main(["libraries", "home"]) == 0
+    assert "Registry: accredited" not in capsys.readouterr().out
+
+
+def test_gh_dependency_on_a_pinned_install_still_resolves(
+    tmp_path: Path,
+    shared_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = home_checkout(tmp_path / "checkout")
+    monkeypatch.setattr(
+        "clauz3.libraries.install.resolve_remote_source", lambda source: checkout
+    )
+    assert main(["install", f"gh:normalform-ai/clauz3-tools-home@{HOME_REF}"]) == 0
+    lamp = tmp_path / "cz3tools" / "lamp"
+    (lamp / "trusted").mkdir(parents=True)
+    (lamp / "trusted" / "effects.py").write_text("raise AssertionError\n")
+    (lamp / "clauz3.yaml").write_text(
+        "schema_version: 1\nname: lamp\ntitle: Lamp\nsummary: A lamp.\n"
+        "description: A lamp.\ndependencies: [gh:normalform-ai/clauz3-tools-home]\n",
+        encoding="utf-8",
+    )
+    workspace = WorkspaceLibraries(tmp_path, tmp_path / "storage", [])
+    assert "lamp" in workspace.dependencies(["lamp"])
+    workspace.prepare("remove", f"gh:normalform-ai/clauz3-tools-home@{HOME_REF}", "hue")
+    workspace.discard()

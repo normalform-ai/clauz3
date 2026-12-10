@@ -24,7 +24,6 @@ import http.client
 import os
 import re
 import time
-import urllib.error
 import urllib.request
 import warnings
 from collections.abc import Callable
@@ -106,7 +105,9 @@ def _record(value: object, label: str) -> dict[str, Any] | None:
         field = record.get(key)
         # Unquoted YAML reads 2026-12-09 as a date; that is lossless. A version
         # is never coerced (0.10 would read as 0.1), so it must be quoted.
-        if key == "date" and isinstance(field, datetime.date):
+        if key == "date" and isinstance(field, datetime.datetime):
+            field = field.date().isoformat()
+        elif key == "date" and isinstance(field, datetime.date):
             field = field.isoformat()
         if not isinstance(field, str) or not _REF.fullmatch(field):
             raise ManifestError(f"{label}: accreditation {key} must be a plain string")
@@ -171,7 +172,8 @@ def _local_path(url: str) -> Path | None:
     """
     parsed = urlparse(url)
     if parsed.scheme == "file":
-        if parsed.netloc not in {"", "localhost"}:
+        # file:////server/share has an empty netloc but is a UNC path too.
+        if parsed.netloc not in {"", "localhost"} or parsed.path.startswith("//"):
             # A host or UNC share would silently become a local path.
             raise ManifestError(f"CLAUZ3_REGISTRY_URL must name a local file: {url}")
         return Path(urllib.request.url2pathname(parsed.path))

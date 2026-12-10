@@ -37,7 +37,10 @@ gh:normalform-ai/clauz3-tools-home [repository; not installed]
   Install: clauz3 install gh:normalform-ai/clauz3-tools-home@f9b84875becfb4b5d70bd71b962c14886a111978
 ```
 
-The suggested install command pins the accredited ref. The registry repository
+The suggested install command pins the accredited ref. Once a copy is installed
+that way, the listing shows one record for it, labelled `unverified:` with the
+entry's record: its origin file names the accredited commit, but clauz3 does not
+check the files against it, and a branch or tag ref never matches. The registry repository
 is public, so the fetch is a plain HTTPS request with no token. When the
 registry cannot be fetched (offline) or is malformed, the last good cached copy
 is used, and failing that the built-in `src/clauz3/library_registry.yaml`; a

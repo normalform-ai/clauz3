@@ -316,7 +316,7 @@ The default tool surface contains `mcp__clauz3__run`, which invokes
 `clauz3 run` with Python source on stdin; `mcp__clauz3__tools`, which searches
 the installed public API (use `view="source"` for implementation detail);
 `mcp__clauz3__libraries`, the read-only
-`clauz3 libraries` catalog; and `mcp__clauz3__status`, which reports active and
+`clauz3 libraries` catalog (which may fetch the shared registry's YAML index); and `mcp__clauz3__status`, which reports active and
 recent runs. `mcp__clauz3__list_skills` and `mcp__clauz3__read_skill` are always
 available for built-in documentation and any operator-selected documents.
 The agent can discover uninstalled libraries and
@@ -665,7 +665,7 @@ or use `--approver-key-fd`, when they must not be able to approve programs.
 
 ## `clauz3 libraries`
 
-List or search available libraries without importing, downloading, or installing
+List or search available libraries without importing, cloning, or installing
 their code:
 
 ```bash
@@ -674,12 +674,25 @@ clauz3 libraries email
 clauz3 libraries file --json
 ```
 
-Results include bundled stdlib, the packaged curated external registry, and
-user-wide installations. Search matches names, descriptions and metadata, with
-all search terms required. Each result shows library dependencies, runtime
-requirements, visibility, source information, and an install command. The JSON
-form is suitable for scripts. External results are an offline catalog shipped
-with the package, not a live search of arbitrary repositories.
+Results include bundled stdlib, the external libraries of the shared
+[registry](../registry.md), and user-wide installations. Search matches names,
+descriptions and metadata, with all search terms required. Each result shows
+library dependencies, runtime requirements, visibility, source information, and
+an install command. The JSON form is suitable for scripts.
+
+External results come from the shared registry's `registry.yaml`, which
+`clauz3 libraries` fetches over HTTPS when its cached copy (in the user-wide
+store) is more than an hour old. A failed fetch is not retried for five
+minutes; offline, the cached copy is used, and failing that the list shipped
+with the package. `CLAUZ3_REGISTRY_URL` points at another copy (an `https://`
+or `file://` URL, or a path) and `CLAUZ3_REGISTRY_URL=off` disables it, for
+example on an air-gapped machine. It is not a live search of arbitrary
+repositories, and nothing is cloned or executed.
+
+A registry entry's `Registry:` line (JSON `accreditation`) states its
+accreditation record, and its install command pins the accredited ref (JSON
+`ref`). For an installed copy whose origin record names that commit, the line
+begins `unverified:`: the origin record is a claim, not a check of the files.
 
 "Project domains present" (JSON `installed: true`) means all of the entry's
 domain directories exist locally; it does not attest their origin or version.
