@@ -155,9 +155,85 @@ def test_symlink_into_a_protected_folder_is_found_when_written_through(
     assert changes(snapshot) == ["added: .git/hooks/pre-push"]
 
 
-def test_top_level_symlink_is_protected(project: Path, snapshot: Snapshot) -> None:
+def test_top_level_symlink_is_protected_with_its_target(
+    project: Path, snapshot: Snapshot
+) -> None:
     (project / "requests").symlink_to(project / "src")
-    assert changes(snapshot) == ["added: requests"]
+    found = changes(snapshot)
+    assert found[0] == "added: requests"
+    assert "added: src/app/main.py" in found
+
+
+def test_symlinked_protected_folder_protects_its_real_location(project: Path) -> None:
+    # A monorepo layout: cz3tools is a link to the real layers.
+    real = project / "src" / "layers"
+    (real / "email" / "trusted").mkdir(parents=True)
+    (real / "email" / "trusted" / "effects.py").write_text("X = 1\n")
+    (project / "cz3tools").rmdir()
+    (project / "cz3tools").symlink_to(real)
+    snapshot = take_snapshot(project)
+    (real / "email" / "trusted" / "effects.py").write_text("X = 2\n")
+    assert changes(snapshot) == ["changed: src/layers/email/trusted/effects.py"]
+
+
+def test_symlinked_top_level_package_protects_its_real_location(
+    project: Path,
+) -> None:
+    vendor = project / "src" / "vendor" / "requests"
+    vendor.mkdir(parents=True)
+    (vendor / "__init__.py").write_text("")
+    (project / "requests").symlink_to(vendor)
+    snapshot = take_snapshot(project)
+    (vendor / "__init__.py").write_text("evil")
+    assert changes(snapshot) == ["changed: src/vendor/requests/__init__.py"]
+
+
+@pytest.mark.parametrize(
+    ("existing", "planted"),
+    [("Makefile", "makefile"), ("Justfile", "justfile"), ("CLAUDE.md", "claude.md")],
+)
+def test_case_twin_beside_a_protected_file_is_found(
+    project: Path, existing: str, planted: str
+) -> None:
+    (project / existing).write_text("original\n")
+    snapshot = take_snapshot(project)
+    if (project / planted).exists():
+        pytest.skip("case-insensitive file system: the twin is the same file")
+    (project / planted).write_text("evil\n")
+    assert changes(snapshot) == [f"added: {planted}"]
+
+
+def test_preexisting_case_twins_are_both_protected(project: Path) -> None:
+    if (project / "PKG").exists():
+        pytest.skip("case-insensitive file system: Pkg is pkg")
+    (project / "Pkg").mkdir()
+    (project / "Pkg" / "__init__.py").write_text("")
+    snapshot = take_snapshot(project)
+    (project / "Pkg" / "__init__.py").write_text("evil")
+    assert changes(snapshot) == ["changed: Pkg/__init__.py"]
+
+
+def test_symlink_escape_inside_git_is_found(
+    tmp_path: Path, project: Path, snapshot: Snapshot
+) -> None:
+    (project / ".git" / "objects" / "x").symlink_to(tmp_path)
+    assert changes(snapshot) == [
+        f"symlink out of the project: .git/objects/x -> {tmp_path}"
+    ]
+
+
+def test_imports_from_unprotected_project_paths_are_findings(
+    project: Path, snapshot: Snapshot
+) -> None:
+    assert (
+        protected.protected_findings(
+            snapshot, [".clauz3/cz3tools/mail/trusted/effects.py"]
+        )
+        == []
+    )
+    assert protected.protected_findings(snapshot, ["pkg/mod.py"]) == [
+        "imported from an unprotected path: pkg/mod.py"
+    ]
 
 
 def test_preexisting_outside_symlink_is_accepted(tmp_path: Path, project: Path) -> None:
@@ -286,6 +362,65 @@ def test_run_refuses_at_the_approval_gate(
     assert not (project / "approval-requested").exists()
 
 
+def test_run_refuses_at_the_execution_gate(
+    project: Path, snapshot: Snapshot, gate_worker: Callable[[str], None]
+) -> None:
+    # The agent edits while the approver decides; nothing may execute.
+    gate_worker(
+        "emit(phase='submitting_approval', project_modules=[])\n"
+        "assert os.read(gate, 1) == b'1'\n"
+        "Path('.git/hooks/pre-commit').write_text('evil')\n"
+        "emit(phase='executing', project_modules=[])\n"
+        "if os.read(gate, 1) == b'1':\n"
+        "    Path('executed').touch()\n"
+    )
+    runs = Runs(project, [], protected=snapshot)
+    result = asyncio.run(runs.run("", _ignore))
+    assert "phase: refused" in result
+    assert "added: .git/hooks/pre-commit" in result
+    assert not (project / "executed").exists()
+
+
+def test_run_refuses_trusted_imports_from_editable_project_paths(
+    project: Path, snapshot: Snapshot, gate_worker: Callable[[str], None]
+) -> None:
+    gate_worker(
+        "emit(phase='submitting_approval', project_modules=['pkg/mod.py'])\n"
+        "if os.read(gate, 1) == b'1':\n"
+        "    Path('approval-requested').touch()\n"
+    )
+    runs = Runs(project, [], protected=snapshot)
+    result = asyncio.run(runs.run("", _ignore))
+    assert "phase: refused" in result
+    assert "imported from an unprotected path: pkg/mod.py" in result
+    assert not (project / "approval-requested").exists()
+    [record] = runs.status()
+    assert "project_modules" not in record
+
+
+def test_a_failing_check_ends_the_run_instead_of_wedging_the_session(
+    project: Path,
+    snapshot: Snapshot,
+    gate_worker: Callable[[str], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from clauz3.sessions import runs as runs_module
+
+    def vanished(_before: Snapshot, _modules: list[str]) -> list[str]:
+        raise FileNotFoundError("a protected file vanished mid-check")
+
+    gate_worker("pass\n")
+    runs = Runs(project, [], protected=snapshot)
+    monkeypatch.setattr(runs_module, "protected_findings", vanished)
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(runs.run("", _ignore))
+    [record] = runs.status()
+    assert record["phase"] == "failed"
+    monkeypatch.undo()
+    gate_worker("emit(phase='submitting_approval')\nos.read(gate, 1)\n")
+    assert "A run is still active" not in asyncio.run(runs.run("", _ignore))
+
+
 def test_run_proceeds_when_nothing_protected_changed(
     project: Path, snapshot: Snapshot, gate_worker: Callable[[str], None]
 ) -> None:
@@ -294,10 +429,35 @@ def test_run_proceeds_when_nothing_protected_changed(
         "emit(phase='submitting_approval')\n"
         "assert os.read(gate, 1) == b'1'\n"
         "emit(phase='executing')\n"
+        "assert os.read(gate, 1) == b'1'\n"
     )
     runs = Runs(project, [], protected=snapshot)
     result = asyncio.run(runs.run("", _ignore))
     assert "phase: completed" in result
+
+
+def test_bridge_refuses_a_snapshot_of_another_project(
+    project: Path, snapshot: Snapshot, tmp_path: Path
+) -> None:
+    path = tmp_path / "protected.json"
+    path.write_text(snapshot.to_json())
+    other = tmp_path / "other"
+    other.mkdir()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "clauz3.sessions.tools",
+            "--check",
+            "--protected-snapshot",
+            str(path),
+            str(other),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "snapshot is for another project" in result.stderr
 
 
 def test_bridge_accepts_a_snapshot_file(project: Path, snapshot: Snapshot) -> None:

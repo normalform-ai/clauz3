@@ -81,10 +81,6 @@ PROTECTED_FILES = (
 #: Suffixes Python imports a top-level module from.
 MODULE_SUFFIXES = (".py", ".pyc", ".pyw", ".so", ".pyd")
 
-#: Folders not searched for symlinks: their contents are protected already or
-#: belong to git.
-_UNSCANNED = (".git",)
-
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -148,23 +144,42 @@ class ProtectedPathsChanged(Exception):
 def relative_extras(project: Path, paths: Iterable[Path]) -> tuple[str, ...]:
     """Project-relative forms of the given paths that lie inside the project.
 
+    Paths are resolved first, so a symlink into the project counts.
+
     >>> relative_extras(Path("/p"), [Path("/p/policy.yaml"), Path("/elsewhere")])
     ('policy.yaml',)
     """
+    project = project.resolve()
     result = []
     for path in paths:
+        path = path.resolve()
         if path.is_relative_to(project):
             result.append(path.relative_to(project).as_posix())
-    return tuple(result)
+    return tuple(dict.fromkeys(result))
 
 
 def take_snapshot(project: Path, extra: Iterable[str] = ()) -> Snapshot:
-    """Fingerprint the protected paths of ``project`` (an absolute, real path)."""
+    """Fingerprint the protected paths of ``project`` (an absolute, real path).
+
+    A symlink under a protected path is fingerprinted by its target, and when
+    it resolves inside the project, what it points to is protected too: the
+    agent must not reach a trusted source through its real location.
+    """
     extra = tuple(extra)
     entries: dict[str, str] = {}
-    for relative in _protected_roots(project, extra):
-        for path in _walk(project / relative):
-            entries[path.relative_to(project).as_posix()] = _fingerprint(path)
+    pending = [project / relative for relative in _protected_roots(project, extra)]
+    seen: set[Path] = set()
+    while pending:
+        for path in _walk(pending.pop()):
+            relative = path.relative_to(project).as_posix()
+            if relative in entries:
+                continue
+            entries[relative] = _fingerprint(path)
+            if path.is_symlink():
+                target = path.resolve()
+                if target.is_relative_to(project) and target not in seen:
+                    seen.add(target)
+                    pending.append(target)
     links = {
         path.relative_to(project).as_posix(): os.readlink(path)
         for path in _symlinks(project)
@@ -199,6 +214,26 @@ def changes(before: Snapshot) -> list[str]:
     return found
 
 
+def protected_findings(before: Snapshot, modules: Iterable[str]) -> list[str]:
+    """:func:`changes`, plus imported project files the snapshot does not cover.
+
+    ``modules`` are the project-relative real paths of the files a run has
+    imported. Trusted code may import project modules, and the agent can edit
+    any that is not protected, so such an import is refused.
+
+    >>> before = Snapshot(Path("/nonexistent"), (), {"cz3tools/x.py": "f"}, {})
+    >>> protected_findings(before, ["cz3tools/x.py", "myapp/db.py"])
+    ['removed: cz3tools/x.py', 'imported from an unprotected path: myapp/db.py']
+    """
+    found = changes(before)
+    found += [
+        f"imported from an unprotected path: {module}"
+        for module in modules
+        if module not in before.entries
+    ]
+    return found
+
+
 def check(before: Snapshot) -> None:
     """Raise :class:`ProtectedPathsChanged` if a protected path changed."""
     if found := changes(before):
@@ -206,20 +241,32 @@ def check(before: Snapshot) -> None:
 
 
 def _protected_roots(project: Path, extra: tuple[str, ...]) -> list[str]:
-    """Project-relative paths whose whole subtree is fingerprinted."""
-    roots: list[str] = [*PROTECTED_DIRS, *PROTECTED_FILES, *extra]
-    hooks = _hooks_path(project)
+    """Project-relative paths whose whole subtree is fingerprinted.
+
+    A top-level name matches every entry that equals it in any case, so a
+    ``makefile`` beside ``Makefile`` is protected too.
+    """
+    names: list[str] = [*PROTECTED_DIRS, *PROTECTED_FILES, *extra]
+    hooks = hooks_path(project)
     if hooks is not None:
-        roots.append(hooks)
-    top = {name.casefold() for name in roots if "/" not in name}
-    for entry in _listing(project):
+        names.append(hooks)
+    listing = _listing(project)
+    by_case: dict[str, list[str]] = {}
+    for entry in listing:
+        by_case.setdefault(entry.name.casefold(), []).append(entry.name)
+    roots: list[str] = []
+    for name in names:
+        head, _, rest = name.partition("/")
+        for actual in by_case.get(head.casefold(), [head]):
+            roots.append(f"{actual}/{rest}" if rest else actual)
+    for entry in listing:
         name = entry.name
         if name == ".git" and not entry.is_symlink() and entry.is_dir():
             continue  # Only its config, hooks and info carry authority.
-        if entry.is_symlink() or name == ".git" or name.casefold() in top:
-            # Whatever the case on disk; a symlink is fingerprinted, not followed.
+        if entry.is_symlink() or name == ".git":
+            # Fingerprinted by target; a target inside the project is walked.
             roots.append(name)
-        elif entry.is_file() and name.endswith(MODULE_SUFFIXES):
+        elif entry.is_file() and name.casefold().endswith(MODULE_SUFFIXES):
             roots.append(name)
         elif entry.is_dir():
             roots.extend(
@@ -227,20 +274,7 @@ def _protected_roots(project: Path, extra: tuple[str, ...]) -> list[str]:
                 for child in _listing(entry)
                 if child.name.split(".", 1)[0] == "__init__"
             )
-    # Nested names under a top-level folder, matched case-insensitively.
-    resolved = []
-    for name in dict.fromkeys(roots):
-        head, _, rest = name.partition("/")
-        actual = _actual_name(project, head) or head
-        resolved.append(f"{actual}/{rest}" if rest else actual)
-    return list(dict.fromkeys(resolved))
-
-
-def _actual_name(project: Path, name: str) -> str | None:
-    for entry in _listing(project):
-        if entry.name.casefold() == name.casefold():
-            return entry.name
-    return None
+    return list(dict.fromkeys(roots))
 
 
 def _listing(folder: Path) -> list[Path]:
@@ -280,15 +314,13 @@ def _fingerprint(path: Path) -> str:
 def _symlinks(project: Path) -> Iterator[Path]:
     for folder, dirs, files in os.walk(project, followlinks=False):
         here = Path(folder)
-        if here == project:
-            dirs[:] = [name for name in dirs if name not in _UNSCANNED]
         for name in [*dirs, *files]:
             path = here / name
             if path.is_symlink():
                 yield path
 
 
-def _hooks_path(project: Path) -> str | None:
+def hooks_path(project: Path) -> str | None:
     """A ``core.hooksPath`` folder inside the project, relative to it."""
     git = shutil.which("git")
     if git is None or not (project / ".git").exists():

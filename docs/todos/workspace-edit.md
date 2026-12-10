@@ -71,6 +71,11 @@ after a change.
 | the runtime's own customization folders: `.agents/`, `.agent/`, `.codex/`, `.claude/`, `.pi/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md` | runtimes load hooks, MCP servers and instructions from them. Hooks run commands outside the tool surface |
 | `Justfile`, `Makefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `conftest.py`, `.envrc` | run later by people or CI with more authority. Protect them by default; a project can opt individual files out |
 
+Implemented: the static rows and every top-level module, `__init__` and
+symlink are snapshotted, and for the third row the run worker reports the
+project files it imported at the approval and execution gates; the bridge
+refuses any outside the snapshot. The original analysis:
+
 The third row can't be a fixed list. It has to come from the layer state:
 Clauz3 already records the resolved dependency sources of the selected layer
 (`layer_state.py`, `profile_source_identity`). The before-proof check should

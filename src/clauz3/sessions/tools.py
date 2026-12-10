@@ -177,6 +177,8 @@ if __name__ == "__main__":
     protected = None
     if args.protected_snapshot is not None:
         protected = Snapshot.from_json(args.protected_snapshot.read_text())
+        if protected.project != args.cwd.resolve():
+            parser.error("the protected-path snapshot is for another project")
     server = create_session_tools(args.cwd, args.roots, skills, protected)
     if args.check:
         print(json.dumps([tool.name for tool in asyncio.run(server.list_tools())]))

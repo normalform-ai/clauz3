@@ -25,7 +25,11 @@ from clauz3.approvals.client import (
 )
 from clauz3.diagnostics.proof import DEADLINE_EXCEEDED, HEARTBEAT
 from clauz3.libraries.layout import expand_import_roots
-from clauz3.sessions.protected import ProtectedPathsChanged, Snapshot, changes
+from clauz3.sessions.protected import (
+    ProtectedPathsChanged,
+    Snapshot,
+    protected_findings,
+)
 
 #: The proof's CPU-time budget, in seconds of the worker's CPU time.
 PROOF_TIMEOUT_ENV = "CLAUZ3_PROOF_TIMEOUT_SECONDS"
@@ -203,10 +207,6 @@ class Runs:
         }
         self.records[run_id] = record
         self.started[run_id] = started
-        if self.protected is not None:
-            found = await asyncio.to_thread(changes, self.protected)
-            if found:
-                return self._protected_refusal(run_id, record, found)
         finished_proving = asyncio.Event()
         approval_requested_at = 0.0
         timed_out = False
@@ -258,6 +258,8 @@ class Runs:
                         return  # SIGKILL may interrupt the worker's final write.
                     raise ValueError("truncated worker progress message")
                 event = json.loads(line)
+                # Checked here, never kept in the status record.
+                modules = event.pop("project_modules", [])
                 phase = event.get("phase")
                 if phase not in _WORKER_PHASES:
                     raise ValueError("invalid worker progress phase")
@@ -268,15 +270,20 @@ class Runs:
                     # Not lifecycle phases: keep the last real one.
                     update({k: v for k, v in event.items() if k != "phase"})
                     continue
+                if phase in {"submitting_approval", "executing"} and (
+                    self.protected is not None and process is not None
+                ):
+                    # Before approval (the agent may have edited while the
+                    # proof ran) and again before execution (and while the
+                    # approver decided). The worker waits at the gate.
+                    found = await asyncio.to_thread(
+                        protected_findings, self.protected, modules
+                    )
+                    if found:
+                        protected_changes.extend(found)
+                        _kill(process)
+                        return
                 if phase == "submitting_approval":
-                    if self.protected is not None and process is not None:
-                        # Again before approval: the agent may have edited
-                        # while the proof ran. The worker waits at the gate.
-                        found = await asyncio.to_thread(changes, self.protected)
-                        if found:
-                            protected_changes.extend(found)
-                            _kill(process)
-                            return
                     if timed_out or cpu_expired or time.monotonic() >= deadline:
                         continue
                     # This synchronous transition wins or loses against the
@@ -289,6 +296,9 @@ class Runs:
                     if not finished_proving.is_set():
                         raise ValueError("execution reported before proof completion")
                     execution_started = True
+                    # A worker that already exited has nothing to release.
+                    with suppress(BrokenPipeError):
+                        os.write(gate_write, b"1")
                 update(event)
 
         def pending(request_id: str) -> bool:
@@ -334,6 +344,10 @@ class Runs:
                         _kill(process)
 
         try:
+            if self.protected is not None:
+                found = await asyncio.to_thread(protected_findings, self.protected, [])
+                if found:
+                    return self._protected_refusal(run_id, record, found)
             reader = asyncio.StreamReader()
             protocol = asyncio.StreamReaderProtocol(reader)
             transport, _ = await asyncio.get_running_loop().connect_read_pipe(

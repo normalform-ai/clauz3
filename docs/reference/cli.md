@@ -483,8 +483,10 @@ you, CI or a proved Clauz3 effect runs it.
 **Protected paths.** The agent's editor is denied these paths, and Clauz3 does
 not rely on that alone. Before the agent starts, the launcher snapshots them
 outside the project. The bridge compares the workspace against that snapshot
-before every proof and again just before every approval request, and refuses
-the run if anything protected was added, removed or changed:
+three times per run: before the proof, before the approval request, and after
+the receipt is verified but before any effect executes (so edits made while
+the approver decides count too). It refuses the run if anything protected
+was added, removed or changed:
 
 | Path | Why |
 | --- | --- |
@@ -495,11 +497,25 @@ the run if anything protected was added, removed or changed:
 | `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.pi/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` | agent runtimes load hooks, MCP servers and instructions from them |
 | `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `conftest.py`, `.envrc` | run later by people or CI with more authority |
 
-Top-level names match case-insensitively. Git's object store, refs and index
-are not protected: they are data, and ordinary git commands rewrite them.
+Top-level names match case-insensitively: a `makefile` planted beside
+`Makefile` counts. A symlink under a protected path is fingerprinted by its
+target, and when it points inside the project, its real location is
+protected as well (for example `cz3tools -> src/layers`). Git's object store,
+refs and index are not protected: they are data, and ordinary git commands
+rewrite them. Submodule git folders (`.git/modules/*/hooks`, `config`) are
+not covered yet.
+
+**Imports from the workspace.** Trusted code may import modules from the
+project, and the agent can edit any that is not protected. At the approval
+and execution checks, the run worker reports every project file it has
+imported, and the bridge refuses the run if one lies outside the snapshot:
+`imported from an unprotected path: myapp/db.py`. Move such code under
+`cz3tools/` (or install it as a library) to use it in a workspace-edit
+session. A module imported only after the last check, during execution, is
+not covered.
 
 The check also refuses a run after any new or changed symlink anywhere in the
-project that resolves outside it, since an editor could write outside the
+project, `.git` included, that resolves outside it, since an editor could write outside the
 project through it. Paths with `..` are caught by where they land.
 
 The snapshot is fixed for the session, so a change made by an approved Clauz3
