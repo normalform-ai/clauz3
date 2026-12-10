@@ -6,7 +6,9 @@ import math
 import os
 import signal
 import sys
+import tempfile
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from hashlib import sha256
@@ -26,6 +28,7 @@ from clauz3.approvals.client import (
 from clauz3.diagnostics.proof import DEADLINE_EXCEEDED, HEARTBEAT
 from clauz3.libraries.layout import expand_import_roots
 from clauz3.sessions.protected import (
+    SNAPSHOT_ENV,
     ProtectedPathsChanged,
     Snapshot,
     protected_findings,
@@ -153,6 +156,15 @@ class Runs:
         self.roots = roots
         # A workspace-edit session's startup snapshot of its protected paths.
         self.protected = protected
+        # The worker's import guard reads it from a private file.
+        self.protected_file: str | None = None
+        if protected is not None:
+            descriptor, self.protected_file = tempfile.mkstemp(
+                prefix="clauz3-protected-", suffix=".json"
+            )
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(protected.to_json())
+            weakref.finalize(self, os.unlink, self.protected_file)
         self.timeout = proof_timeout()
         self.wall_timeout = proof_wall_timeout()
         self.records: dict[str, dict[str, object]] = {}
@@ -301,6 +313,18 @@ class Runs:
                         os.write(gate_write, b"1")
                 update(event)
 
+        def refuse(found: list[str]) -> str:
+            message = str(ProtectedPathsChanged(found))
+            update(
+                {
+                    "phase": "refused",
+                    "protected_paths_changed": found,
+                    "reason": message,
+                    "exit_code": 2,
+                }
+            )
+            return f"run id: {run_id}\nphase: refused\nexit code: 2\n{message}"
+
         def pending(request_id: str) -> bool:
             try:
                 service = configured_service_url(cwd=self.cwd)
@@ -347,7 +371,7 @@ class Runs:
             if self.protected is not None:
                 found = await asyncio.to_thread(protected_findings, self.protected, [])
                 if found:
-                    return self._protected_refusal(run_id, record, found)
+                    return refuse(found)
             reader = asyncio.StreamReader()
             protocol = asyncio.StreamReaderProtocol(reader)
             transport, _ = await asyncio.get_running_loop().connect_read_pipe(
@@ -357,6 +381,8 @@ class Runs:
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-P",
+                # Proofs must not write bytecode into protected folders.
+                *(["-B"] if self.protected is not None else []),
                 "-m",
                 "clauz3.sessions.worker",
                 str(write_fd),
@@ -374,6 +400,14 @@ class Runs:
                 ],
                 *[arg for root in self.roots for arg in ("--trusted-root", str(root))],
                 cwd=self.cwd,
+                env={
+                    **os.environ,
+                    **(
+                        {SNAPSHOT_ENV: self.protected_file}
+                        if self.protected_file is not None
+                        else {}
+                    ),
+                },
                 pass_fds=(write_fd, gate_read, lifetime_read),
                 start_new_session=True,
                 stdin=asyncio.subprocess.PIPE,
@@ -408,7 +442,7 @@ class Runs:
                 with suppress(asyncio.CancelledError):
                     await output_task
             if protected_changes:
-                return self._protected_refusal(run_id, record, protected_changes)
+                return refuse(protected_changes)
             if timed_out or cpu_expired:
                 kind = "cpu" if cpu_expired else "wall"
                 message = deadline_message(
@@ -489,21 +523,6 @@ class Runs:
             ):
                 if fd != -1:
                     os.close(fd)
-
-    def _protected_refusal(
-        self, run_id: str, record: dict[str, object], found: list[str]
-    ) -> str:
-        message = str(ProtectedPathsChanged(found))
-        record.update(
-            {
-                "phase": "refused",
-                "protected_paths_changed": found,
-                "reason": message,
-                "exit_code": 2,
-            }
-        )
-        self._write_status()
-        return f"run id: {run_id}\nphase: refused\nexit code: 2\n{message}"
 
 
 def _kill(process: asyncio.subprocess.Process) -> None:

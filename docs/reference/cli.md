@@ -492,10 +492,10 @@ was added, removed or changed:
 | --- | --- |
 | `.clauz3/`, `cz3tools/`, legacy `tools/` | installed libraries, policies, trusted layers |
 | every top-level `*.py` (and other module files), every top-level folder's `__init__` file, every top-level symlink | the project root is an import root of trusted code; a planted `requests.py` would shadow the real package |
-| `.git/config`, `.git/config.worktree`, `.git/hooks/`, `.git/info/`, a `.git` file, a `core.hooksPath` folder inside the project, `.gitmodules` | git runs hooks and filters with your authority |
+| `.git/config`, `.git/config.worktree`, `.git/hooks/`, `.git/info/`, a `.git` file, a `core.hooksPath` folder and every git configuration file (`[include]` target) inside the project, `.gitmodules` | git runs hooks and filters with your authority |
 | `--policy` files and `--skills-dir` folders inside the project | they control approval and the agent's instructions |
-| `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.pi/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` | agent runtimes load hooks, MCP servers and instructions from them |
-| `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `conftest.py`, `.envrc` | run later by people or CI with more authority |
+| `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.pi/`, `.gemini/`, `.cursor/`, `.vscode/`, `.devcontainer/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` | agent runtimes and editors load hooks, MCP servers, tasks and instructions from them |
+| `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `setup.py`, `setup.cfg`, `tox.ini`, `noxfile.py`, `conftest.py`, `.pre-commit-config.yaml`, `.envrc` | run later by people or CI with more authority |
 
 Top-level names match case-insensitively: a `makefile` planted beside
 `Makefile` counts. A symlink under a protected path is fingerprinted by its
@@ -506,13 +506,17 @@ rewrite them. Submodule git folders (`.git/modules/*/hooks`, `config`) are
 not covered yet.
 
 **Imports from the workspace.** Trusted code may import modules from the
-project, and the agent can edit any that is not protected. At the approval
-and execution checks, the run worker reports every project file it has
-imported, and the bridge refuses the run if one lies outside the snapshot:
-`imported from an unprotected path: myapp/db.py`. Move such code under
+project, and the agent can edit any that is not protected. The run worker
+starts with an import guard: before any file inside the project is loaded,
+the guard checks it against the snapshot and refuses it if it is not
+protected (`refused to import myapp.db from myapp/db.py`), so none of its code
+runs. This holds during execution too. As a second signal, the worker reports
+the project files it has imported at the approval and execution checks, and
+the bridge refuses any outside the snapshot. Move such code under
 `cz3tools/` (or install it as a library) to use it in a workspace-edit
-session. A module imported only after the last check, during execution, is
-not covered.
+session. The worker runs with `-B`, so proofs write no bytecode, and the
+bytecode caches of protected top-level modules and packages
+(`__pycache__/`) are protected.
 
 The check also refuses a run after any new or changed symlink anywhere in the
 project, `.git` included, that resolves outside it, since an editor could write outside the

@@ -32,14 +32,21 @@ the session; restart the session to accept them.
 """
 
 import hashlib
+import importlib.abc
+import importlib.machinery
 import json
 import os
 import shutil
 import stat
 import subprocess
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
+
+#: The run worker reads its project's snapshot from this file, if set.
+SNAPSHOT_ENV = "CLAUZ3_PROTECTED_SNAPSHOT"
 
 #: Folders protected with everything below them, relative to the project.
 PROTECTED_DIRS = (
@@ -51,6 +58,10 @@ PROTECTED_DIRS = (
     ".claude",
     ".codex",
     ".pi",
+    ".gemini",
+    ".cursor",
+    ".vscode",
+    ".devcontainer",
     ".github",
     ".git/hooks",
     ".git/info",
@@ -76,6 +87,11 @@ PROTECTED_FILES = (
     "uv.lock",
     "conftest.py",
     ".envrc",
+    ".pre-commit-config.yaml",
+    "setup.py",
+    "setup.cfg",
+    "tox.ini",
+    "noxfile.py",
 )
 
 #: Suffixes Python imports a top-level module from.
@@ -234,6 +250,41 @@ def protected_findings(before: Snapshot, modules: Iterable[str]) -> list[str]:
     return found
 
 
+class ImportGuard(importlib.abc.MetaPathFinder):
+    """Refuse to import a project file the snapshot does not protect.
+
+    Installed first on ``sys.meta_path`` in the run worker, before the proof
+    imports anything: a file the agent may edit is refused before any of its
+    code runs, so it cannot hide itself from a later report. It only looks;
+    the regular finders still load what it allows.
+    """
+
+    def __init__(self, before: Snapshot) -> None:
+        self.project = os.path.realpath(before.project)
+        self.allowed = frozenset(before.entries)
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None,
+        target: ModuleType | None = None,
+    ) -> ModuleSpec | None:
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        if spec is not None and spec.has_location and spec.origin:
+            real = os.path.realpath(spec.origin)
+            if os.path.commonpath([self.project, real]) == self.project:
+                relative = Path(os.path.relpath(real, self.project)).as_posix()
+                if relative not in self.allowed:
+                    raise ImportError(
+                        f"refused to import {fullname} from {relative}: the agent "
+                        "may edit it in this workspace-edit session. Move trusted "
+                        "dependencies under cz3tools/ or install them as a "
+                        "library.",
+                        name=fullname,
+                    )
+        return None
+
+
 def check(before: Snapshot) -> None:
     """Raise :class:`ProtectedPathsChanged` if a protected path changed."""
     if found := changes(before):
@@ -247,9 +298,7 @@ def _protected_roots(project: Path, extra: tuple[str, ...]) -> list[str]:
     ``makefile`` beside ``Makefile`` is protected too.
     """
     names: list[str] = [*PROTECTED_DIRS, *PROTECTED_FILES, *extra]
-    hooks = hooks_path(project)
-    if hooks is not None:
-        names.append(hooks)
+    names += git_paths(project)
     listing = _listing(project)
     by_case: dict[str, list[str]] = {}
     for entry in listing:
@@ -268,12 +317,20 @@ def _protected_roots(project: Path, extra: tuple[str, ...]) -> list[str]:
             roots.append(name)
         elif entry.is_file() and name.casefold().endswith(MODULE_SUFFIXES):
             roots.append(name)
+        elif name == "__pycache__":
+            # Bytecode for top-level modules; an unchecked .pyc loads without
+            # its source being consulted.
+            roots.append(name)
         elif entry.is_dir():
-            roots.extend(
+            initializers = [
                 f"{name}/{child.name}"
                 for child in _listing(entry)
                 if child.name.split(".", 1)[0] == "__init__"
-            )
+            ]
+            roots.extend(initializers)
+            if initializers:
+                # A package's bytecode cache holds its initializer's .pyc.
+                roots.append(f"{name}/__pycache__")
     return list(dict.fromkeys(roots))
 
 
@@ -318,6 +375,31 @@ def _symlinks(project: Path) -> Iterator[Path]:
             path = here / name
             if path.is_symlink():
                 yield path
+
+
+def git_paths(project: Path) -> list[str]:
+    """In-project paths git reads with authority beyond the static rows.
+
+    The ``core.hooksPath`` folder and every configuration file git loads
+    (``[include]`` targets), relative to the project.
+    """
+    paths = [hooks] if (hooks := hooks_path(project)) is not None else []
+    git = shutil.which("git")
+    if git is None or not (project / ".git").exists():
+        return paths
+    result = subprocess.run(
+        [git, "-C", str(project), "config", "--list", "--show-origin", "--includes"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    for line in result.stdout.splitlines():
+        origin = line.split("\t", 1)[0]
+        if origin.startswith("file:"):
+            path = (project / origin.removeprefix("file:")).resolve()
+            if path.is_relative_to(project):
+                paths.append(path.relative_to(project).as_posix())
+    return list(dict.fromkeys(paths))
 
 
 def hooks_path(project: Path) -> str | None:

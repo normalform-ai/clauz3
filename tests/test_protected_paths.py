@@ -1,6 +1,7 @@
 """The workspace-edit backstop refuses proofs after native protected-path edits."""
 
 import asyncio
+import socket
 import subprocess
 import sys
 from collections.abc import Callable
@@ -321,9 +322,10 @@ def gate_worker(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
                 "def emit(**event):\n"
                 "    os.write(fd, (json.dumps(event) + '\\n').encode())\n"
             )
-            return await original(
-                sys.executable, "-c", prefix + body, *args[4:], **kwargs
-            )
+            assert "-B" in args  # no bytecode in protected folders
+            assert kwargs["env"][protected.SNAPSHOT_ENV]
+            rest = args[args.index("clauz3.sessions.worker") + 1 :]
+            return await original(sys.executable, "-c", prefix + body, *rest, **kwargs)
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
 
@@ -478,3 +480,108 @@ def test_bridge_accepts_a_snapshot_file(project: Path, snapshot: Snapshot) -> No
         check=True,
     )
     assert "run" in result.stdout
+
+
+EMAIL = Path(__file__).resolve().parents[1] / "examples/email"
+
+
+@pytest.fixture
+def email_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from clauz3.cli import main
+
+    root = (tmp_path / "email-project").resolve()
+    root.mkdir()
+    assert main(["install", str(EMAIL), "--into", str(root)]) == 0
+    # Nothing listens here: a run that reaches its approval request fails.
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+    monkeypatch.setenv("CLAUZ3_APPROVAL_SERVICE", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("CLAUZ3_PROOF_TIMEOUT_SECONDS", "20")
+    return root
+
+
+def _email_roots(root: Path) -> list[Path]:
+    return [root / ".clauz3/cz3tools/email/trusted"]
+
+
+def test_real_worker_passes_its_own_checks(email_project: Path) -> None:
+    snapshot = take_snapshot(email_project)
+    runs = Runs(email_project, _email_roots(email_project), protected=snapshot)
+    source = (EMAIL / "cases/only_bob_pass.py").read_text()
+    result = asyncio.run(runs.run(source, _ignore))
+    # It proved, reached the approval request (nobody listens) and was not
+    # refused for its own bytecode or for importing the trusted layer.
+    assert "protected paths changed" not in result, result
+    assert "approval service is unavailable" in result, result
+    assert not list(email_project.rglob("__pycache__"))
+    assert changes(snapshot) == []
+
+
+def test_real_worker_refuses_trusted_imports_of_editable_code(
+    email_project: Path,
+) -> None:
+    marker = email_project / "ran"
+    (email_project / "myapp").mkdir()
+    (email_project / "myapp" / "__init__.py").write_text("")
+    (email_project / "myapp" / "db.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+    )
+    effects = email_project / ".clauz3/cz3tools/email/trusted/effects.py"
+    effects.write_text("import myapp.db  # noqa\n" + effects.read_text())
+    snapshot = take_snapshot(email_project)
+    runs = Runs(email_project, _email_roots(email_project), protected=snapshot)
+    source = (EMAIL / "cases/only_bob_pass.py").read_text()
+    result = asyncio.run(runs.run(source, _ignore))
+    assert "refused to import myapp.db from myapp/db.py" in result, result
+    assert not marker.exists()
+
+
+def test_import_guard_refuses_before_the_module_runs(project: Path) -> None:
+    marker = project / "ran"
+    snapshot = take_snapshot(project)
+    (project / "planted.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+    )
+    code = (
+        "import sys\n"
+        "from clauz3.sessions.protected import ImportGuard, Snapshot\n"
+        f"sys.path.insert(0, {str(project)!r})\n"
+        f"snapshot = Snapshot.from_json({snapshot.to_json()!r})\n"
+        "sys.meta_path.insert(0, ImportGuard(snapshot))\n"
+        "import pkg  # a protected initializer: allowed\n"
+        "try:\n"
+        "    import planted\n"
+        "except ImportError as error:\n"
+        "    print(error)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert "refused to import planted from planted.py" in result.stdout
+    assert not marker.exists()
+
+
+def test_bytecode_caches_of_protected_modules_are_protected(
+    project: Path, snapshot: Snapshot
+) -> None:
+    (project / "__pycache__").mkdir()
+    (project / "__pycache__" / "requests.cpython-312.pyc").write_bytes(b"x")
+    (project / "pkg" / "__pycache__").mkdir()
+    (project / "pkg" / "__pycache__" / "__init__.cpython-312.pyc").write_bytes(b"x")
+    found = changes(snapshot)
+    assert "added: __pycache__/requests.cpython-312.pyc" in found
+    assert "added: pkg/__pycache__/__init__.cpython-312.pyc" in found
+
+
+def test_git_include_targets_inside_the_project_are_protected(project: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    (project / "team.gitconfig").write_text("[core]\n\tautocrlf = false\n")
+    subprocess.run(
+        ["git", "-C", str(project), "config", "include.path", "../team.gitconfig"],
+        check=True,
+    )
+    snapshot = take_snapshot(project)
+    assert "team.gitconfig" in snapshot.entries
+    (project / "team.gitconfig").write_text("[core]\n\tsshCommand = evil\n")
+    assert "changed: team.gitconfig" in changes(snapshot)

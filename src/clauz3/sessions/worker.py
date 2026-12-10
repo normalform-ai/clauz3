@@ -26,6 +26,7 @@ from clauz3.diagnostics.proof import (
     ProofDeadlineExceeded,
     monitoring,
 )
+from clauz3.sessions.protected import SNAPSHOT_ENV, ImportGuard, Snapshot
 
 
 def project_modules(project: str) -> list[str]:
@@ -48,7 +49,17 @@ WATCH_INTERVAL = 0.1
 HEARTBEAT_INTERVAL = 1.0
 
 
+def guard_imports() -> None:
+    """In a workspace-edit session, refuse unprotected project imports."""
+    path = os.environ.get(SNAPSHOT_ENV)
+    if path:
+        with open(path) as stream:
+            snapshot = Snapshot.from_json(stream.read())
+        sys.meta_path.insert(0, ImportGuard(snapshot))
+
+
 def run() -> int:
+    guard_imports()
     descriptor = int(sys.argv[1])
     cpu_budget = float(sys.argv[2])
     gate = int(sys.argv[3])
