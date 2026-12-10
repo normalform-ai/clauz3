@@ -484,7 +484,12 @@ workspace does what `clauz3 start --workspace-edit` does: refuses a runtime
 inside the project, snapshots the protected paths and hands the snapshot to
 the bridge, and for Claude runs the same tool-surface probe against the
 binary the `claude-agent-acp` adapter will run (pinned with
-`CLAUDE_CODE_EXECUTABLE`). The first snapshot is saved with the
+`CLAUDE_CODE_EXECUTABLE`). The probe runs that binary with the CLI flags
+`clauz3 start` uses; the live session reaches it through the adapter, which
+turns the session's options (`tools`, the deny rules in `settings`,
+`--restricted`) into the same flags. That forwarding is the reviewed,
+pinned adapter release's (`claude-agent-acp` 0.89.1); the probe does not
+observe it. The first snapshot is saved with the
 conversation; resuming it refuses protected changes made since it started.
 A conversation keeps its tier; start a new one to change it.
 

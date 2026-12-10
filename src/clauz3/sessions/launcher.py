@@ -52,7 +52,6 @@ from clauz3.sessions.bridges import enabled_bridge_names
 from clauz3.sessions.protected import (
     Snapshot,
     changes,
-    editor_rules,
     relative_extras,
     take_snapshot,
 )
@@ -86,8 +85,7 @@ from clauz3.sessions.workspace_edit import (
 )
 
 STARTUP_TIMEOUT = 15.0
-# Agents whose workspace-edit tier is implemented (docs/todos/workspace-edit.md).
-WORKSPACE_EDIT_AGENTS = ("claude", "pi")
+WORKSPACE_EDIT_AGENTS = providers.WORKSPACE_EDIT_AGENTS
 # The native-command configuration below was verified with this CLI version.
 MIN_CLAUDE_VERSION = (2, 1, 283)
 # Workspace edit also relies on Claude's permission-rule matching (deny-rule
@@ -193,15 +191,16 @@ def local_no_proxy(env: Mapping[str, str]) -> str:
 
 
 BROWSER_APPROVAL = "waits for the user to approve in their browser"
+EMBEDDED_HOST = """
+The host application shows approval requests to the user in its own
+approvals panel; there is no browser page and no terminal for this session.
+"""
 EMBEDDED_INSTRUCTIONS = (
     SESSION_INSTRUCTIONS.replace(
         BROWSER_APPROVAL, "waits for the user to approve in the host's panel"
     )
-    + """
-The host application shows approval requests to the user in its own
-approvals panel; there is no browser page and no terminal for this session.
-All file access and effects must go through installed tools and clauz3 run.
-"""
+    + EMBEDDED_HOST
+    + "All file access and effects must go through installed tools and clauz3 run.\n"
 )
 
 
@@ -219,8 +218,10 @@ def embedded_session(
     ``Read``, ``Edit`` and ``Write`` besides the bridge, these deny rules,
     and ``verify``: the host must compare the ``tools`` and ``mcp_servers``
     of Claude's ``system``/``init`` event with it exactly, as clauz3 start's
-    probe does, and stop the session on any difference. The bridge refuses
-    runs after protected-path changes either way.
+    probe does (as sets: order does not matter), and stop the session on any
+    difference. The host's Claude binary and configuration must live outside
+    the project, which clauz3 cannot check for it. The bridge refuses runs
+    after protected-path changes either way.
 
     The host (for example Orca's SDK chat) starts Claude with exactly these
     options: the bridge as the only MCP server, only the bridge's tools, no
@@ -284,9 +285,19 @@ def embedded_session(
             "prefixes": list(SCRUBBED_ENV_PREFIXES),
             "names": list(SCRUBBED_ENV_NAMES),
         },
-        "min_claude_version": ".".join(map(str, MIN_CLAUDE_VERSION)),
-        "instructions": EMBEDDED_INSTRUCTIONS
-        + (" " + WORKSPACE_EDIT_INSTRUCTIONS if edit else ""),
+        "min_claude_version": ".".join(
+            map(str, WORKSPACE_EDIT_MIN_CLAUDE_VERSION if edit else MIN_CLAUDE_VERSION)
+        ),
+        # One file-access rule, as for clauz3 start: the tier's own.
+        "instructions": (
+            SESSION_INSTRUCTIONS.replace(
+                BROWSER_APPROVAL, "waits for the user to approve in the host's panel"
+            )
+            + EMBEDDED_HOST
+            + WORKSPACE_EDIT_INSTRUCTIONS
+            if edit
+            else EMBEDDED_INSTRUCTIONS
+        ),
     }
 
 
@@ -708,12 +719,7 @@ def start_session(
             "--remote adds its own LAN listener; it cannot be combined with --host"
         )
     if workspace_edit:
-        _check_workspace_edit(
-            agent=agent,
-            unrestricted=unrestricted,
-            browser_ui=browser_ui,
-            embedded=embedded,
-        )
+        _check_workspace_edit(agent=agent, unrestricted=unrestricted)
     host_stdin = -1
     if embedded:
         _check_embedded(
@@ -932,8 +938,9 @@ def start_session(
                 )
             protected_snapshot = None
             snapshot = None
-            # The browser workspace snapshots each conversation as it starts.
-            if workspace_edit and not browser_ui:
+            # Conversations run through the chat host (the browser workspace,
+            # clauz3 start pi) snapshot themselves when their agent starts.
+            if workspace_edit and not use_acp:
                 if _resume is not None:
                     # A resume continues the original session: protected
                     # changes made since it started are not silently accepted.
@@ -955,7 +962,10 @@ def start_session(
                             + "; review them and use clauz3 start for a new session"
                         )
                 # Taken before any agent starts, outside the project.
-                snapshot = take_snapshot(cwd, protected_extra)
+                try:
+                    snapshot = take_snapshot(cwd, protected_extra)
+                except ValueError as exc:  # git cannot read the configuration
+                    raise StartError(str(exc)) from exc
                 protected_snapshot = Path(session_directory) / "protected.json"
                 protected_snapshot.write_text(snapshot.to_json())
             _check_bridge(cwd, roots, base_env, skills_snapshot, protected_snapshot)
@@ -1013,11 +1023,8 @@ def start_session(
                             "tutorial": tutorial,
                             "agent": agent,
                             "unrestricted": unrestricted,
-                            "workspace_edit": editor_rules(
-                                cwd, protected_extra, snapshot
-                            )
-                            if workspace_edit
-                            else None,
+                            # Rules are computed when a conversation arms.
+                            "workspace_edit": {} if workspace_edit else None,
                             "protected_extra": list(protected_extra),
                             "select_provider": browser_ui,
                             "command": agent_command,
@@ -1354,15 +1361,11 @@ def _check_runtime_outside(project: Path, executables: list[str]) -> None:
             )
 
 
-def _check_workspace_edit(
-    *, agent: str, unrestricted: bool, browser_ui: bool, embedded: bool
-) -> None:
+def _check_workspace_edit(*, agent: str, unrestricted: bool) -> None:
     """Refuse a workspace-edit start this agent or mode cannot confine.
 
-    >>> _check_workspace_edit(agent="claude", unrestricted=False,
-    ...     browser_ui=False, embedded=False)
-    >>> _check_workspace_edit(agent="claude", unrestricted=True,
-    ...     browser_ui=False, embedded=False)
+    >>> _check_workspace_edit(agent="claude", unrestricted=False)
+    >>> _check_workspace_edit(agent="claude", unrestricted=True)
     Traceback (most recent call last):
     ...
     clauz3.sessions.launcher.StartError: --workspace-edit and --unrestricted ...

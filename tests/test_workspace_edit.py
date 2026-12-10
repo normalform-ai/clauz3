@@ -17,6 +17,7 @@ import pytest
 
 from clauz3.cli import main
 from clauz3.sessions import launcher, protected, workspace_edit
+from clauz3.sessions.chat import ChatConfig, Conversation
 from clauz3.sessions.records import load_session
 from clauz3.sessions.workspace_edit import check_claude_tools, claude_deny_rules
 
@@ -404,18 +405,23 @@ def test_start_pi_hands_its_session_the_editor_rules_and_an_armed_backstop(
     def popen(args: Any, *rest: Any, **options: Any) -> Any:
         if "clauz3.sessions.terminal" not in args:
             return real_popen(args, *rest, **options)
-        # Stand in for the terminal client: read its configuration and use
-        # the bridge it would hand to Pi.
+        # Stand in for the terminal client: arm its conversation as it would
+        # when Pi starts, and use the bridge it would hand to Pi.
         config = json.loads(
             Path(args[args.index("clauz3.sessions.terminal") + 1]).read_text()
         )
         seen["config"] = config
-        bridge = config["bridge"]
+        conversation = Conversation(ChatConfig(**config))
+        armed = tmp_path / "armed"
+        armed.mkdir()
+        assert conversation.arm_workspace_edit(armed) is None
+        seen["armed"] = conversation.config.model_dump()
+        bridge = conversation.config.bridge
         source = (EMAIL / "cases/only_bob_pass.py").read_text()
         with MCPClient(
             command=bridge[0],
             args=bridge[1:],
-            env={**os.environ, **config["runner_env"]},
+            env={**os.environ, **conversation.config.runner_env},
         ) as client:
             (project / "Justfile").write_text("evil:\n")
             seen["run"] = client.call("run", source=source)
@@ -426,11 +432,15 @@ def test_start_pi_hands_its_session_the_editor_rules_and_an_armed_backstop(
     importlib.import_module("mcp.client.stdio")
     monkeypatch.setattr(subprocess, "Popen", popen)
     assert main(["start", "pi", "--no-browser", "--workspace-edit"]) == 0
-    config = seen["config"]
+    config, armed = seen["config"], seen["armed"]
     assert config["agent"] == "pi"
-    assert config["workspace_edit"] == editor_rules(project)
-    assert "--protected-snapshot" in config["bridge"]
-    assert config["runner_env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+    # The launcher hands the tier; the conversation computes the rules and
+    # arms its bridge when the agent starts.
+    assert config["workspace_edit"] == {}
+    assert "--protected-snapshot" not in config["bridge"]
+    assert armed["workspace_edit"]["dirs"] == editor_rules(project)["dirs"]
+    assert "--protected-snapshot" in armed["bridge"]
+    assert armed["runner_env"]["PYTHONDONTWRITEBYTECODE"] == "1"
     assert "phase: refused" in seen["run"]
     assert "changed: Justfile" in seen["run"]
 

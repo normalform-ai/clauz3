@@ -312,3 +312,70 @@ def test_embedded_hands_the_host_the_workspace_edit_spec(
     assert "--protected-snapshot" in handed["mcp_server"]["args"]
     assert "phase: refused" in handed["run"]
     assert "changed: Justfile" in handed["run"]
+
+
+@pytest.mark.parametrize("layout", ["nested", "hoisted"])
+def test_adapter_binary_is_found_where_npm_puts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    import platform
+
+    from clauz3.sessions.workspace_edit import adapter_claude_binary
+
+    monkeypatch.delenv("CLAUDE_CODE_EXECUTABLE", raising=False)
+    modules = tmp_path / "lib" / "node_modules"
+    adapter = modules / "@agentclientprotocol" / "claude-agent-acp"
+    (adapter / "dist").mkdir(parents=True)
+    (adapter / "dist" / "index.js").write_text("")
+    machine = platform.machine().lower()
+    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"}.get(machine, machine)
+    base = adapter / "node_modules" if layout == "nested" else modules
+    binary = (
+        base / "@anthropic-ai" / f"claude-agent-sdk-{sys.platform}-{arch}" / "claude"
+    )
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    assert adapter_claude_binary(str(adapter / "dist" / "index.js")) == binary
+    binary.unlink()
+    with pytest.raises(ValueError, match="could not find the Claude Code binary"):
+        adapter_claude_binary(str(adapter / "dist" / "index.js"))
+
+
+def test_an_unlisted_provider_never_gets_the_tier() -> None:
+    assert not providers.workspace_edit_support("future-agent", False)["available"]
+    with pytest.raises(ValueError, match="not implemented"):
+        providers.check_workspace_edit("future-agent", False)
+
+
+def test_arming_twice_or_without_readable_git_is_refused(
+    project: Path, tmp_path: Path
+) -> None:
+    armed = Conversation(
+        config(
+            project, bridge=["python", "--protected-snapshot", "x"], workspace_edit={}
+        )
+    )
+    with pytest.raises(ValueError, match="already armed"):
+        armed.arm_workspace_edit(tmp_path)
+    (project / ".git").write_text("gitdir: /nonexistent/clauz3-gitdir\n")
+    broken = Conversation(config(project, workspace_edit={}))
+    with pytest.raises(ValueError, match="cannot read the project's git configuration"):
+        broken.arm_workspace_edit(tmp_path)
+
+
+def test_embedded_workspace_edit_instructions_have_one_file_access_rule() -> None:
+    spec = launcher.embedded_session(
+        session_id="s",
+        bridge=["py"],
+        runner_env={},
+        no_proxy="lo",
+        workspace_edit_deny=["Edit(//p/x)"],
+    )
+    instructions = str(spec["instructions"])
+    assert "Workspace-edit session" in instructions
+    assert "All file access and effects must go through" not in instructions
+    assert spec["min_claude_version"] == "2.1.325"
+    plain = launcher.embedded_session(
+        session_id="s", bridge=["py"], runner_env={}, no_proxy="lo"
+    )
+    assert "All file access and effects must go through" in str(plain["instructions"])

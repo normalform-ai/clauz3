@@ -295,6 +295,7 @@ class Conversation:
         self.protected_snapshot: str | None = (
             saved["state"].get("protectedSnapshot") if saved else None
         )
+        self.snapshot_saved = self.protected_snapshot is not None
         self.process: asyncio.subprocess.Process | None = None
         self.tasks: list[asyncio.Task[None]] = []
         self.pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
@@ -375,12 +376,18 @@ class Conversation:
             state.pop("providers")
             state["sessionId"] = self.session_id or self.resume_id
             state["libraryChanges"] = self.library_changes
-            if self.protected_snapshot is not None:
-                state["protectedSnapshot"] = self.protected_snapshot
             encoded = json.dumps(state)
-            if encoded != self.saved_state:
+            # The snapshot is large and fixed: left out of the per-message
+            # comparison, and added to every save (a save replaces the state).
+            snapshot_due = (
+                self.protected_snapshot is not None and not self.snapshot_saved
+            )
+            if encoded != self.saved_state or snapshot_due:
+                if self.protected_snapshot is not None:
+                    state["protectedSnapshot"] = self.protected_snapshot
                 self.store.save(self.identifier, state)
                 self.saved_state = encoded
+                self.snapshot_saved = self.protected_snapshot is not None
 
     def runs(self) -> list[dict[str, Any]]:
         try:
@@ -682,17 +689,14 @@ class Conversation:
                 self.lifetime_server = await asyncio.start_unix_server(
                     bridge_connected, path=lifetime_socket
                 )
-                if (
-                    self.config.workspace_edit is not None
-                    and "--protected-snapshot" not in self.config.bridge
-                ):
-                    # Per conversation, before its agent starts. (clauz3 start
-                    # arms its single conversation in the launcher.)
+                if self.config.workspace_edit is not None:
+                    # Per conversation, before its agent starts.
                     binary = await asyncio.to_thread(
                         self.arm_workspace_edit, Path(self.lifetime_directory.name)
                     )
                     if binary is not None:
                         env["CLAUDE_CODE_EXECUTABLE"] = str(binary)
+                    env["PATH"] = os.environ["PATH"]
                 if self.config.agent in {"agy", "pi"}:
                     # The host removes private bridge files even when Stop kills
                     # the adapter before its own cleanup can run.
@@ -843,13 +847,17 @@ class Conversation:
         takes the protected-path snapshot (a resume first refuses protected
         changes made since the conversation started), hands it to the bridge
         and, for Claude, runs the same tool-surface probe against the binary
-        the adapter will run. Returns that binary for Claude.
+        the adapter will run, with the CLI's flags (the live session gets the
+        same flags through the pinned adapter's forwarding of its options,
+        which the probe cannot observe). Returns that binary for Claude.
         """
         from clauz3.sessions.launcher import (
             AGENT_ENV,
             StartError,
             _check_runtime_outside,
             _claude_command,
+            outside_path,
+            pi_agent_dir,
         )
         from clauz3.sessions.launcher import (
             SESSION_TOOLS as CLAUDE_SESSION_TOOLS,
@@ -867,9 +875,14 @@ class Conversation:
             claude_deny_rules,
         )
 
+        if "--protected-snapshot" in self.config.bridge:
+            raise ValueError("This conversation's bridge is already armed")
         agent = self.config.agent
         providers.check_workspace_edit(agent, self.config.unrestricted)
         project = Path(self.config.cwd).resolve()
+        # This service, the agent and its bridge look programs (git, node) up
+        # outside the project only.
+        os.environ["PATH"] = outside_path(project, os.environ.get("PATH", ""))
         extra = tuple(self.config.protected_extra)
         binary = (
             adapter_claude_binary(self.config.command[0]) if agent == "claude" else None
@@ -886,6 +899,7 @@ class Conversation:
                         if agent == "pi" and (node := shutil.which("node"))
                         else []
                     ),
+                    *([pi_agent_dir()] if agent == "pi" else []),
                 ],
             )
         except StartError as exc:
@@ -910,7 +924,7 @@ class Conversation:
             update={
                 "bridge": bridge,
                 "runner_env": runner_env,
-                "workspace_edit": editor_rules(project, extra),
+                "workspace_edit": editor_rules(project, extra, snapshot),
             }
         )
         if binary is not None:
@@ -1324,7 +1338,9 @@ class SessionManager:
             else workspace_edit
         )
         base = self.config.model_copy(
-            update={"workspace_edit": self.workspace_edit_rules() if edit else None}
+            # The tier only: its rules are computed when the agent starts,
+            # off the event loop (Conversation.arm_workspace_edit).
+            update={"workspace_edit": {} if edit else None}
         )
         if saved:
             base = base.model_copy(
@@ -1478,13 +1494,6 @@ class SessionManager:
                     "prompt": None,
                 }
             )
-
-    def workspace_edit_rules(self) -> dict[str, list[str]]:
-        from clauz3.sessions.protected import editor_rules
-
-        return editor_rules(
-            Path(self.config.cwd).resolve(), self.config.protected_extra
-        )
 
     async def adapter_check(self, agent: str) -> str | None:
         """Check the Claude adapter in a thread before switching to it."""

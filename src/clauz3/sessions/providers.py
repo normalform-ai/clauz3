@@ -129,6 +129,9 @@ def command(name: str) -> list[str]:
     return [executable, *selected.args]
 
 
+# Agents whose workspace-edit tier is implemented; anything else is refused,
+# so a new provider is never offered the tier by omission.
+WORKSPACE_EDIT_AGENTS = ("claude", "pi")
 WORKSPACE_EDIT_DOCS = (
     "https://normalform-ai.github.io/clauz3/reference/cli/#workspace-edit"
 )
@@ -151,8 +154,16 @@ def workspace_edit_support(name: str, unrestricted: bool) -> dict[str, object]:
     'Codex'
     >>> workspace_edit_support("pi", True)["available"]
     False
+    >>> workspace_edit_support("future-agent", False)["available"]
+    False
     """
-    reason = WORKSPACE_EDIT_UNSUPPORTED.get(name, "")
+    reason = (
+        ""
+        if name in WORKSPACE_EDIT_AGENTS
+        else WORKSPACE_EDIT_UNSUPPORTED.get(
+            name, "Workspace edit is not implemented for this agent."
+        )
+    )
     if not reason and unrestricted:
         reason = (
             "This workspace runs with --unrestricted; workspace edit is a "
