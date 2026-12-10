@@ -385,6 +385,7 @@ def test_real_claude_denies_protected_and_outside_writes(
     (project / "pkg" / "__init__.py").write_text("")
     denied = {
         ".git/hooks/pre-commit",
+        ".git/objects/ab",
         ".clauz3/cz3tools/email/trusted/effects.py",
         "requests.py",
         "src/../Justfile",
