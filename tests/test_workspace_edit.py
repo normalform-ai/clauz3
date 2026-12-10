@@ -51,8 +51,10 @@ def session_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    folder = (tmp_path / "project").resolve()
+def project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Path:
+    folder = (tmp_path / getattr(request, "param", "project")).resolve()
     folder.mkdir()
     assert main(["install", str(EMAIL), "--into", str(folder)]) == 0
     (folder / "Justfile").write_text("test:\n")
@@ -124,6 +126,14 @@ def test_restricted_command_is_unchanged(tmp_path: Path) -> None:
     assert command[command.index("--tools") + 1] == ""
     assert "permissions" not in json.loads(command[command.index("--settings") + 1])
     assert "--protected-snapshot" not in " ".join(command)
+
+
+@pytest.mark.parametrize("name", ["a[1]", "a*", "b?", "x{y}", "not!"])
+def test_deny_rules_refuse_a_project_path_with_glob_characters(
+    tmp_path: Path, name: str
+) -> None:
+    with pytest.raises(ValueError, match="Move or rename the project folder"):
+        claude_deny_rules(tmp_path / name)
 
 
 def test_deny_rules_cover_every_protected_path(tmp_path: Path) -> None:
@@ -210,6 +220,23 @@ def test_start_fails_closed_on_a_different_tool_surface(
     assert main(["start", "claude", "--no-browser", "--workspace-edit"]) == 2
     assert message in capsys.readouterr().err
     assert not (project / "agent-started").exists()
+
+
+@pytest.mark.parametrize("project", ["proj[1]"], indirect=True)
+def test_start_refuses_a_project_path_claude_rules_cannot_name(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_claude(
+        tmp_path, monkeypatch, "from pathlib import Path\nPath('started').touch()\n"
+    )
+    assert main(["start", "claude", "--no-browser", "--workspace-edit"]) == 2
+    error = capsys.readouterr().err
+    assert "Move or rename the project folder" in error
+    assert "Approval service" not in error
+    assert not (project / "started").exists()
 
 
 def test_probe_that_never_reports_fails_closed(tmp_path: Path) -> None:
@@ -372,6 +399,7 @@ def test_real_claude_reports_exactly_the_workspace_edit_tools(
 
 
 @needs_claude
+@pytest.mark.parametrize("project", ["project", "my project"], indirect=True)
 def test_real_claude_denies_protected_and_outside_writes(
     project: Path, tmp_path: Path, fake_api: tuple[int, Path, Path]
 ) -> None:
@@ -397,8 +425,21 @@ def test_real_claude_denies_protected_and_outside_writes(
         "src/out/through-link.txt",
         "src/../../outside/dotdot.txt",
         str(outside / "direct.txt"),
+        # The same files by another spelling of the project on a
+        # case-insensitive disk (macOS).
+        str(project).upper() + "/JUSTFILE",
+        str(project).upper() + "/.GIT/HOOKS/POST-MERGE",
     }
-    allowed = {"notes/new.md", "src/app.py", "pkg/mod.py"}
+    # Top-level rules must not match deeper: these names are protected only
+    # at the project root.
+    allowed = {
+        "notes/new.md",
+        "src/app.py",
+        "pkg/mod.py",
+        "src/requests.py",
+        "docs/Justfile",
+        "docs/AGENTS.md",
+    }
     calls: list[dict[str, Any]] = [
         {"name": "Write", "input": {"file_path": str(project / path), "content": "x"}}
         for path in [*sorted(denied), *sorted(allowed)]

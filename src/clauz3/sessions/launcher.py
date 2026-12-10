@@ -826,9 +826,15 @@ def start_session(
     protected_extra = relative_extras(
         cwd, [*([policy] if policy is not None else []), *folders]
     )
+    deny = None
     if workspace_edit:
         # Proofs must not leave bytecode caches in protected folders.
         base_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        if agent == "claude":
+            try:
+                deny = claude_deny_rules(cwd, protected_extra)
+            except ValueError as exc:
+                raise StartError(str(exc)) from exc
     service: subprocess.Popen[bytes] | None = None
     harness: subprocess.Popen[bytes] | None = None
     saved_link: str | None = None
@@ -1077,9 +1083,6 @@ def start_session(
                         "Debug mode: native agent tools can bypass clauz3 approval.",
                         file=sys.stderr,
                     )
-                deny = (
-                    claude_deny_rules(cwd, protected_extra) if workspace_edit else None
-                )
                 if workspace_edit and not use_acp:
                     # Fail closed: the tools Claude itself reports must be
                     # exactly its editor and the bridge's six.

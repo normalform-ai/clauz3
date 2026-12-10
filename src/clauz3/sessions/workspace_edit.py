@@ -30,6 +30,9 @@ from clauz3.sessions.protected import (
     hooks_path,
 )
 
+#: Characters Claude's permission rules read as patterns in a path.
+GLOB_CHARACTERS = "*?[]{}!\\"
+
 #: Claude's native editor: Edit requires the file to have been read first.
 CLAUDE_EDIT_TOOLS = ("Read", "Edit", "Write")
 
@@ -87,8 +90,11 @@ def claude_deny_rules(project: Path, extra: Iterable[str] = ()) -> list[str]:
     (True, True)
     >>> "Edit(//p/[pP][oO][lL][iI][cC][yY].[yY][aA][mM][lL])" in rules
     True
+    >>> claude_deny_rules(Path("/a[1]"))
+    Traceback (most recent call last):
+    ...
+    ValueError: --workspace-edit cannot protect a project whose path contains ...
     """
-    root = project.as_posix().rstrip("/")
     folders = list(PROTECTED_DIRS)
     if (hooks := hooks_path(project)) is not None:
         folders.append(hooks)
@@ -103,6 +109,13 @@ def claude_deny_rules(project: Path, extra: Iterable[str] = ()) -> list[str]:
         patterns.append("/".join(case_insensitive(part) for part in file.split("/")))
     patterns += [f"*{case_insensitive(suffix)}" for suffix in MODULE_SUFFIXES]
     patterns.append(f"*/{case_insensitive('__init__')}.*")
+    root = project.as_posix().rstrip("/")
+    if any(c in GLOB_CHARACTERS for c in root):
+        raise ValueError(
+            f"--workspace-edit cannot protect a project whose path contains any "
+            f"of {GLOB_CHARACTERS}: Claude's permission rules would read them "
+            "as patterns. Move or rename the project folder."
+        )
     return [f"Edit(/{root}/{pattern})" for pattern in dict.fromkeys(patterns)]
 
 

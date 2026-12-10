@@ -538,7 +538,8 @@ project `__pycache__/`; those caches are protected as well.
 --permission-mode dontAsk`, no setting sources, the session settings that turn
 off hooks, plugins and connectors, and an `Edit(...)` deny rule (matched in
 any case) for every protected path. `--restricted` confines the file tools to
-the project. Before the session starts, the launcher runs the same command
+the project. The rules name the project by its absolute path, so a project
+whose path contains a glob character (`*?[]{}!\`) is refused at startup. Before the session starts, the launcher runs the same command
 once in print mode against an API address that refuses connections and reads
 the tools Claude reports in its `init` event. Unless they are exactly `Read`,
 `Edit`, `Write` and the six `mcp__clauz3__*` tools, with the Clauz3 bridge as
