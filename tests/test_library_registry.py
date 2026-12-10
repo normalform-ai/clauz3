@@ -5,6 +5,8 @@ import json
 import os
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from typing import ClassVar
@@ -15,6 +17,7 @@ from clauz3.cli import main
 from clauz3.libraries import registry
 from clauz3.libraries.discovery import catalog
 from clauz3.libraries.manifest import ManifestError
+from clauz3.libraries.workspace import WorkspaceLibraries
 
 BUILT_IN = "gh:normalform-ai/clauz3-tools-autolabs"
 SHARED = """\
@@ -63,7 +66,7 @@ def no_clone(*args: object) -> None:
 def repository_sources() -> dict[str, tuple[str, str]]:
     return {
         lib.source: (lib.ref, lib.accreditation)
-        for lib in catalog()
+        for lib in catalog(fetch=True)
         if lib.visibility == "repository"
     }
 
@@ -117,8 +120,8 @@ def test_failed_fetch_is_not_retried_at_once(monkeypatch: pytest.MonkeyPatch) ->
         fetched.append(url)
 
     monkeypatch.setattr(registry, "_download", download)
-    catalog()
-    catalog()
+    catalog(fetch=True)
+    catalog(fetch=True)
     assert len(fetched) == 1
 
 
@@ -229,19 +232,18 @@ def test_registry_url_must_be_https(monkeypatch: pytest.MonkeyPatch) -> None:
         catalog()
 
 
-def test_unquoted_yaml_dates_and_versions_are_read(shared_file: Path) -> None:
-    shared_file.write_text(
-        ENTRY
-        % (
-            "gh:a/b",
-            "v1",
-            ", accreditation: {status: accredited, clauz3: 0.3, date: 2026-12-09}",
-        )
-    )
+def test_unquoted_yaml_dates_are_read_but_versions_must_be_quoted(
+    shared_file: Path,
+) -> None:
+    record = ", accreditation: {status: accredited, clauz3: %s, date: 2026-12-09}"
+    shared_file.write_text(ENTRY % ("gh:a/b", "v1", record % "'0.10'"))
     assert repository_sources()["gh:a/b"] == (
         "v1",
-        "accredited against clauz3 0.3 on 2026-12-09",
+        "accredited against clauz3 0.10 on 2026-12-09",
     )
+    shared_file.write_text(ENTRY % ("gh:a/b", "v1", record % "0.10"))
+    with pytest.raises(ManifestError, match="clauz3 must be a plain string"):
+        catalog()
 
 
 def test_malformed_status_from_the_network_falls_back(
@@ -302,3 +304,49 @@ def test_download_refuses_redirects_and_keeps_the_token_home(
     assert registry._download(f"{server}/registry.yaml") == SHARED
     assert registry._download(f"{server}/redirect") is None
     assert _Handler.seen == [None, None], "only raw.githubusercontent.com gets it"
+
+
+def test_only_listing_fetches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    fetched: list[str] = []
+
+    def download(url: str) -> str:
+        fetched.append(url)
+        return SHARED
+
+    monkeypatch.setattr(registry, "_download", download)
+    assert main(["install", "stdlib:git"]) == 0
+    WorkspaceLibraries(tmp_path, tmp_path / "storage", []).usable(["git"])
+    sources = {lib.source for lib in catalog()}
+    assert fetched == [], "install, the UI and catalog() never fetch"
+    assert "gh:normalform-ai/clauz3-tools-home" not in sources
+
+    assert main(["libraries", "home"]) == 0
+    assert len(fetched) == 1
+    assert "Registry: accredited" in capsys.readouterr().out
+    # Afterwards everything reads the cached copy, at any age.
+    [cache] = (tmp_path / "user data" / "catalog").glob("registry-*.yaml")
+    stale = time.time() - registry.MAX_AGE - 1
+    os.utime(cache, (stale, stale))
+    assert "gh:normalform-ai/clauz3-tools-home" in {lib.source for lib in catalog()}
+    assert len(fetched) == 1
+
+
+def test_token_is_sent_to_raw_githubusercontent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GH_TOKEN", "secret")
+    sent: list[str | None] = []
+
+    class Opener:
+        def open(self, request: urllib.request.Request, timeout: float) -> object:
+            sent.append(request.get_header("Authorization"))
+            raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+    url = "https://raw.githubusercontent.com/normalform-ai/clauz3-registry/main/registry.yaml"
+    assert registry._download(url) is None
+    assert registry._download("https://example.com/registry.yaml") is None
+    assert sent == ["token secret", None]

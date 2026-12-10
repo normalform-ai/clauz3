@@ -976,7 +976,7 @@ def _libraries(args: argparse.Namespace) -> int:
     try:
         project = Path.cwd()
         problems = library_problems(project, installed_domains(project))
-        records = library_records(project, " ".join(args.query), problems)
+        records = library_records(project, " ".join(args.query), problems, fetch=True)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

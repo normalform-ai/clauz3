@@ -96,7 +96,9 @@ def dependent_library(
     )
     entries = [*catalog(), library]
     for module in ("discovery", "install", "setup", "workspace"):
-        monkeypatch.setattr(f"clauz3.libraries.{module}.catalog", lambda: entries)
+        monkeypatch.setattr(
+            f"clauz3.libraries.{module}.catalog", lambda fetch=False: entries
+        )
     return library
 
 

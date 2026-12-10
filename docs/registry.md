@@ -24,9 +24,11 @@ registry's README explains what accreditation does and does not mean: it shows
 the library's own cases pass against the stated clauz3; it does not audit that
 the trusted code faithfully implements its effects.
 
-`clauz3 libraries` and `clauz3 install` read that file from the registry's
-`main` branch (`REGISTRY_REF` in `clauz3/libraries/registry.py`), cache it in the
-user-wide store for an hour, and show each entry's status:
+`clauz3 libraries` (and the agent's `libraries` tool) fetch that file from the
+registry's `main` branch (`REGISTRY_REF` in `clauz3/libraries/registry.py`) when
+the cached copy in the user-wide store is more than an hour old, and show each
+entry's status. `clauz3 install`, setup and the Libraries view read only the
+cached copy, so they never wait on the network:
 
 ```text
 gh:normalform-ai/clauz3-tools-home [repository; not installed]

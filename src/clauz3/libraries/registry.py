@@ -102,11 +102,10 @@ def _record(value: object, label: str) -> dict[str, Any] | None:
     record = dict(value)
     for key in ("clauz3", "date"):
         field = record.get(key)
-        # Unquoted YAML reads 2026-12-09 as a date and 0.3 as a number.
-        if isinstance(field, datetime.date):
+        # Unquoted YAML reads 2026-12-09 as a date; that is lossless. A version
+        # is never coerced (0.10 would read as 0.1), so it must be quoted.
+        if key == "date" and isinstance(field, datetime.date):
             field = field.isoformat()
-        elif isinstance(field, int | float) and not isinstance(field, bool):
-            field = str(field)
         if not isinstance(field, str) or not _REF.fullmatch(field):
             raise ManifestError(f"{label}: accreditation {key} must be a plain string")
         record[key] = field
@@ -210,12 +209,17 @@ def _parsed_or_none(text: str, label: str) -> list[RegistryEntry] | None:
         return None
 
 
-def registry_entries(cache_dir: Path) -> list[RegistryEntry] | None:
+def registry_entries(
+    cache_dir: Path, *, fetch: bool = False
+) -> list[RegistryEntry] | None:
     """The registry's entries, or ``None`` when it is disabled or unavailable.
 
     A local registry (a path or ``file://`` URL) is read directly and must
-    exist and be valid. A fetched one is cached in ``cache_dir``, keyed by its
-    URL; a malformed fetch is never cached and falls back with a warning.
+    exist and be valid. A remote one is cached in ``cache_dir``, keyed by its
+    URL. Only with ``fetch`` may this touch the network, and then only when the
+    cache is older than :data:`MAX_AGE`; a malformed fetch is never cached and
+    falls back with a warning. Without ``fetch`` it reads the cached copy, at
+    any age, so install, setup and the UI never wait on the network.
     """
     url = registry_url()
     if url is None:
@@ -237,7 +241,7 @@ def registry_entries(cache_dir: Path) -> list[RegistryEntry] | None:
             return None
         return _parsed_or_none(cache.read_text(), str(cache))
 
-    if cache.is_file() and now - cache.stat().st_mtime < MAX_AGE:
+    if not fetch or (cache.is_file() and now - cache.stat().st_mtime < MAX_AGE):
         return cached()
     if failed.is_file() and now - failed.stat().st_mtime < RETRY_AFTER:
         return cached()

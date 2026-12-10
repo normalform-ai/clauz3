@@ -73,7 +73,7 @@ def create_session_tools(
         or use clauz3 install and restart their terminal session.
         """
         problems = library_problems(cwd, installed_domains(cwd))
-        return format_libraries(library_records(cwd, query, problems))
+        return format_libraries(library_records(cwd, query, problems, fetch=True))
 
     documents = {
         skill.id: skill for skill in (*(skills or ()), *builtin_documents(cwd, roots))

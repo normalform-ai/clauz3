@@ -195,12 +195,14 @@ def cache_library(
     temporary.replace(path)
 
 
-def catalog() -> list[Library]:
+def catalog(*, fetch: bool = False) -> list[Library]:
     """Bundled libraries plus the shared registry's sources.
 
     The ``gh:`` sources come from the shared registry when it can be read
     (:mod:`clauz3.libraries.registry`), with each entry's pinned ref and
     accreditation, and otherwise from the built-in ``library_registry.yaml``.
+    Only ``fetch=True`` (the listing commands) may refresh it over the
+    network; install, setup and the UI read the cached copy.
     """
     registry = load_yaml(
         (files("clauz3") / "library_registry.yaml").read_text(), "library registry"
@@ -213,7 +215,7 @@ def catalog() -> list[Library]:
         or len(set(sources)) != len(sources)
     ):
         raise ManifestError("library registry must contain a unique list of sources")
-    entries = registry_entries(global_library_root() / "catalog")
+    entries = registry_entries(global_library_root() / "catalog", fetch=fetch)
     shared = {entry.source: entry for entry in entries or []}
     if entries is not None:
         bundled = [source for source in sources if source.startswith("stdlib:")]
@@ -402,9 +404,16 @@ def _domains(tools: Path) -> set[str]:
 
 
 def library_records(
-    project: Path, query: str = "", problems: Mapping[str, str] | None = None
+    project: Path,
+    query: str = "",
+    problems: Mapping[str, str] | None = None,
+    *,
+    fetch: bool = False,
 ) -> list[LibraryRecord]:
     """Search descriptions, names and metadata; report domain presence only.
+
+    ``fetch`` lets the shared registry refresh over the network (see
+    :func:`catalog`).
 
     ``problems`` maps installed domains that cannot be loaded to why
     (:func:`clauz3.libraries.health.library_problems`); discovery itself never
@@ -415,7 +424,9 @@ def library_records(
     result: list[LibraryRecord] = []
     local = installed_libraries(project)
     described = {domain for library in local for domain in library.domains}
-    available = [lib for lib in catalog() if not (set(lib.domains) & described)]
+    available = [
+        lib for lib in catalog(fetch=fetch) if not (set(lib.domains) & described)
+    ]
     choices = {lib.source: lib for lib in [*available, *global_catalog(), *local]}
     for library in choices.values():
         text = json.dumps(asdict(library)).casefold()
