@@ -65,6 +65,7 @@ from clauz3.sessions.records import (
     session_lease,
 )
 from clauz3.sessions.runs import (
+    BRIDGE_TOKEN_ENV,
     PROOF_TIMEOUT_ENV,
     PROOF_WALL_TIMEOUT_ENV,
     proof_wall_timeout,
@@ -167,6 +168,7 @@ SCRUBBED_ENV_NAMES = [
     "CLAUZ3_BROWSER_URL",
     "CLAUZ3_ALLOWED_HOSTS",
     "CLAUZ3_DOT_DECISION_TOKEN",
+    BRIDGE_TOKEN_ENV,
     TERMINAL_ENV,
     TERMINAL_ATTACHED_ENV,
 ]
@@ -609,9 +611,6 @@ def _check_bridge(
         raise StartError("MCP bridge is missing the expected session tools")
 
 
-BRIDGE_TOKEN_ENV = "CLAUZ3_BRIDGE_TOKEN"
-
-
 def _http_bridge_config(url: str, token: str) -> dict[str, object]:
     """Claude's MCP entry for a bridge the trusted launcher runs itself.
 
@@ -620,12 +619,6 @@ def _http_bridge_config(url: str, token: str) -> dict[str, object]:
     ('http', {'Authorization': 'Bearer t'})
     """
     return {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {token}"}}
-
-
-def _free_loopback_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
 
 
 def _start_http_bridge(
@@ -640,31 +633,25 @@ def _start_http_bridge(
     over HTTP with a per-session bearer token and nothing else.
     """
     token = secrets.token_urlsafe(32)
-    port = _free_loopback_port()
-    bridge = subprocess.Popen(
-        [*command, "--http-port", str(port)],
-        cwd=cwd,
-        env={**env, BRIDGE_TOKEN_ENV: token},
-        stdin=subprocess.DEVNULL,
-        # The agent owns the terminal; the bridge's request log must not reach it.
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    deadline = time.monotonic() + STARTUP_TIMEOUT
-    while True:
-        if bridge.poll() is not None:
-            raise StartError("MCP bridge exited before serving; agent not started")
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.25).close()
-            break
-        except OSError as exc:
-            if time.monotonic() > deadline:
-                _stop(bridge)
-                raise StartError(
-                    "MCP bridge did not start serving; agent not started"
-                ) from exc
-            time.sleep(0.05)
+    # Bind here and hand the bridge the descriptor, as for the service: the
+    # port is never released, so no other process can take it between choosing
+    # it and serving, and connections queue until the bridge accepts them.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        bridge = subprocess.Popen(
+            [*command, "--http-fd", str(listener.fileno())],
+            cwd=cwd,
+            env={**env, BRIDGE_TOKEN_ENV: token},
+            stdin=subprocess.DEVNULL,
+            # The agent owns the terminal; the bridge's request log must not
+            # reach it.
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(listener.fileno(),),
+            start_new_session=True,
+        )
     return bridge, (f"http://127.0.0.1:{port}/mcp", token)
 
 
@@ -940,6 +927,7 @@ def start_session(
         policy=str(policy) if policy else None,
         skills_dirs=list(map(str, folders)),
         selection=selection,
+        bridge_outside_agent=bridge_outside_agent,
     )
     signing, verifying = generate_keypair()
     submission = secrets.token_urlsafe(32)
@@ -1346,6 +1334,8 @@ def start_session(
                 while True:
                     if service.poll() is not None:
                         raise StartError("approval service exited; stopping the agent")
+                    if bridge is not None and bridge.poll() is not None:
+                        raise StartError("MCP bridge exited; stopping the agent")
                     try:
                         code = harness.wait(timeout=0.2)
                         return code if code >= 0 else 128 - code
@@ -1522,8 +1512,13 @@ def resume_session(
     port: int = 0,
     prompt: str | None = None,
     approver_key_fd: int | None = None,
+    bridge_outside_agent: bool = False,
 ) -> int:
-    """Resume only a recorded selection, with a new supervised approval service."""
+    """Resume only a recorded selection, with a new supervised approval service.
+
+    A session started with ``bridge_outside_agent`` resumes that way: the host
+    stripped or sandboxed its agent, so the bridge must stay outside it.
+    """
     record = load_session(session_id)
     previous = Path.cwd()
     try:
@@ -1539,6 +1534,7 @@ def resume_session(
             port=port,
             prompt=prompt,
             approver_key_fd=approver_key_fd,
+            bridge_outside_agent=bridge_outside_agent or record.bridge_outside_agent,
             _resume=record,
         )
     finally:

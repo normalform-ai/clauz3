@@ -281,6 +281,11 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_approver_key_fd(resume)
     resume.add_argument("--port", type=int, default=0)
     resume.add_argument("--prompt")
+    resume.add_argument(
+        "--bridge-outside-agent",
+        action="store_true",
+        help=("as for start; a session started with it always resumes with it"),
+    )
     resume.set_defaults(handler=_resume)
     login_url = subparsers.add_parser(
         "login-url",
@@ -801,6 +806,7 @@ def _resume(args: argparse.Namespace) -> int:
             port=args.port,
             prompt=args.prompt,
             approver_key_fd=args.approver_key_fd,
+            bridge_outside_agent=args.bridge_outside_agent,
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)

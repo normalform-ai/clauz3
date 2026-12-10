@@ -682,7 +682,9 @@ Use this command instead of the bare `claude --resume` hint.
 
 Non-secret session metadata lives under the user-wide clauz3 store's `sessions/`
 folder (see `install --global` below). It records the conversation ID, project,
-model, debug mode, policy and skill-directory selection, plus content hashes.
+model, debug mode, policy and skill-directory selection, whether the bridge
+runs outside the agent ([Bridge outside the agent](#bridge-outside-the-agent)),
+plus content hashes.
 Approval credentials, private login URLs and skill-document contents are not
 stored there; the current login URL of each running server is kept only in the
 `login/` folder described under [`clauz3 login-url`](#clauz3-login-url). Claude retains its conversation using its normal session storage.
@@ -1275,4 +1277,11 @@ reach Orca, GitHub and Slack with the credentials clauz3 was started with.
 The bearer token is in Claude's arguments, like the stdio bridge's submission
 token was: it grants exactly the agent's own tool access (submit programs,
 which still need approval), nothing more.
+
+clauz3 binds the loopback listener itself and hands the bridge the descriptor,
+so the port is never free for another process to take, and it stops the agent
+if the bridge exits. The bridge drops the token from its own environment on
+startup, so the workers and approved programs it starts never see it. The
+session record remembers the flag: `clauz3 resume` serves the bridge outside the
+agent again (`resume --bridge-outside-agent` also asks for it explicitly).
 

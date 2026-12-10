@@ -27,6 +27,8 @@ class SessionRecord:
     selection: dict[str, str]
     # The workspace-edit tier; records written before it existed lack it.
     workspace_edit: bool = False
+    # clauz3 start --bridge-outside-agent; absent from older records.
+    bridge_outside_agent: bool = False
 
 
 def _path(session_id: str, suffix: str) -> Path:
@@ -109,7 +111,8 @@ def load_session(session_id: str) -> SessionRecord:
         "skills_dirs",
         "selection",
     }
-    if set(data) - {"workspace_edit"} != fields:
+    optional = {"workspace_edit", "bridge_outside_agent"}
+    if not fields <= set(data) <= fields | optional:
         raise ValueError("invalid session metadata fields")
     if (
         data["session_id"] != session_id
@@ -119,6 +122,7 @@ def load_session(session_id: str) -> SessionRecord:
         or not Path(data["cwd"]).is_absolute()
         or type(data["unrestricted"]) is not bool
         or type(data.get("workspace_edit", False)) is not bool
+        or type(data.get("bridge_outside_agent", False)) is not bool
         or any(
             data[key] is not None and not isinstance(data[key], str)
             for key in ("model", "policy")

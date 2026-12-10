@@ -1,7 +1,7 @@
 """Private bridge exposing only run and installed-tool discovery.
 
 It speaks stdio, or loopback HTTP behind a bearer token when the launcher
-runs it outside the agent (``--http-port``).
+runs it outside the agent (``--http-fd``, a listener the launcher bound).
 
 Each run gets a fresh runner process. Source travels on stdin, never through
 a shell or a file the agent needs permission to write. Roots are fixed by the
@@ -31,7 +31,7 @@ from clauz3.libraries.health import library_problems
 from clauz3.sessions.authoring import builtin_documents
 from clauz3.sessions.catalogue import snapshot_catalogue
 from clauz3.sessions.protected import Snapshot
-from clauz3.sessions.runs import STATUS_FILE_ENV, Runs
+from clauz3.sessions.runs import BRIDGE_TOKEN_ENV, STATUS_FILE_ENV, Runs
 from clauz3.sessions.skills import SkillDocument
 
 
@@ -153,7 +153,12 @@ def create_session_tools(
 
 
 def bearer_guard(app: ASGIApp, token: str) -> ASGIApp:
-    """Refuse every HTTP request without this session's bearer token.
+    """Refuse every request without this session's bearer token.
+
+    Only ``http`` requests carrying the token and the server's own
+    ``lifespan`` events reach the app. A websocket is closed (1008) and any
+    other scope type is dropped, so the guard fails closed for scopes it does
+    not know.
 
     >>> import asyncio
     >>> sent = []
@@ -167,37 +172,47 @@ def bearer_guard(app: ASGIApp, token: str) -> ASGIApp:
     ...     "headers": [(b"authorization", b"Bearer t")]}, None, send))
     >>> sent
     [401, None, 'inner']
+    >>> sent.clear()
+    >>> asyncio.run(guarded({"type": "websocket",
+    ...     "headers": [(b"authorization", b"Bearer t")]}, None, send))
+    >>> asyncio.run(guarded({"type": "unknown"}, None, send))
+    >>> asyncio.run(guarded({"type": "lifespan"}, None, send))
+    >>> sent
+    [None, 'inner']
     """
     expected = f"Bearer {token}".encode()
 
     async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
+        if scope["type"] == "lifespan":
+            await app(scope, receive, send)
+        elif scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+        elif scope["type"] == "http":
             given = dict(scope.get("headers") or []).get(b"authorization", b"")
-            if not hmac.compare_digest(given, expected):
-                await send(
-                    {
-                        "type": "http.response.start",
-                        "status": 401,
-                        "headers": [(b"content-type", b"text/plain")],
-                    }
-                )
-                await send({"type": "http.response.body", "body": b"unauthorized"})
+            if hmac.compare_digest(given, expected):
+                await app(scope, receive, send)
                 return
-        await app(scope, receive, send)
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [(b"content-type", b"text/plain")],
+                }
+            )
+            await send({"type": "http.response.body", "body": b"unauthorized"})
 
     return guarded
 
 
-def serve_http(server: FastMCP, port: int, token: str) -> None:
-    """Serve the session tools on loopback, for an agent the launcher started."""
+def serve_http(server: FastMCP, fd: int, token: str) -> None:
+    """Serve the session tools on the loopback listener the launcher bound."""
     if not token:
-        raise SystemExit("CLAUZ3_BRIDGE_TOKEN is required with --http-port")
+        raise SystemExit(f"{BRIDGE_TOKEN_ENV} is required with --http-fd")
     import uvicorn
 
     uvicorn.run(
         bearer_guard(server.streamable_http_app(), token),
-        host="127.0.0.1",
-        port=port,
+        fd=fd,
         log_level="warning",
     )
 
@@ -219,7 +234,7 @@ if __name__ == "__main__":
         threading.Thread(target=disconnected, daemon=True).start()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--http-port", type=int)
+    parser.add_argument("--http-fd", type=int)
     parser.add_argument("--skills-snapshot", type=Path)
     # A workspace-edit session's protected-path snapshot, taken by the launcher
     # before the agent started; every run is checked against it.
@@ -243,7 +258,8 @@ if __name__ == "__main__":
     )
     if args.check:
         print(json.dumps([tool.name for tool in asyncio.run(server.list_tools())]))
-    elif args.http_port is not None:
-        serve_http(server, args.http_port, os.environ.get("CLAUZ3_BRIDGE_TOKEN", ""))
+    elif args.http_fd is not None:
+        # Read and drop the token: workers inherit this environment.
+        serve_http(server, args.http_fd, os.environ.pop(BRIDGE_TOKEN_ENV, ""))
     else:
         server.run()
