@@ -259,8 +259,14 @@ def _read_init(
             process.stdin.flush()
         deadline = time.monotonic() + timeout
         while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                # A probe that keeps printing other lines must not hang start.
+                raise ValueError(
+                    "Claude did not report its tools in time; agent not started"
+                )
             try:
-                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                line = lines.get(timeout=left)
             except queue.Empty:
                 raise ValueError(
                     "Claude did not report its tools in time; agent not started"

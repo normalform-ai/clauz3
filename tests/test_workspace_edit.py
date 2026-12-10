@@ -330,8 +330,7 @@ def test_deny_rules_refuse_extra_paths_with_glob_characters(tmp_path: Path) -> N
 def test_probe_that_chatters_without_reporting_fails_closed(tmp_path: Path) -> None:
     chatty = tmp_path / "chatty"
     chatty.write_text(
-        f"#!{sys.executable}\nimport time\n"
-        "while True:\n    print('{}', flush=True)\n    time.sleep(0.1)\n"
+        f"#!{sys.executable}\nimport time\nwhile True:\n    print('{{}}', flush=True)\n"
     )
     chatty.chmod(0o700)
     started = time.monotonic()

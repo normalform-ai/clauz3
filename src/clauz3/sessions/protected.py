@@ -83,6 +83,13 @@ PROTECTED_FILES = (
     "uv.lock",
     "uv.toml",
     "conftest.py",
+    "package.json",
+    "Dockerfile",
+    "Taskfile.yml",
+    "Rakefile",
+    "Cargo.toml",
+    "build.rs",
+    ".mise.toml",
     ".envrc",
     ".pre-commit-config.yaml",
     "setup.py",
@@ -250,6 +257,12 @@ def take_snapshot(project: Path, extra: Iterable[str] = ()) -> Snapshot:
             if not item.is_symlink() or not follow:
                 continue
             target = item.resolve()
+            if target.is_file() and target.is_relative_to(project):
+                # A linked file inside the project is keyed by its real path
+                # too, which is the path an import reports.
+                entries.setdefault(
+                    target.relative_to(project).as_posix(), _fingerprint(target)
+                )
             if target in seen or not target.is_dir():
                 continue
             seen.add(target)
@@ -277,7 +290,10 @@ def take_snapshot(project: Path, extra: Iterable[str] = ()) -> Snapshot:
         relative = path.relative_to(project).as_posix()
         if path.is_symlink():
             links[relative] = os.readlink(path)
-        else:
+        if not path.is_symlink() or path.name.casefold() in {
+            name.casefold() for name in INSTRUCTION_FILES
+        }:
+            # Instruction files count by content, through a link as well.
             entries.setdefault(relative, _fingerprint(path))
     return Snapshot(project, extra, entries, links)
 
@@ -537,9 +553,9 @@ def git_paths(project: Path) -> list[str]:
     closed: nothing would say which files git trusts.
     """
     paths = [hooks] if (hooks := hooks_path(project)) is not None else []
-    git = shutil.which("git")
-    if git is None or not (project / ".git").exists():
+    if not (project / ".git").exists():
         return paths
+    git = _git_executable()
     output = _git(git, project, "config", "--list", "--show-origin", "--includes", "-z")
     # With -z: origin NUL key LF value NUL, repeated.
     fields = (output or "").split("\0")
@@ -553,9 +569,9 @@ def git_paths(project: Path) -> list[str]:
 
 def hooks_path(project: Path) -> str | None:
     """A ``core.hooksPath`` folder inside the project, relative to it."""
-    git = shutil.which("git")
-    if git is None or not (project / ".git").exists():
+    if not (project / ".git").exists():
         return None
+    git = _git_executable()
     value = (_git(git, project, "config", "--get", "core.hooksPath") or "").strip()
     if not value:
         return None
@@ -564,6 +580,17 @@ def hooks_path(project: Path) -> str | None:
         return None
     # A hooks path at the project root protects the whole project.
     return hooks.relative_to(project).as_posix()
+
+
+def _git_executable() -> str:
+    """git, which a project with a ``.git`` needs to say which files it trusts."""
+    git = shutil.which("git")
+    if git is None:
+        raise ValueError(
+            "workspace edit needs git to read this project's git configuration "
+            "(hooks path, included files); install git or remove .git"
+        )
+    return git
 
 
 def _git(git: str, project: Path, *args: str) -> str | None:
