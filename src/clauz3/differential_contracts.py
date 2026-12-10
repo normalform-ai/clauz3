@@ -378,6 +378,11 @@ def _validate_expression(node: ast.AST, arg: str, env: Mapping[str, Any]) -> Non
     if isinstance(node, ast.Attribute):
         if isinstance(node.value, ast.Name) and node.value.id == arg:
             return
+        # A field of a row-typed field (``e.value.kind``): Python reads it off
+        # the concrete Row exactly as the prover's field selector does.
+        if isinstance(node.value, ast.Attribute):
+            _validate_expression(node.value, arg, env)
+            return
     elif isinstance(node, ast.Compare):
         if len(node.ops) == 1 and isinstance(
             node.ops[0],

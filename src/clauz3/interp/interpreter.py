@@ -44,7 +44,7 @@ import astroid
 import clauz3
 from clauz3 import decorators as decorators_mod
 from clauz3.imports_policy import ImportPolicy
-from clauz3.row import Row
+from clauz3.row import Row, is_sealed
 
 from . import methods as subset_methods
 from .builtins import BUILTINS
@@ -1069,6 +1069,12 @@ def call(
             ) from exc
 
     if isinstance(value, RowClass):
+        if is_sealed(value.schema):
+            # The prover refuses this too (``RowClassSort.construct``); a
+            # sealed row reaches a program only from a trusted function.
+            raise UnsupportedNode(
+                f"{value.name} is a sealed Row: only trusted code may construct it",
+            )
         if args:
             raise UnsupportedNode(
                 f"{value.name}() takes keyword arguments only in the subset",

@@ -103,11 +103,11 @@ def test_accepted_construct(
         ),
         ("bare row", lambda e: e, "bare effect row is not supported"),
         ("unknown field", lambda e: e.nope == 1, "unknown effect field"),
-        ("nested attribute", lambda e: e.addr.real == 1, "only effect row attributes"),
+        ("nested attribute", lambda e: e.addr.real == 1, "only effect fields"),
         (
             "attribute of a capture",
             lambda e: e.n == LIMIT.real,
-            "only effect row attributes",
+            "only effect fields",
         ),
         ("is", lambda e: e.addr is e.addr, "unsupported comparison"),
         ("is not", lambda e: e.addr is not e.addr, "unsupported comparison"),

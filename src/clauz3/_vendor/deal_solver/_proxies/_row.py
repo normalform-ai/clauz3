@@ -285,7 +285,18 @@ class RowClassSort(ProxySort):
         self.expr = string_val(f"<class {schema.__name__}>")
 
     def construct(self, args, kwargs, *, ctx: Context) -> RowSort:
-        """Construct an immutable row with exact primitive field types."""
+        """Construct an immutable row with exact primitive field types.
+
+        A sealed schema may be constructed only by trusted code, whose bodies
+        the prover never evaluates, so any construction it sees is refused.
+        """
+        from clauz3.row import is_sealed
+
+        if is_sealed(self.schema):
+            raise UnsupportedError(
+                f'{self.schema.__name__} is a sealed Row: only trusted code may '
+                'construct it; get one from a trusted function',
+            )
         annotations = self.schema.__annotations__
         if args or set(kwargs) != set(annotations):
             raise UnsupportedError(

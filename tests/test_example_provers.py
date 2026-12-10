@@ -19,6 +19,7 @@ EXAMPLES = ROOT / "examples"
 #: ``examples/<example>/tools/<domain>/trusted`` and are globbed from it.
 PINNED_EXAMPLES = (
     "cloud",
+    "datagate",
     "dining",
     "gh-triage",
     "invoices",
@@ -251,6 +252,35 @@ CASES = [
     ("dining", "book_twice_fail.py", Conclusion.FAIL, "guarantee"),
     ("dining", "no_deposit_check_fail.py", Conclusion.FAIL, "guarantee"),
     ("dining", "wrong_date_fail.py", Conclusion.FAIL, "guarantee"),
+    # A guarantee over a field of the booked Restaurant row argument.
+    ("dining", "listed_restaurant_pass.py", Conclusion.OK, "guarantee, guarantee"),
+    ("dining", "unlisted_restaurant_fail.py", Conclusion.FAIL, "guarantee"),
+    # datagate: bare row returns, sealed rows, and guarantees over the fields
+    # of the egressed row: only released data leaves the program.
+    (
+        "datagate",
+        "release_then_send_pass.py",
+        Conclusion.OK,
+        "assertion, guarantee, guarantee, guarantee",
+    ),
+    ("datagate", "send_sensitive_fail.py", Conclusion.FAIL, "guarantee"),
+    ("datagate", "small_cells_fail.py", Conclusion.FAIL, "guarantee"),
+    (
+        "datagate",
+        "loop_release_pass.py",
+        Conclusion.OK,
+        "assertion, guarantee, guarantee",
+    ),
+    ("datagate", "loop_send_sensitive_fail.py", Conclusion.FAIL, "guarantee"),
+    (
+        "datagate",
+        "two_datasets_pass.py",
+        Conclusion.OK,
+        "assertion, assertion, guarantee, guarantee, guarantee, guarantee",
+    ),
+    ("datagate", "send_twice_fail.py", Conclusion.FAIL, "guarantee"),
+    ("datagate", "over_budget_fail.py", Conclusion.FAIL, "guarantee"),
+    ("datagate", "never_egress_fail.py", Conclusion.FAIL, "guarantee"),
     # invoices: pay extracted invoices to known vendors under a total cap.
     (
         "invoices",

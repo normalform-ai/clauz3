@@ -1119,8 +1119,15 @@ effect guarded by the arm it ruled out would be proved unreachable while the
 runtime still takes it.
 
 Supported trusted return values are `bool`, `int`, `float`, `str`, the generic
-containers `ann2type` understands, concrete `list[SomeRow]`, and generic
-`list[T]` when a `clauz3.Row` schema argument is passed at the call site. Any
+containers `ann2type` understands, a bare `SomeRow`, concrete `list[SomeRow]`,
+and generic `list[T]` when a `clauz3.Row` schema argument is passed at the call
+site. A bare row return is a fresh row of the schema's datatype, every field
+ranging over its domain until the function's `ensures` constrain it (for
+example `@clauz3.ensures(lambda data, k, result: result.kind == "released")`);
+inside a loop it is a function of the iteration indices, so iterations may
+return different rows. A `Row` declared with `sealed=True` may be constructed
+only by trusted code: the prover and the interpreter refuse `Released(...)` in
+a program, so its values come only from trusted returns. Any
 other return annotation, and a missing one, is refused with `UnsupportedError`
 rather than guessed at, so a trusted function must annotate its return type.
 

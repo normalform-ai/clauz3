@@ -456,7 +456,7 @@ def _materialize_trusted_return(
     result are applied by the caller and supply any additional constraints.
 
     ``-> None`` returns an internal sentinel so the caller supplies NoneSort. A ``list[<Row>]`` return becomes a
-    QueryResultSort; every other annotation becomes a fresh variable of its
+    QueryResultSort, a bare ``<Row>`` return a fresh RowSort; every other annotation becomes a fresh variable of its
     sort, constrained only to Python's value domain. An annotation with no
     sort raises rather than guessing.
     """
@@ -473,6 +473,9 @@ def _materialize_trusted_return(
     query = _materialize_query_result(node=node, bound_args=bound_args, ctx=ctx)
     if query is not None:
         return query
+    row = _materialize_row_result(node=node, ctx=ctx)
+    if row is not None:
+        return row
     uid = next(_SCALAR_RETURN_COUNTER)
     value = ann2type(name=f"{node.name}_result_{uid}", node=returns, ctx=ctx.z3_ctx)
     if value is None:
@@ -552,6 +555,44 @@ def _materialize_query_result(
         length_expr=length_expr,
         source=(node.name, bound_args),
     )
+    add_value_domain(value, ctx=ctx)
+    return value
+
+
+_ROW_RETURN_COUNTER = itertools.count()
+
+
+def _materialize_row_result(
+    *,
+    node: astroid.FunctionDef,
+    ctx: Context,
+) -> "ProxySort | None":
+    """Materialize a bare ``<Row>`` return as a fresh symbolic row.
+
+    The row is a fresh constant of the schema's datatype, so every field
+    ranges over its whole domain until the function's ``ensures`` constrain
+    it, exactly as for one element of a ``list[<Row>]`` result. Inside a loop
+    it is a function of the iteration indices, so different iterations may
+    return different rows. Returns None when the annotation names no Row
+    schema.
+    """
+    from ._row import RowSort, z3_datatype_for_row
+    from .._domains import add_value_domain
+
+    schema = _row_schema_from_return_inner(node.returns)
+    if schema is None:
+        return None
+    dt = z3_datatype_for_row(schema)
+    name = f"{node.name}_row_{next(_ROW_RETURN_COUNTER)}"
+    quantifiers = _active_quantifiers(ctx)
+    if quantifiers:
+        indices = [q.bound_var for q in quantifiers]
+        expr = z3.Function(
+            f"{name}_by_iteration", *[index.sort() for index in indices], dt,
+        )(*indices)
+    else:
+        expr = z3.Const(name, dt)
+    value = RowSort(schema=schema, expr=expr)
     add_value_domain(value, ctx=ctx)
     return value
 
