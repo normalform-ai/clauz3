@@ -208,7 +208,9 @@ def _read_init(
                     return event
     finally:
         if process.poll() is None:
-            with suppress(ProcessLookupError):
-                # Claude and the bridge it started share the new session.
-                os.killpg(process.pid, signal.SIGKILL)
+            process.kill()
         process.wait()
+        # Then whatever Claude started (the bridge) in its process group; the
+        # leader is reaped first, since a zombie leader makes killpg fail.
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
