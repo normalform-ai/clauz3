@@ -667,6 +667,36 @@ def _infer_annotation(node: astroid.NodeNG) -> "object":
         return astroid.Uninferable
 
 
+def _bound_only_for_type_checking(annotation: astroid.NodeNG) -> bool:
+    """Whether an annotation's base name is bound only under ``if TYPE_CHECKING:``.
+
+    astroid resolves such a name flow-insensitively, but at run time the
+    guarded import never ran, so the interpreter cannot see it. Treating it
+    as unresolved in both engines keeps prove and run in agreement.
+    """
+    base = annotation
+    while isinstance(base, astroid.Attribute):
+        base = base.expr
+    if not isinstance(base, astroid.Name):
+        return False
+    _scope, bindings = base.lookup(base.name)
+    return bool(bindings) and all(_under_type_checking(node) for node in bindings)
+
+
+def _under_type_checking(node: astroid.NodeNG) -> bool:
+    """Whether ``node`` sits in the body (not the ``else``) of ``if TYPE_CHECKING:``."""
+    child, parent = node, node.parent
+    while parent is not None and not isinstance(parent, astroid.Module):
+        if (
+            isinstance(parent, astroid.If)
+            and parent.test.as_string() in {'TYPE_CHECKING', 'typing.TYPE_CHECKING'}
+            and any(child is statement for statement in parent.body)
+        ):
+            return True
+        child, parent = parent, parent.parent
+    return False
+
+
 class AnnotationRows(typing.NamedTuple):
     """What a parameter annotation says about rows."""
 
@@ -719,7 +749,9 @@ def _row_schemas_in_annotation(annotation: astroid.NodeNG) -> AnnotationRows:
         )
     if not isinstance(annotation, (astroid.Name, astroid.Attribute)):
         return AnnotationRows([], False, False)
-    if _infer_annotation(annotation) is astroid.Uninferable:
+    if _bound_only_for_type_checking(annotation) or (
+        _infer_annotation(annotation) is astroid.Uninferable
+    ):
         return AnnotationRows([], False, True)
     schema = _row_schema_from_return_inner(annotation)
     return AnnotationRows([schema] if schema is not None else [], False, False)

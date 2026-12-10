@@ -395,10 +395,17 @@ class Theorem:
         """
         if constraint.relaxed is None:
             return None
+        budget = min(int(self._timeout * 1000), LAZY_DOMAIN_TIMEOUT_MS)
+        remaining = proof_monitor.remaining_cpu_ms()
+        if remaining is not None:
+            # Under a CPU budget, leave most of it for the complete check
+            # (as ``_fewest_rows`` does), so an undecided shortcut cannot
+            # turn an in-budget obligation into a deadline skip.
+            budget = min(budget, int(remaining) // 4)
+            if budget < 1:
+                return None
         solver = z3.Solver(ctx=self._z3_context)
-        solver.set('timeout', proof_monitor.solver_timeout_ms(
-            min(int(self._timeout * 1000), LAZY_DOMAIN_TIMEOUT_MS),
-        ))
+        solver.set('timeout', proof_monitor.solver_timeout_ms(budget))
         solver.add(constraint.relaxed.expr)
         result = solver.check()
         if result == z3.unsat:

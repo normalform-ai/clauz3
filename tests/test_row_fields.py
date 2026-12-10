@@ -719,6 +719,10 @@ if TYPE_CHECKING:
     import no_such_module_anywhere as phantoms
     from no_such_module_anywhere import Phantom
 
+    from {pkg}.schemas import Public as GuardedPublic
+else:
+    from {pkg}.schemas import Public as EitherPublic
+
 
 @clauz3.trusted
 @clauz3.mock
@@ -770,6 +774,18 @@ def builtin(value: str) -> None:
 
 @clauz3.trusted
 @clauz3.mock
+def guarded(value: GuardedPublic) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def either(value: EitherPublic) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
 def garbled(value: "Public |") -> None:
     pass
 """
@@ -795,6 +811,12 @@ def garbled(value: "Public |") -> None:
         ("unbound", '"x"', None),
         # A builtin annotation resolves: a row passed to it is not refused.
         ("builtin", 'publish(read("a"), 11)', None),
+        # A real schema imported only under TYPE_CHECKING is invisible at run
+        # time, so both engines refuse a row even of that schema (review on
+        # #98: the prover used to accept it and the interpreter refuse it),
+        ("guarded", 'publish(read("a"), 11)', "cannot be resolved"),
+        # while an import in the ``else`` branch runs and is checked normally.
+        ("either", 'publish(read("a"), 11)', None),
         # and an unparsable annotation refuses instead of crashing.
         ("garbled", 'publish(read("a"), 11)', "annotation"),
     ],
@@ -803,7 +825,7 @@ def test_unresolvable_parameter_annotations_fail_closed_in_both_engines(
     tmp_path: Path, call: str, argument: str, message: str | None
 ) -> None:
     pkg = _write_layer(tmp_path)
-    (tmp_path / pkg / "ghost.py").write_text(GHOST)
+    (tmp_path / pkg / "ghost.py").write_text(GHOST.replace("{pkg}", pkg))
     source = _program(pkg, f"from {pkg}.ghost import {call}\n", f"{call}({argument})")
     proof = prove_text(
         source,

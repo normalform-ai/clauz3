@@ -356,7 +356,11 @@ allows it. A parameter typed `clauz3.Row` itself names no schema and
 accepts any row. If any name in the annotation cannot be resolved (for
 example a type imported only under `if TYPE_CHECKING:`, even inside
 `Optional[...]`, a union or a quoted string), a row argument is refused,
-because that name might be a Row schema; other arguments are accepted. A row of another
+because that name might be a Row schema; other arguments are accepted. A
+name bound only inside `if TYPE_CHECKING:` counts as unresolved even when its
+import would succeed: it does not exist when the program runs, so both
+engines treat it the same way. Import Row schemas used in trusted signatures
+at module level. A row of another
 schema, including a look-alike the program declares with the same fields,
 is refused at the call.
 
