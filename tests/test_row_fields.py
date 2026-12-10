@@ -75,8 +75,11 @@ class Egress(Event):
 """
 
 EFFECTS = """
+from typing import Optional
+
 import clauz3
 from clauz3.events import performs
+from {pkg} import schemas
 from {pkg}.events import Egress
 from {pkg}.schemas import Item, Open, Public, Secret
 
@@ -135,6 +138,36 @@ def send(dest: str, value: Public) -> None:
 @clauz3.trusted
 @clauz3.mock
 def store(dest: str, value: Public) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def archive(row: clauz3.Row) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def send_union(dest: str, value: Public | None = None) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def send_optional(dest: str, value: Optional[Public] = None) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def send_postponed(dest: str, value: "Public | None" = None) -> None:
+    pass
+
+
+@clauz3.trusted
+@clauz3.mock
+def send_dotted(dest: str, value: "schemas.Public") -> None:
     pass
 """
 
@@ -449,6 +482,59 @@ def test_the_interpreter_refuses_rows_that_are_not_the_parameters_schema(
         )
 
 
+BOUNDARY_CALLS = ["send_union", "send_optional", "send_postponed", "send_dotted"]
+
+
+@pytest.mark.parametrize("call", BOUNDARY_CALLS)
+def test_row_unions_and_postponed_annotations_are_checked(
+    tmp_path: Path, call: str
+) -> None:
+    """``Public | None``, ``Optional[Public]`` and strings name ``Public`` too."""
+    pkg = _write_layer(tmp_path)
+    prelude = f"from {pkg}.effects import {call}\n" + LOOK_ALIKE
+    real = prove_text(
+        _program(pkg, prelude, f'{call}("pi", publish(read("a"), 11))'),
+        source_name="<p>",
+        trusted_roots=[tmp_path / pkg],
+        import_paths=[tmp_path],
+    )
+    assert real[0].proof.conclusion is Conclusion.OK, real[0].proof
+    fake = _program(
+        pkg, prelude, f'{call}("pi", Laundered(kind="public", owner="a", k=11))'
+    )
+    refused = prove_text(
+        fake, source_name="<p>", trusted_roots=[tmp_path / pkg], import_paths=[tmp_path]
+    )
+    assert refused[0].proof.conclusion is Conclusion.SKIP
+    assert "requires a Public row, not Laundered" in str(refused[0].proof.error)
+    policy = build_policy(trusted_roots=[tmp_path / pkg], import_roots=[tmp_path])
+    with pytest.raises(UnsupportedNode, match="requires a Public row, not Laundered"):
+        execute(fake, source_name="p.py", policy=policy, import_roots=[tmp_path])
+    # The real row runs.
+    execute(
+        _program(pkg, prelude, f'{call}("pi", publish(read("a"), 11))'),
+        source_name="p.py",
+        policy=policy,
+        import_roots=[tmp_path],
+    )
+
+
+def test_a_parameter_typed_row_itself_accepts_any_row(tmp_path: Path) -> None:
+    """``clauz3.Row`` names no schema: both engines accept any row (review on #96)."""
+    pkg = _write_layer(tmp_path)
+    prelude = f"from {pkg}.effects import archive\n"
+    source = _program(pkg, prelude, 'archive(publish(read("a"), 11))')
+    results = prove_text(
+        source,
+        trusted_roots=[tmp_path / pkg],
+        import_paths=[tmp_path],
+        source_name="<p>",
+    )
+    assert results[0].proof.conclusion is Conclusion.OK, results[0].proof
+    policy = build_policy(trusted_roots=[tmp_path / pkg], import_roots=[tmp_path])
+    execute(source, source_name="p.py", policy=policy, import_roots=[tmp_path])
+
+
 def test_sealing_is_declared_per_class() -> None:
     class Sealed(clauz3.Row, sealed=True):
         x: str
@@ -582,12 +668,14 @@ def test_one_quantifier_bounds_every_text_field(
 
 def test_the_interpreter_resolves_postponed_row_annotations() -> None:
     """This module postpones annotations, so ``ship``'s ``value`` is ``"Box"``."""
-    from clauz3.interp.interpreter import _row_schema
+    from clauz3.interp.interpreter import _row_schemas
 
     annotation = inspect.signature(ship).parameters["value"].annotation
     assert annotation == "Box"
-    assert _row_schema(annotation, ship) is Box
-    assert _row_schema("str", ship) is None
+    assert _row_schemas(annotation, ship) == ([Box], False)
+    assert _row_schemas("Box | None", ship) == ([Box], True)
+    assert _row_schemas("str", ship) == ([], False)
+    assert _row_schemas(clauz3.Row, ship) == ([], False)
 
 
 @pytest.mark.parametrize(
@@ -605,3 +693,44 @@ def test_differential_runs_bare_row_returns(case: str) -> None:
     )
     assert report.ok, report
     assert report.runs
+
+
+def test_an_unresolvable_parameter_annotation_does_not_crash(tmp_path: Path) -> None:
+    """Review on #96: inference of a ``TYPE_CHECKING``-only name must not raise.
+
+    It infers as ``Uninferable``, names no Row schema, and so is not checked,
+    in the prover as in the interpreter (whose module lookup finds nothing).
+    """
+    pkg = _write_layer(tmp_path)
+    (tmp_path / pkg / "ghost.py").write_text(
+        textwrap.dedent("""
+        from __future__ import annotations
+
+        from typing import TYPE_CHECKING
+
+        import clauz3
+
+        if TYPE_CHECKING:
+            from no_such_module_anywhere import Phantom
+
+
+        @clauz3.trusted
+        @clauz3.mock
+        def haunt(value: Phantom) -> None:
+            pass
+        """)
+    )
+    source = f"""
+from {pkg}.ghost import haunt
+
+
+def main() -> None:
+    haunt("x")
+"""
+    results = prove_text(
+        source,
+        trusted_roots=[tmp_path / pkg],
+        import_paths=[tmp_path],
+        source_name="<p>",
+    )
+    assert results[0].proof.conclusion is Conclusion.OK, results[0].proof

@@ -356,7 +356,7 @@ with [`just`](https://just.systems)).
 
 ## Examples
 
-The repo has fifteen worked examples:
+The repo has sixteen worked examples:
 
 | Example | Contracts | What it demonstrates |
 | --- | --- | --- |

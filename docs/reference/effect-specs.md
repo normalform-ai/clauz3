@@ -349,7 +349,11 @@ a field the value's schema lacks is refused with `UnsupportedError`. Row
 fields are `str`, `int` or `bool`, so projection is one level deep.
 
 A trusted parameter annotated with a Row schema accepts only a row of
-exactly that schema, in the prover and in the interpreter. A row of another
+exactly that schema, in the prover and in the interpreter. The schema may be
+spelled `Data`, `Data | None`, `Optional[Data]`, `Union[...]` or as a
+postponed string; a `None` argument is accepted only where the annotation
+allows it. A parameter typed `clauz3.Row` itself names no schema and
+accepts any row. A row of another
 schema, including a look-alike the program declares with the same fields,
 is refused at the call.
 

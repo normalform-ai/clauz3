@@ -432,14 +432,16 @@ def _check_row_arguments(
     for arg, annotation in parameters:
         if annotation is None or arg.name not in bound_args:
             continue
-        schema = _row_schema_from_return_inner(annotation)
-        if schema is None:
+        schemas, _allows_none = _row_schemas_in_annotation(annotation)
+        if not schemas:
             continue
+        # A None argument is refused for every trusted call above.
         value = bound_args[arg.name]
-        if not (isinstance(value, RowSort) and value.schema is schema):
+        if not (isinstance(value, RowSort) and any(value.schema is s for s in schemas)):
             got = value.schema.__name__ if isinstance(value, RowSort) else value.type_name
+            wanted = ' or '.join(schema.__name__ for schema in schemas)
             raise UnsupportedError(
-                f'{node.name}() parameter {arg.name!r} requires a {schema.__name__} '
+                f'{node.name}() parameter {arg.name!r} requires a {wanted} '
                 f'row, not {got}',
             )
 
@@ -640,10 +642,49 @@ def _row_schema_from_return_inner(inner: astroid.NodeNG) -> "type | None":
 
     if not isinstance(inner, (astroid.Name, astroid.Attribute)):
         return None
+    # An unresolvable name (a ``TYPE_CHECKING``-only import) infers as
+    # ``Uninferable``, not an exception, so it names no schema here, as it
+    # names none in the interpreter's lookup either.
     resolved = next(inner.infer(), None)
     if not isinstance(resolved, astroid.ClassDef):
         return None
     return row_schema_from_class_def(resolved)
+
+
+def _row_schemas_in_annotation(
+    annotation: astroid.NodeNG,
+) -> "tuple[list[type], bool]":
+    """The Row schemas a parameter annotation names, and whether it admits None.
+
+    Looks through ``X | None``, ``Optional[X]``, ``Union[X, Y]`` and a
+    postponed string such as ``"X | None"``, so the boundary check cannot be
+    sidestepped by spelling the annotation differently. The interpreter
+    resolves annotations the same way (``interpreter._row_schemas``).
+    """
+    if isinstance(annotation, astroid.Const):
+        if annotation.value is None:
+            return [], True
+        if not isinstance(annotation.value, str):
+            return [], False
+        parsed = astroid.extract_node(annotation.value)
+        # Resolve the parsed names in the annotation's own scope.
+        parsed.parent = annotation.parent
+        return _row_schemas_in_annotation(parsed)
+    if isinstance(annotation, astroid.BinOp) and annotation.op == '|':
+        left, left_none = _row_schemas_in_annotation(annotation.left)
+        right, right_none = _row_schemas_in_annotation(annotation.right)
+        return [*left, *right], left_none or right_none
+    if isinstance(annotation, astroid.Subscript) and annotation.value.as_string().rsplit('.', 1)[-1] in {'Optional', 'Union'}:
+        members = annotation.slice.elts if isinstance(annotation.slice, astroid.Tuple) else [annotation.slice]
+        schemas: list[type] = []
+        allows_none = annotation.value.as_string().endswith('Optional')
+        for member in members:
+            found, member_none = _row_schemas_in_annotation(member)
+            schemas.extend(found)
+            allows_none = allows_none or member_none
+        return schemas, allows_none
+    schema = _row_schema_from_return_inner(annotation)
+    return ([schema] if schema is not None else []), False
 
 
 def _row_schema_from_bound_args(bound_args: dict[str, ProxySort]) -> "type | None":
