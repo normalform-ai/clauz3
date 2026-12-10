@@ -80,6 +80,8 @@
   function details(event) {
     const record = event.record || {};
     const container = text("div", "", "profile-detail");
+    const asker = window.clauz3DescribeAsker(record.asker);
+    if (asker) container.append(text("p", `Asked by ${asker}`, "asker"));
     container.append(window.clauz3RenderGuarantees(record));
     const disclosure = text("details", "");
     disclosure.append(text("summary", "Program and decision details"));

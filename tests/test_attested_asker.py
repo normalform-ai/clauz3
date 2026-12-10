@@ -324,11 +324,12 @@ def test_the_asker_body_is_exact(client: TestClient, body: dict[str, object]) ->
     assert _record(client, "clr_kept")["asker"] == DANA
 
 
-def test_a_remembered_request_never_moves_to_a_later_asker(
+def test_a_decided_request_is_a_fresh_submission_for_another_asker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Profile mode: the bot's request is approved and remembered; posting the
-    # same request again in Dana's turn must not mint a receipt naming Dana.
+    # Profile mode. Request IDs are program hashes: Dana running the program
+    # the bot ran is her own new submission, consulted as her, never the bot's
+    # decision carried over. (Remembered rules are keyed by contract.)
     signing, _verifying = generate_keypair()
     monkeypatch.setenv("CLAUZ3_APPROVAL_SIGNING_KEY", signing)
     project = tmp_path / "project"
@@ -375,8 +376,11 @@ def test_a_remembered_request_never_moves_to_a_later_asker(
     assert again.status_code == 200, again.text
     assert receipt_asker(again.json()["receipt"]) == {"kind": "bot"}
     assert _set_asker(api, DANA) == 200
-    assert api.post("/api/requests", json=payload, headers=submit).status_code == 409
-    assert _record(api, str(payload["request_id"]))["asker"] == {"kind": "bot"}
+    dana = api.post("/api/requests", json=payload, headers=submit)
+    assert dana.status_code == 200, dana.text
+    assert receipt_asker(dana.json()["receipt"]) == DANA
+    assert dana.json()["receipt"] != again.json()["receipt"]
+    assert _record(api, str(payload["request_id"]))["asker"] == DANA
 
 
 def test_the_asker_is_whatever_is_set_when_a_request_arrives(
@@ -394,3 +398,24 @@ def test_the_asker_is_whatever_is_set_when_a_request_arrives(
     record = _submit(client, "clr_stale_cleared")
     assert "asker" not in record
     assert record.get("status") == "pending"
+
+
+def test_another_asker_running_a_decided_program_is_evaluated_as_them(
+    client: TestClient,
+) -> None:
+    # The same program gets the same request ID whoever asks. Once Dana's run
+    # is decided, Eve's and the bot's runs of it are each evaluated afresh:
+    # Eve is a member too (auto-approved, receipt names her), the bot is not
+    # (it waits for a person) - never refused, never Dana's decision.
+    assert _set_asker(client, DANA) == 200
+    assert _post_request(client, "clr_shared") == 200
+    eve = {"kind": "member", "name": "Eve", "via": "Linear"}
+    assert _set_asker(client, eve) == 200
+    approval = _submit(client, "clr_shared")["approval"]
+    assert isinstance(approval, dict)
+    assert approval["decision"] == "auto_approved"
+    assert receipt_asker(str(approval["receipt"])) == eve
+    assert _set_asker(client, {"kind": "bot"}) == 200
+    record = _submit(client, "clr_shared")
+    assert record["asker"] == {"kind": "bot"}
+    assert record["status"] == "pending"

@@ -62,3 +62,11 @@ test("legacy expressions remain inert and missing identity is explicit", () => {
   assert.equal(item.children[0].textContent, expression);
   assert.equal(item.children[1].textContent, "Resolved identity not recorded.");
 });
+
+test("describes a host-attested asker as the service card does", () => {
+  const describe = window.clauz3DescribeAsker;
+  assert.equal(describe({ kind: "member", name: "Dana", via: "Slack #ops" }), "Dana (member) via Slack #ops");
+  assert.equal(describe({ kind: "owner" }), "owner");
+  assert.equal(describe({ kind: "admin", name: "Mallory" }), null);
+  assert.equal(describe(undefined), null);
+});

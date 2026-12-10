@@ -369,11 +369,13 @@ request submitted afterwards carries it as `asker` (an `asker` in the submitted
 payload is discarded), the card shows "Asked by Dana (member) via Slack #ops",
 and the signed receipt names it (`clauz3.approvals.receipts.receipt_asker`).
 
-A request keeps the asker it was first submitted under. If the host changes the
-asker while a request is being verified, or a request ID that is already
-recorded is posted again under a different asker, the service answers 409
-rather than attribute the work to the later turn or re-run policy or a
-remembered rule as them, whether or not the request was already decided.
+A pending request keeps the asker it was submitted under. If the host changes
+the asker while a request is being verified, or a pending request is posted
+again under a different asker, the service answers 409 rather than attribute
+the work to the later turn or re-run policy as them. Request IDs are program
+hashes, so another asker running a program that was already decided reuses its
+ID: that is their own new submission, evaluated as them, and nothing of the
+earlier decision carries over.
 Re-attesting the same asker changes nothing, so a host may set it before every
 run. The body must be exactly `{"asker": ...}`; any other shape is refused
 (400) rather than read as clearing it.

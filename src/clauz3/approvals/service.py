@@ -737,10 +737,17 @@ def create_approval_app(
                 raise HTTPException(409, "Asker changed during verification")
             previous = records.get(request_id)
             if previous is not None and previous.get("asker") != request_asker:
-                # A resubmission belongs to the turn that first asked for it,
-                # decided or not: it never moves to a later asker or re-runs
-                # policy or remembered rules as them.
-                raise HTTPException(409, "request ID already belongs to another asker")
+                if not previous.get("approval"):
+                    # A pending request belongs to the turn that asked for it:
+                    # it never moves to a later asker or re-runs policy as them.
+                    raise HTTPException(
+                        409, "request ID already belongs to another asker"
+                    )
+                # Request IDs are program hashes, so another asker running the
+                # same program reuses a decided request's ID. That is their own
+                # new submission: nothing of the earlier decision carries over,
+                # and policy and remembered rules are consulted as them.
+                previous = None
             if profile is not None and previous is not None:
                 fields = (
                     "program",
