@@ -238,6 +238,17 @@ jobs:
         run: uv sync --dev
       - name: Check the workspace-edit tool surface and deny rules
         run: uv run pytest tests/test_workspace_edit.py
+      # The browser workspace runs the Claude bundled with the pinned adapter.
+      - name: Install the pinned claude-agent-acp adapter
+        run: npm install -g @agentclientprotocol/claude-agent-acp@0.89.1
+      - name: Check the deny rules against the adapter's Claude binary
+        run: |
+          root="$(npm root -g)/@agentclientprotocol/claude-agent-acp"
+          binary="$(find "$root" -path '*claude-agent-sdk-linux-x64/claude' -type f | head -n 1)"
+          test -n "$binary"
+          mkdir -p "$RUNNER_TEMP/adapter-claude"
+          ln -s "$binary" "$RUNNER_TEMP/adapter-claude/claude"
+          PATH="$RUNNER_TEMP/adapter-claude:$PATH" uv run pytest tests/test_workspace_edit.py -k real_claude
 
   # Runs alongside the test matrix rather than after it, on one Python
   # version: the sweep checks prover soundness over the corpus, which

@@ -91,6 +91,9 @@ MIN_CLAUDE_VERSION = (2, 1, 283)
 # Workspace edit also relies on Claude's permission-rule matching (deny-rule
 # globs, gitignore folder semantics), verified with this version in CI.
 WORKSPACE_EDIT_MIN_CLAUDE_VERSION = (2, 1, 325)
+# The browser workspace runs the Claude bundled with the pinned claude-agent-acp
+# adapter; CI runs the same deny-rule checks against that binary too.
+WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION = (2, 1, 293)
 SESSION_INSTRUCTIONS = """You are running inside a clauz3 session.
 First read_skill(id="builtin:clauz3-authoring") for the supported Python subset
 and submission workflow. Use list_skills for previews of tested recipes and

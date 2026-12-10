@@ -93,6 +93,9 @@ def test_browser_claude_gets_the_cli_tier(project: Path) -> None:
 PROBE = f"""#!{sys.executable}
 import json, os, sys
 args = sys.argv
+if args[1:] == ["--version"]:
+    print(os.environ.get("FAKE_VERSION", "2.1.293") + " (Claude Code)")
+    raise SystemExit(0)
 assert "-p" in args and os.environ["ANTHROPIC_API_KEY"] == "clauz3-tool-probe"
 sys.stdin.readline()
 tools = [t for t in args[args.index("--tools") + 1].split(",") if t]
@@ -103,7 +106,7 @@ print(json.dumps({{"type": "system", "subtype": "init", "tools": tools,
 """
 
 
-@pytest.mark.parametrize("extra", ["", "Bash"])
+@pytest.mark.parametrize("extra", ["", "Bash", "old"])
 def test_browser_claude_runs_the_cli_probe_on_the_adapter_binary(
     project: Path,
     tmp_path: Path,
@@ -115,7 +118,10 @@ def test_browser_claude_runs_the_cli_probe_on_the_adapter_binary(
     binary.chmod(0o700)
     # The adapter's binary, as claude-agent-acp would resolve it.
     monkeypatch.setenv("CLAUDE_CODE_EXECUTABLE", str(binary))
-    monkeypatch.setenv("EXTRA_TOOL", extra)
+    if extra == "old":
+        monkeypatch.setenv("FAKE_VERSION", "2.1.200")
+    else:
+        monkeypatch.setenv("EXTRA_TOOL", extra)
     conversation = Conversation(
         config(
             project,
@@ -126,6 +132,10 @@ def test_browser_claude_runs_the_cli_probe_on_the_adapter_binary(
     )
     directory = tmp_path / "private"
     directory.mkdir()
+    if extra == "old":
+        with pytest.raises(ValueError, match="2.1.293 or newer is required"):
+            conversation.arm_workspace_edit(directory)
+        return
     if extra:
         with pytest.raises(ValueError, match="Unexpected: Bash"):
             conversation.arm_workspace_edit(directory)

@@ -853,7 +853,9 @@ class Conversation:
         """
         from clauz3.sessions.launcher import (
             AGENT_ENV,
+            WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION,
             StartError,
+            _check_claude_version,
             _check_runtime_outside,
             _claude_command,
             outside_path,
@@ -928,6 +930,12 @@ class Conversation:
             }
         )
         if binary is not None:
+            try:
+                _check_claude_version(
+                    str(binary), WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION
+                )
+            except StartError as exc:
+                raise ValueError(str(exc)) from exc
             command = _claude_command(
                 str(binary),
                 cwd=project,
