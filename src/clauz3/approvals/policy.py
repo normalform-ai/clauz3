@@ -188,7 +188,9 @@ def _evaluate_rules(
         for rule in policy.rules:
             if rule.decision != wanted:
                 continue
-            if rule.askers is not None and asker not in rule.askers:
+            if rule.askers is not None and not _asker_applies(
+                rule.askers, asker, deny=wanted is Decision.AUTO_REJECTED
+            ):
                 continue
             entailed = _entails_all(
                 program=program,
@@ -374,6 +376,23 @@ def _rule_from_dict(item: object) -> Rule:
         reason=reason,
         askers=_askers(name, item.get("asker")),
     )
+
+
+def _asker_applies(askers: tuple[str, ...], asker: str | None, *, deny: bool) -> bool:
+    """Whether an asker-scoped rule applies to a request's attested asker kind.
+
+    An approval needs the asker attested and listed. A denial applies unless the
+    asker is attested and not listed, so an unattested request (one submitted
+    after the host cleared the asker) cannot slip past a deny rule: deny wins.
+
+    >>> [_asker_applies(("bot",), None, deny=deny) for deny in (False, True)]
+    [False, True]
+    >>> _asker_applies(("bot",), "owner", deny=True)
+    False
+    """
+    if asker is None:
+        return deny
+    return asker in askers
 
 
 def _askers(rule_name: str, value: object) -> tuple[str, ...] | None:

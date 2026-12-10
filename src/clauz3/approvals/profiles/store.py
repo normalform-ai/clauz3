@@ -82,6 +82,8 @@ class ProfileStore:
                 "trusted_roots",
                 "import_roots",
                 "proofs",
+                # Service-set (create_request drops a submitted one): who asked.
+                "asker",
             )
         }
         with self._connection() as db:

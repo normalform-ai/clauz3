@@ -397,9 +397,11 @@ per-turn submission credential, so a stale submitter is refused outright, is a
 follow-up.
 
 Policy rules can select on it with `asker`, one kind or a list. A rule with
-`asker` is skipped for any other asker, and for a request whose asker was not
-attested; later rules still apply, so an unscoped `auto_approved` rule can
-still match an unattested request. Scope every rule that should depend on who
+`asker` is skipped for any other attested asker. For a request whose asker was
+not attested, an asker-scoped `auto_approved` rule is skipped but an
+asker-scoped `auto_rejected` rule applies, so deny still wins. Skipped rules
+fall through to later ones, so an unscoped `auto_approved` rule can still match
+an unattested request. Scope every rule that should depend on who
 asked. A rule with an unknown key (such as a misspelled `askers`) is refused;
 policies that carried extra annotation keys on a rule must drop them.
 

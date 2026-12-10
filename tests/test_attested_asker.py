@@ -419,3 +419,69 @@ def test_another_asker_running_a_decided_program_is_evaluated_as_them(
     record = _submit(client, "clr_shared")
     assert record["asker"] == {"kind": "bot"}
     assert record["status"] == "pending"
+
+
+def test_an_asker_scoped_deny_rule_applies_to_an_unattested_request() -> None:
+    # Bots may not email bob; anyone may otherwise. A request with no attested
+    # asker (submitted after the host cleared it) must still meet the deny.
+    policy = approval_policy_from_dict(
+        {
+            "imports": {"pol": "cz3tools.email.trusted.contracts"},
+            "rules": [
+                {
+                    "name": "bots: no email to bob",
+                    "decision": "auto_rejected",
+                    "asker": ["bot"],
+                    "unless_proven": ["pol.only(['nobody@example.com'])"],
+                },
+                {
+                    "name": "anyone: one internal email",
+                    "decision": "auto_approved",
+                    "when_proven": ["pol.only(['bob@example.com'])", "pol.at_most(1)"],
+                },
+            ],
+        }
+    )
+
+    def decide(asker: object) -> str | None:
+        request = _request(**({"asker": asker} if asker else {}))
+        decision = evaluate_policy(policy, request, authorized_layers=LAYERS)
+        return None if decision is None else str(decision.decision)
+
+    assert decide({"kind": "bot"}) == "auto_rejected"
+    assert decide(None) == "auto_rejected"
+    assert decide({"kind": "owner"}) == "auto_approved"
+
+
+def test_profile_history_records_who_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The persisted history (GET /api/profile), which the workspace and profile
+    # pages show, names the attested asker.
+    signing, _verifying = generate_keypair()
+    monkeypatch.setenv("CLAUZ3_APPROVAL_SIGNING_KEY", signing)
+    project = tmp_path / "project"
+    shutil.copytree(EMAIL_ROOT / "cz3tools", project / "cz3tools")
+    layer = ApprovedLayer((project / "cz3tools/email/trusted",), (project,))
+    api = TestClient(
+        create_approval_app(
+            profile=ProfileStore(tmp_path / "history.sqlite", project=project),
+            authorized_layers=(layer,),
+            auth_token=SUBMIT,
+            decision_token=DECIDE,
+            max_wait_seconds=0.01,
+        )
+    )
+    payload = _request(
+        request_id="clr_history",
+        trusted_roots=[str(layer.trusted_roots[0])],
+        import_roots=[str(project)],
+    )
+    assert _set_asker(api, DANA) == 200
+    api.post(
+        "/api/requests", json=payload, headers={"Authorization": f"Bearer {SUBMIT}"}
+    )
+    history = api.get(
+        "/api/profile", headers={"Authorization": f"Bearer {DECIDE}"}
+    ).json()["history"]
+    assert [item["record"]["asker"] for item in history] == [DANA]
