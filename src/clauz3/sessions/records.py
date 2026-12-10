@@ -25,6 +25,8 @@ class SessionRecord:
     policy: str | None
     skills_dirs: list[str]
     selection: dict[str, str]
+    # The workspace-edit tier; records written before it existed lack it.
+    workspace_edit: bool = False
 
 
 def _path(session_id: str, suffix: str) -> Path:
@@ -88,7 +90,7 @@ def load_session(session_id: str) -> SessionRecord:
         "skills_dirs",
         "selection",
     }
-    if set(data) != fields:
+    if set(data) - {"workspace_edit"} != fields:
         raise ValueError("invalid session metadata fields")
     if (
         data["session_id"] != session_id
@@ -97,6 +99,7 @@ def load_session(session_id: str) -> SessionRecord:
         or not isinstance(data["cwd"], str)
         or not Path(data["cwd"]).is_absolute()
         or type(data["unrestricted"]) is not bool
+        or type(data.get("workspace_edit", False)) is not bool
         or any(
             data[key] is not None and not isinstance(data[key], str)
             for key in ("model", "policy")

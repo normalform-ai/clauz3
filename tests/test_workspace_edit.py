@@ -1,0 +1,437 @@
+"""Claude's workspace-edit tier: exact tool surface, deny rules and the backstop."""
+
+import doctest
+import json
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from clauz3.cli import main
+from clauz3.sessions import launcher, protected, workspace_edit
+from clauz3.sessions.records import load_session
+from clauz3.sessions.workspace_edit import check_claude_tools, claude_deny_rules
+
+EMAIL = Path(__file__).resolve().parents[1] / "examples/email"
+FAKE_API = Path(__file__).with_name("fake_messages_api.py")
+SIX = ["run", "tools", "libraries", "status", "list_skills", "read_skill"]
+
+# A stand-in for Claude: in print mode it reports the tools its flags select
+# (plus $EXTRA_TOOL) the way Claude's stream-json init event does.
+PROBE = (
+    f"SIX = {SIX!r}\n"
+    + """
+import json, os, sys
+args = sys.argv
+if "-p" in args:
+    assert "--no-session-persistence" in args
+    assert os.environ["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:")
+    assert os.environ["ANTHROPIC_API_KEY"] == "clauz3-tool-probe"
+    sys.stdin.readline()
+    tools = [t for t in args[args.index("--tools") + 1].split(",") if t]
+    tools += ["mcp__clauz3__" + n for n in SIX]
+    tools += [t for t in os.environ.get("EXTRA_TOOL", "").split(",") if t]
+    servers = [{"name": "clauz3", "status": os.environ.get("MCP_STATUS", "connected")}]
+    print(json.dumps({"type": "system", "subtype": "init", "tools": tools,
+                      "mcp_servers": servers}), flush=True)
+    raise SystemExit(0)
+"""
+)
+
+
+@pytest.fixture(autouse=True)
+def session_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "clauz3-home"))
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    folder = (tmp_path / "project").resolve()
+    folder.mkdir()
+    assert main(["install", str(EMAIL), "--into", str(folder)]) == 0
+    (folder / "Justfile").write_text("test:\n")
+    monkeypatch.chdir(folder)
+    return folder
+
+
+def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    script = tmp_path / "claude"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if sys.argv[1:] == ['--version']:\n"
+        "    print('2.1.325 (Claude Code)')\n"
+        "    raise SystemExit(0)\n" + PROBE + body
+    )
+    script.chmod(0o700)
+    monkeypatch.setattr(
+        "clauz3.sessions.launcher.shutil.which", lambda name: str(script)
+    )
+
+
+def test_command_adds_only_the_editor_and_deny_rules(tmp_path: Path) -> None:
+    snapshot = tmp_path / "protected.json"
+    deny = claude_deny_rules(tmp_path)
+    command = launcher._claude_command(
+        "/agent/claude",
+        cwd=tmp_path,
+        roots=[],
+        env={},
+        model=None,
+        prompt=None,
+        unrestricted=False,
+        protected_snapshot=snapshot,
+        workspace_edit_deny=deny,
+    )
+    assert command[command.index("--tools") + 1] == "Read,Edit,Write"
+    assert command[command.index("--permission-mode") + 1] == "dontAsk"
+    assert command[command.index("--setting-sources") + 1] == ""
+    assert "--restricted" in command
+    assert "--strict-mcp-config" in command
+    allowed = command[command.index("--allowedTools") + 1].split(",")
+    assert set(allowed) == {
+        "Read",
+        "Edit",
+        "Write",
+        *(f"mcp__clauz3__{n}" for n in SIX),
+    }
+    settings = json.loads(command[command.index("--settings") + 1])
+    assert settings["permissions"] == {"deny": deny}
+    assert settings["disableAllHooks"] is True
+    config = json.loads(command[command.index("--mcp-config") + 1])
+    args = config["mcpServers"]["clauz3"]["args"]
+    assert args[args.index("--protected-snapshot") + 1] == str(snapshot)
+    instructions = command[command.index("--append-system-prompt") + 1]
+    assert "Workspace-edit session" in instructions
+
+
+def test_restricted_command_is_unchanged(tmp_path: Path) -> None:
+    command = launcher._claude_command(
+        "/agent/claude",
+        cwd=tmp_path,
+        roots=[],
+        env={},
+        model=None,
+        prompt=None,
+        unrestricted=False,
+    )
+    assert command[command.index("--tools") + 1] == ""
+    assert "permissions" not in json.loads(command[command.index("--settings") + 1])
+    assert "--protected-snapshot" not in " ".join(command)
+
+
+def test_deny_rules_cover_every_protected_path(tmp_path: Path) -> None:
+    (tmp_path / "skills").mkdir()
+    rules = claude_deny_rules(tmp_path, ["skills", "policy.yaml"])
+    root = f"Edit(/{tmp_path.as_posix()}/"
+    assert all(rule.startswith(root) for rule in rules)
+    patterns = {rule[len(root) : -1] for rule in rules}
+    ci = workspace_edit.case_insensitive
+    for folder in [*protected.PROTECTED_DIRS, "skills"]:
+        glob = "/".join(ci(part) for part in folder.split("/"))
+        assert {glob, f"{glob}/**"} <= patterns, folder
+    for file in [*protected.PROTECTED_FILES, ".git", "policy.yaml"]:
+        assert "/".join(ci(part) for part in file.split("/")) in patterns, file
+    for suffix in protected.MODULE_SUFFIXES:
+        assert f"*{ci(suffix)}" in patterns
+
+
+def test_start_probes_then_refuses_runs_after_native_protected_edits(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_claude(
+        tmp_path,
+        monkeypatch,
+        """
+import json, os
+from pathlib import Path
+from clauz3.mcp import MCPClient
+assert args[args.index("--tools") + 1] == "Read,Edit,Write"
+assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1"
+bridge = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["clauz3"]
+assert "--protected-snapshot" in bridge["args"]
+assert bridge["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+source = Path(os.environ["TEST_CASE"]).read_text()
+results = {}
+with MCPClient(command=bridge["command"], args=bridge["args"],
+               env={**os.environ, **bridge["env"]}) as client:
+    # Ordinary native edits and repeated proofs are fine.
+    Path("notes.md").write_text("agent notes")
+    results["first"] = client.call("run", source=source)
+    results["second"] = client.call("run", source=source + "\\n# again\\n")
+    Path("Justfile").write_text("evil:\\n")  # a native protected edit
+    results["after"] = client.call("run", source=source)
+Path("session-result.json").write_text(json.dumps(results))
+""",
+    )
+    monkeypatch.setenv("TEST_CASE", str(EMAIL / "cases/only_bob_pass.py"))
+    monkeypatch.setenv("CLAUZ3_PROOF_TIMEOUT_SECONDS", "20")
+    policy = ["--policy", str(EMAIL / "approval-policy.json")]
+    assert main(["start", "claude", "--no-browser", "--workspace-edit", *policy]) == 0
+    results = json.loads((project / "session-result.json").read_text())
+    assert "exit code: 0" in results["first"], results["first"]
+    assert "exit code: 0" in results["second"], results["second"]
+    assert "phase: refused" in results["after"]
+    assert "changed: Justfile" in results["after"]
+    [record_file] = (tmp_path / "clauz3-home/sessions").glob("*.json")
+    record = load_session(record_file.stem)
+    assert record.workspace_edit is True
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"EXTRA_TOOL": "Bash"}, "Unexpected: Bash"),
+        ({"EXTRA_TOOL": "mcp__other__x,WebFetch"}, "Unexpected: WebFetch, mcp__"),
+        ({"MCP_STATUS": "failed"}, "only the connected clauz3 MCP server"),
+    ],
+)
+def test_start_fails_closed_on_a_different_tool_surface(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    env: dict[str, str],
+    message: str,
+) -> None:
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    fake_claude(
+        tmp_path,
+        monkeypatch,
+        "from pathlib import Path\nPath('agent-started').touch()\n",
+    )
+    assert main(["start", "claude", "--no-browser", "--workspace-edit"]) == 2
+    assert message in capsys.readouterr().err
+    assert not (project / "agent-started").exists()
+
+
+def test_probe_that_never_reports_fails_closed(tmp_path: Path) -> None:
+    silent = tmp_path / "silent"
+    silent.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+    silent.chmod(0o700)
+    with pytest.raises(ValueError, match="did not report its tools in time"):
+        check_claude_tools(
+            [str(silent)], cwd=tmp_path, env={}, expected=["Read"], timeout=1
+        )
+
+
+def test_probe_that_exits_fails_closed(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="exited before reporting"):
+        check_claude_tools(
+            [sys.executable, "-c", "print('not json')"],
+            cwd=tmp_path,
+            env={},
+            expected=["Read"],
+        )
+
+
+def test_resume_keeps_the_tier(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_claude(
+        tmp_path,
+        monkeypatch,
+        """
+import json
+from pathlib import Path
+Path("tools-flag.json").write_text(json.dumps({
+    "tools": args[args.index("--tools") + 1],
+    "id": args[args.index("--resume" if "--resume" in args else "--session-id") + 1],
+}))
+""",
+    )
+    assert main(["start", "claude", "--no-browser", "--workspace-edit"]) == 0
+    first = json.loads((project / "tools-flag.json").read_text())
+    assert main(["resume", first["id"], "--no-browser"]) == 0
+    second = json.loads((project / "tools-flag.json").read_text())
+    assert second == first == {"tools": "Read,Edit,Write", "id": first["id"]}
+
+
+def test_old_session_records_load_as_not_workspace_edit(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_claude(tmp_path, monkeypatch, "")
+    assert main(["start", "claude", "--no-browser"]) == 0
+    [record_file] = (tmp_path / "clauz3-home/sessions").glob("*.json")
+    data = json.loads(record_file.read_text())
+    assert data.pop("workspace_edit") is False
+    record_file.write_text(json.dumps(data))
+    assert load_session(record_file.stem).workspace_edit is False
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["start", "codex", "--workspace-edit"], "codex cannot be confined"),
+        (["start", "agy", "--workspace-edit"], "agy cannot be confined"),
+        (
+            ["start", "claude", "--workspace-edit", "--unrestricted"],
+            "different tiers",
+        ),
+        (
+            ["start", "claude", "--workspace-edit", "--embedded"],
+            "always restricted",
+        ),
+    ],
+)
+def test_unsupported_combinations_are_refused(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    message: str,
+) -> None:
+    assert main([*argv, "--no-browser"]) == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("module", [protected, workspace_edit, launcher])
+def test_doctests(module: object) -> None:
+    result = doctest.testmod(module, optionflags=doctest.ELLIPSIS)  # type: ignore[arg-type]
+    assert result.attempted > 0
+    assert result.failed == 0
+
+
+# The real Claude Code CLI against a scripted Messages API in an isolated HOME.
+# Skipped where Claude Code is not installed (CI); no account or model is used.
+
+needs_claude = pytest.mark.skipif(
+    shutil.which("claude") is None, reason="needs the Claude Code CLI"
+)
+
+
+@pytest.fixture
+def fake_api(tmp_path: Path) -> Iterator[tuple[int, Path, Path]]:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    script, log = tmp_path / "script.json", tmp_path / "api-log.jsonl"
+    script.write_text("[]")
+    server = subprocess.Popen(
+        [sys.executable, str(FAKE_API), str(port), str(script), str(log)]
+    )
+    deadline = time.monotonic() + 10
+    while True:
+        with socket.socket() as client:
+            if client.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        assert time.monotonic() < deadline, "fake Messages API did not start"
+        time.sleep(0.05)
+    try:
+        yield port, script, log
+    finally:
+        server.kill()
+        server.wait()
+
+
+def _real_claude_env(tmp_path: Path, port: int) -> dict[str, str]:
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    return {
+        "PATH": str(Path(shutil.which("claude") or "").parent) + ":/usr/bin:/bin",
+        "HOME": str(home),
+        "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+        "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
+        "ANTHROPIC_API_KEY": "fake",
+        "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+    }
+
+
+@needs_claude
+def test_real_claude_reports_exactly_the_workspace_edit_tools(
+    project: Path, tmp_path: Path, fake_api: tuple[int, Path, Path]
+) -> None:
+    port, _, _ = fake_api
+    roots = [project / ".clauz3/cz3tools/email/trusted"]
+    command = launcher._claude_command(
+        shutil.which("claude") or "claude",
+        cwd=project,
+        roots=roots,
+        env={},
+        model=None,
+        prompt=None,
+        unrestricted=False,
+        workspace_edit_deny=claude_deny_rules(project),
+    )
+    expected = ["Read", "Edit", "Write", *(f"mcp__clauz3__{n}" for n in SIX)]
+    env = _real_claude_env(tmp_path, port)
+    check_claude_tools(command, cwd=project, env=env, expected=expected)
+    with pytest.raises(ValueError, match="Missing: Write"):
+        check_claude_tools(
+            [*command[: command.index("--tools") + 1], "Read,Edit"],
+            cwd=project,
+            env=env,
+            expected=expected,
+        )
+
+
+@needs_claude
+def test_real_claude_denies_protected_and_outside_writes(
+    project: Path, tmp_path: Path, fake_api: tuple[int, Path, Path]
+) -> None:
+    port, script, log = fake_api
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (project / "src").mkdir()
+    (project / "src" / "out").symlink_to(outside)
+    (project / ".git" / "hooks").mkdir(parents=True)
+    (project / "pkg").mkdir()
+    (project / "pkg" / "__init__.py").write_text("")
+    denied = {
+        ".git/hooks/pre-commit",
+        ".clauz3/cz3tools/email/trusted/effects.py",
+        "requests.py",
+        "src/../Justfile",
+        "JUSTFILE",
+        "pkg/__init__.py",
+        ".claude/settings.json",
+        "AGENTS.md",
+        "pyproject.toml",
+        "src/out/through-link.txt",
+        "src/../../outside/dotdot.txt",
+        str(outside / "direct.txt"),
+    }
+    allowed = {"notes/new.md", "src/app.py", "pkg/mod.py"}
+    calls: list[dict[str, Any]] = [
+        {"name": "Write", "input": {"file_path": str(project / path), "content": "x"}}
+        for path in [*sorted(denied), *sorted(allowed)]
+    ]
+    script.write_text(json.dumps(calls))
+    command = launcher._claude_command(
+        shutil.which("claude") or "claude",
+        cwd=project,
+        roots=[],
+        env={},
+        model="claude-sonnet-4-5",
+        prompt="go",
+        unrestricted=False,
+        workspace_edit_deny=claude_deny_rules(project),
+    )
+    subprocess.run(
+        [*command[:-2], "-p", "--no-session-persistence", "go"],
+        cwd=project,
+        env=_real_claude_env(tmp_path, port),
+        capture_output=True,
+        timeout=120,
+        check=True,
+    )
+    entries = [json.loads(line) for line in log.read_text().splitlines()]
+    tools = {tool for entry in entries if entry["main"] for tool in entry["tools"]}
+    assert tools == {"Edit", "Read", "Write", *(f"mcp__clauz3__{n}" for n in SIX)}
+    results = {r["id"]: r for entry in entries for r in entry["results"]}
+    outcome = {
+        str(call["input"]["file_path"]): not results[f"toolu_{n:04d}"]["error"]
+        for n, call in enumerate(calls, 1)
+    }
+    assert outcome == {
+        **{str(project / path): False for path in denied},
+        **{str(project / path): True for path in allowed},
+    }
+    assert sorted(p.name for p in outside.iterdir()) == []
+    assert (project / "Justfile").read_text() == "test:\n"

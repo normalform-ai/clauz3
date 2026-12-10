@@ -298,6 +298,7 @@ provider and conversation with fresh bridge credentials.
 | `--skills-dir DIR` | Select inert skill documents from a folder; repeat for additional folders. |
 | `--setup` | Reopen the library chooser for a project that already has tools. |
 | `--unrestricted` | Enable native tools that can bypass Clauz3. Required for Codex, Antigravity, and OpenCode; optional debug mode for Claude and Pi. |
+| `--workspace-edit` | Let the agent edit files inside the project with its own editor, except [protected paths](#workspace-edit); everything else still needs a proof. Claude only, for now. |
 
 The launcher creates fresh signing keys and separate submission and approver
 tokens. The agent receives only the submission token and public verifying key;
@@ -460,9 +461,15 @@ expensive proof without making an approval appear.
 
 ### Workspace edit
 
-Status: the protected-path check below is implemented in the bridge
-(`--protected-snapshot`). The session flags that start agents in this tier
-follow per agent; see the [design](../todos/workspace-edit.md).
+```bash
+clauz3 start claude --workspace-edit
+```
+
+Supported: Claude Code in `clauz3 start`. Not yet: Pi, the browser workspace,
+`--embedded`; Codex and Antigravity cannot be confined yet (see the
+[design](../todos/workspace-edit.md)). `--workspace-edit` cannot be combined
+with `--unrestricted`. The walkthrough is in
+[Let the agent edit project files](../how-to/workspace-edit.md).
 
 A workspace-edit session is a tier between restricted and unrestricted. It
 promises:
@@ -526,6 +533,20 @@ the bridge refuses any outside the snapshot. Move such code under
 session. The worker runs with `-B` and a private `PYTHONPYCACHEPREFIX`, so proofs
 neither write bytecode into the project nor read a `.pyc` planted in a
 project `__pycache__/`; those caches are protected as well.
+
+**Claude.** Claude runs with `--restricted --tools Read,Edit,Write
+--permission-mode dontAsk`, no setting sources, the session settings that turn
+off hooks, plugins and connectors, and an `Edit(...)` deny rule (matched in
+any case) for every protected path. `--restricted` confines the file tools to
+the project. Before the session starts, the launcher runs the same command
+once in print mode against an API address that refuses connections and reads
+the tools Claude reports in its `init` event. Unless they are exactly `Read`,
+`Edit`, `Write` and the six `mcp__clauz3__*` tools, with the Clauz3 bridge as
+the only, connected, MCP server, startup fails and the agent does not start.
+No model request is made. Clauz3's own processes run with
+`PYTHONDONTWRITEBYTECODE=1`, so proofs leave no bytecode caches in protected
+folders. Resume keeps the tier, takes a new snapshot and checks the tools
+again.
 
 The check also refuses a run after any new or changed symlink anywhere in the
 project, `.git` included, that resolves outside it, since an editor could write outside the

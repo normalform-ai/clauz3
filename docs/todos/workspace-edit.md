@@ -1,8 +1,10 @@
 # Workspace-edit tier: design and per-agent status
 
-Status: **in progress.** The agent-independent protected-path check is in
-`src/clauz3/sessions/protected.py` and documented under
-[Workspace edit](../reference/cli.md#workspace-edit). Research snapshot: 2026-12-03, with
+Status: **in progress.** The agent-independent protected-path check
+(`src/clauz3/sessions/protected.py`) and Claude's tier
+(`clauz3 start claude --workspace-edit`, `src/clauz3/sessions/workspace_edit.py`)
+are implemented and documented under
+[Workspace edit](../reference/cli.md#workspace-edit). Pi is next. Research snapshot: 2026-12-03, with
 `codex-cli 0.172.0`, `agy 1.5.21` (it auto-updated from 1.5.18 during the work),
 Claude Code `2.1.325` and Pi `0.82.1`. See the
 [Codex investigation](codex-launcher.md) for the Codex evidence.
@@ -171,7 +173,19 @@ Two isolation gaps remain even if those hold:
   should show up in `init.tools` and fail the check. Their instructions would
   still be loaded.
 
-### Claude Code: applicable, recommended next
+### Claude Code: implemented
+
+Implemented as described below. For (a), the TUI has no attestation of its
+own, so the launcher runs the session's exact command once in print mode
+(`-p --input-format stream-json --output-format stream-json`) against an API
+address that refuses connections. Claude emits its `init` event, with the
+tools it offers the model and its MCP servers, before the first model
+request; the launcher compares that list exactly and kills the probe. Claude
+emits `init` only once a turn starts, so the probe sends one fixed message,
+which never reaches a model. A fake Messages API test drives the real CLI to
+check the deny rules (`tests/test_workspace_edit.py`).
+
+The original analysis:
 
 Claude Code already has the interfaces this tier needs:
 
