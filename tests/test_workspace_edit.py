@@ -412,9 +412,7 @@ def test_start_pi_hands_its_session_the_editor_rules_and_an_armed_backstop(
         )
         seen["config"] = config
         conversation = Conversation(ChatConfig(**config))
-        armed = tmp_path / "armed"
-        armed.mkdir()
-        assert conversation.arm_workspace_edit(armed) is None
+        assert conversation.arm_workspace_edit() is None
         seen["armed"] = conversation.config.model_dump()
         bridge = conversation.config.bridge
         source = (EMAIL / "cases/only_bob_pass.py").read_text()

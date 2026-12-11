@@ -491,8 +491,11 @@ against the binary the `claude-agent-acp` adapter will run (pinned with
 `CLAUDE_CODE_EXECUTABLE`). The snapshot is saved with the conversation;
 resuming it refuses protected changes made since it started. Installing or
 removing libraries from the browser takes a new baseline for conversations
-started afterwards; conversations started before refuse their next run and
-must be restarted.
+started afterwards (conversations started before refuse their next run and
+must be restarted); it is refused while any other protected path differs
+from the current baseline, so a library change never adopts an edit nobody
+reviewed. The server's default tier applies in the launch project only, and
+`--tutorial` cannot be combined with `--workspace-edit`.
 A conversation keeps its tier; start a new one to change it.
 
 **Embedded hosts** receive the workspace-edit spec: `tools` is

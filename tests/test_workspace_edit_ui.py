@@ -6,6 +6,7 @@ import select
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -73,7 +74,7 @@ def test_inventory_offers_workspace_edit_with_reasons() -> None:
 
 
 def test_browser_claude_gets_the_cli_tier(project: Path) -> None:
-    rules = editor_rules(project)
+    rules = {**editor_rules(project), "claudeDeny": claude_deny_rules(project)}
     options = session_parameters(
         config(project, "claude", server=True, workspace_edit=rules)
     )["_meta"]["claudeCode"]["options"]
@@ -156,13 +157,13 @@ def test_browser_claude_runs_the_cli_probe_on_the_adapter_binary(
     if extra == "old":
         # An operator's own binary needs the CLI's floor.
         with pytest.raises(ValueError, match="2.1.325 or newer is required"):
-            conversation.arm_workspace_edit(directory)
+            conversation.arm_workspace_edit()
         return
     if extra:
         with pytest.raises(ValueError, match="Unexpected: Bash"):
-            conversation.arm_workspace_edit(directory)
+            conversation.arm_workspace_edit()
         return
-    assert conversation.arm_workspace_edit(directory) == binary.resolve()
+    assert conversation.arm_workspace_edit() == binary.resolve()
     assert "--protected-snapshot" in conversation.config.bridge
     assert conversation.config.runner_env["PYTHONDONTWRITEBYTECODE"] == "1"
     assert conversation.protected_snapshot is not None
@@ -181,7 +182,7 @@ def test_runtime_inside_the_project_is_refused_in_the_browser(
         )
     )
     with pytest.raises(ValueError, match="outside the project"):
-        conversation.arm_workspace_edit(tmp_path)
+        conversation.arm_workspace_edit()
 
 
 def _client(app: Any) -> TestClient:
@@ -388,11 +389,11 @@ def test_arming_needs_the_server_snapshot_and_readable_git(
     # Only a workspace-edit server's bridges carry the snapshot.
     unarmed = Conversation(config(project, workspace_edit={}))
     with pytest.raises(ValueError, match="started with --workspace-edit"):
-        unarmed.arm_workspace_edit(tmp_path)
+        unarmed.arm_workspace_edit()
     broken = Conversation(config(project, server=True, workspace_edit={}))
     (project / ".git").write_text("gitdir: /nonexistent/clauz3-gitdir\n")
     with pytest.raises(ValueError, match="cannot read the project's git configuration"):
-        broken.arm_workspace_edit(tmp_path)
+        broken.arm_workspace_edit()
 
 
 def test_an_unarmed_tier_is_never_handed_to_an_agent(project: Path) -> None:
@@ -442,7 +443,7 @@ def test_the_bundled_adapter_binary_has_its_own_checked_floor(
     )
     directory = tmp_path / "private"
     directory.mkdir()
-    assert conversation.arm_workspace_edit(directory) == binary
+    assert conversation.arm_workspace_edit() == binary
 
 
 RECORDER = f"""#!{sys.executable}
@@ -472,7 +473,15 @@ def test_real_adapter_forwards_the_workspace_edit_flags(
     bridge = [sys.executable, "-m", "clauz3.sessions.tools", str(project)]
     bridge += ["--protected-snapshot", str(tmp_path / "protected.json")]
     parameters = session_parameters(
-        config(project, "claude", bridge=bridge, workspace_edit=editor_rules(project))
+        config(
+            project,
+            "claude",
+            bridge=bridge,
+            workspace_edit={
+                **editor_rules(project),
+                "claudeDeny": claude_deny_rules(project),
+            },
+        )
     )
     home = tmp_path / "home"
     home.mkdir()
@@ -493,11 +502,24 @@ def test_real_adapter_forwards_the_workspace_edit_flags(
     assert adapter.stdin is not None and adapter.stdout is not None
 
     def send(message: dict[str, Any]) -> dict[str, Any]:
+        """Send a request and wait, with a deadline, for its own reply."""
         assert adapter.stdin is not None and adapter.stdout is not None
         adapter.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
         adapter.stdin.flush()
-        reply: dict[str, Any] = json.loads(adapter.stdout.readline())
-        return reply
+        seen: list[str] = []
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([adapter.stdout], [], [], 1)
+            if not ready:
+                continue
+            line = adapter.stdout.readline()
+            if not line:
+                break
+            seen.append(line)
+            reply: dict[str, Any] = json.loads(line)
+            if reply.get("id") == message["id"]:
+                return reply
+        raise AssertionError(f"no reply to {message['method']}: {seen}")
 
     try:
         send({"id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
@@ -628,3 +650,51 @@ def test_ui_refuses_workspace_edit_with_unrestricted(
     monkeypatch.chdir(project)
     assert main(["ui", "--workspace-edit", "--unrestricted", "--no-browser"]) == 2
     assert "different tiers" in capsys.readouterr().err
+
+
+def test_the_server_default_tier_stays_in_the_launch_project(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+
+    from clauz3.sessions.chat import SessionManager
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    sessions = SessionManager(
+        FastAPI(), config(project, "pi", server=True, workspace_edit={})
+    )
+    assert sessions.selected_config(None).workspace_edit == {}
+    assert sessions.session_config("bridge").workspace_edit == {}
+    # Elsewhere (a workspace switched to), the default tier does not apply.
+    other = tmp_path / "other"
+    other.mkdir()
+    sessions.config = sessions.config.model_copy(update={"cwd": str(other)})
+    assert sessions.selected_config(None).workspace_edit is None
+    assert sessions.session_config("bridge").workspace_edit is None
+    with pytest.raises(ValueError, match="not started with workspace edit"):
+        sessions.selected_config(None, workspace_edit=True)
+
+
+def test_library_changes_never_rebaseline_over_unexplained_changes(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+
+    from clauz3.sessions.chat import SessionManager
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    sessions = SessionManager(FastAPI(), config(project, server=True))
+    before = sessions.protected_flag()
+    sessions.check_baseline()
+    (project / "Justfile").write_text("native change\n")
+    with pytest.raises(ValueError, match="changed: Justfile"):
+        sessions.check_baseline()
+    assert sessions.protected_flag() == before
+
+
+def test_the_tutorial_is_refused_with_workspace_edit(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(project)
+    assert main(["ui", "--tutorial", "--workspace-edit", "--no-browser"]) == 2
+    assert "restricted browser UI session" in capsys.readouterr().err

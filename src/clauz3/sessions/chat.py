@@ -223,16 +223,14 @@ def session_parameters(
         from clauz3.sessions.workspace_edit import (
             CLAUDE_EDIT_TOOLS,
             INSTRUCTIONS,
-            claude_deny_rules,
         )
 
         options["tools"] = list(CLAUDE_EDIT_TOOLS)
         options["allowedTools"] = [*SESSION_TOOLS, *CLAUDE_EDIT_TOOLS]
         options["settings"] = {
             **CLAUDE_SESSION_SETTINGS,
-            "permissions": {
-                "deny": claude_deny_rules(Path(config.cwd), config.protected_extra)
-            },
+            # Computed and probed when the conversation armed.
+            "permissions": {"deny": config.workspace_edit["claudeDeny"]},
         }
         options["extraArgs"] = {**options["extraArgs"], "restricted": None}
         options["systemPrompt"]["append"] += " " + INSTRUCTIONS
@@ -704,9 +702,7 @@ class Conversation:
                 )
                 if self.config.workspace_edit is not None:
                     # Per conversation, before its agent starts.
-                    binary = await asyncio.to_thread(
-                        self.arm_workspace_edit, Path(self.lifetime_directory.name)
-                    )
+                    binary = await asyncio.to_thread(self.arm_workspace_edit)
                     if binary is not None:
                         env["CLAUDE_CODE_EXECUTABLE"] = str(binary)
                     env["PATH"] = os.environ["PATH"]
@@ -853,7 +849,7 @@ class Conversation:
                 if read_fd != -1:
                     os.close(read_fd)
 
-    def arm_workspace_edit(self, directory: Path) -> Path | None:
+    def arm_workspace_edit(self) -> Path | None:
         """Set up a workspace-edit conversation exactly as clauz3 start does.
 
         Refuses an agent without the tier, a runtime inside the project and a
@@ -952,11 +948,12 @@ class Conversation:
         if self.protected_snapshot is None:
             self.protected_snapshot = snapshot.to_json()
         runner_env = {**self.config.runner_env, "PYTHONDONTWRITEBYTECODE": "1"}
+        rules = editor_rules(project, extra, snapshot)
+        if agent == "claude":
+            # The exact deny rules the probe checks and the session gets.
+            rules["claudeDeny"] = claude_deny_rules(project, extra)
         self.config = self.config.model_copy(
-            update={
-                "runner_env": runner_env,
-                "workspace_edit": editor_rules(project, extra, snapshot),
-            }
+            update={"runner_env": runner_env, "workspace_edit": rules}
         )
         if binary is not None:
             # The adapter's bundled binary is checked in CI at a lower floor;
@@ -982,8 +979,8 @@ class Conversation:
                 model=None,
                 prompt=None,
                 unrestricted=False,
-                workspace_edit_deny=claude_deny_rules(project, extra),
-                bridge=bridge,
+                workspace_edit_deny=rules["claudeDeny"],
+                bridge=self.config.bridge,
             )
             check_claude_tools(
                 command,
@@ -1302,6 +1299,7 @@ class SessionManager:
         # Workspace edit: the launch project's protected-path snapshot, handed
         # to every bridge this service issues there.
         self.launch_edit = self.config.workspace_edit_available
+        self.launch_workspace_edit = self.config.workspace_edit
         self.protected_file: str | None = None
         if "--protected-snapshot" in self.launch_bridge:
             index = self.launch_bridge.index("--protected-snapshot")
@@ -1387,7 +1385,7 @@ class SessionManager:
         edit = (
             bool(saved["state"].get("workspaceEdit"))
             if saved
-            else self.config.workspace_edit is not None
+            else self.config.workspace_edit is not None and self.edit_available()
             if workspace_edit is None
             else workspace_edit
         )
@@ -1565,6 +1563,19 @@ class SessionManager:
         if self.protected_file is None or not self.edit_available():
             return []
         return ["--protected-snapshot", self.protected_file]
+
+    def check_baseline(self) -> None:
+        """Refuse if protected paths changed since the current baseline."""
+        from clauz3.sessions.protected import Snapshot, changes
+
+        if self.protected_file is None or not self.edit_available():
+            return
+        if found := changes(Snapshot.from_json(Path(self.protected_file).read_text())):
+            raise ValueError(
+                "Protected paths changed since this workspace's protected-path "
+                "baseline: " + ", ".join(found[:10]) + ". Review them and restart "
+                "clauz3 ui before changing libraries."
+            )
 
     def rebaseline(self) -> None:
         """Take a new snapshot after the operator changed libraries.
@@ -1775,7 +1786,15 @@ class SessionManager:
         """The config for a new conversation in a session other than the
         browser's: the libraries the approval service currently authorizes."""
         return self.config.model_copy(
-            update={**self.shared, "prompt": None, "status_file": self.status_file(key)}
+            update={
+                **self.shared,
+                "prompt": None,
+                "status_file": self.status_file(key),
+                # The server's default tier, where it is offered.
+                "workspace_edit": self.config.workspace_edit
+                if self.edit_available()
+                else None,
+            }
         )
 
     def session(self, key: str) -> Session:
@@ -2137,6 +2156,9 @@ def install_chat(
                     str(payload.get("domain", "")),
                 )
             elif action == "apply":
+                # Library changes re-baseline the protected paths; never over
+                # a protected change nobody accounted for.
+                await asyncio.to_thread(sessions.check_baseline)
                 if sessions.conversation.active():
                     raise ValueError(
                         "Wait for the current action to finish or press Stop "
@@ -2508,6 +2530,11 @@ def install_chat(
                                     "libraries": next_manager.selected,
                                     "workspace_edit_available": sessions.launch_edit
                                     and str(destination) == sessions.launch_project,
+                                    # The server's default tier belongs to the
+                                    # launch project only.
+                                    "workspace_edit": sessions.launch_workspace_edit
+                                    if str(destination) == sessions.launch_project
+                                    else None,
                                     "prompt": None,
                                     "startup_error": "",
                                     "show_libraries": False,

@@ -804,7 +804,7 @@ def start_session(
                 *([pi_agent_dir()] if agent == "pi" else []),
             ],
         )
-    if tutorial and (not browser_ui or unrestricted):
+    if tutorial and (not browser_ui or unrestricted or workspace_edit):
         raise StartError("The tutorial requires a restricted browser UI session")
     roots = (
         []
