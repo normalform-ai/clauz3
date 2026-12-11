@@ -621,8 +621,23 @@ def _http_bridge_config(url: str, token: str) -> dict[str, object]:
     return {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {token}"}}
 
 
+def _write_http_bridge_config(directory: Path, url: str, token: str) -> Path:
+    """Claude's ``--mcp-config`` for the HTTP bridge, as a file only we can read.
+
+    The bearer token lets its holder run programs in the launcher's trusted
+    environment, so it must not be in Claude's argv, which other local users
+    can read (``/proc/<pid>/cmdline``, ``ps``). The file lives in the session's
+    private temporary directory and goes with it.
+    """
+    path = directory / "mcp-config.json"
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, "w") as stream:
+        json.dump({"mcpServers": {"clauz3": _http_bridge_config(url, token)}}, stream)
+    return path
+
+
 def _start_http_bridge(
-    command: list[str], *, cwd: Path, env: dict[str, str]
+    command: list[str], *, cwd: Path, env: dict[str, str], log: Path
 ) -> tuple[subprocess.Popen[bytes], tuple[str, str]]:
     """Serve the bridge from this (trusted) process over loopback HTTP.
 
@@ -631,12 +646,16 @@ def _start_http_bridge(
     environment and OS sandbox the host gives the agent. Here they are the
     launcher's children with its environment; the agent reaches the six tools
     over HTTP with a per-session bearer token and nothing else.
+
+    Returns once the bridge answers HTTP (401 without the token); the agent is
+    never started against a bridge that failed to serve. Its stderr goes to
+    ``log``, whose last line explains a failed start.
     """
     token = secrets.token_urlsafe(32)
     # Bind here and hand the bridge the descriptor, as for the service: the
     # port is never released, so no other process can take it between choosing
     # it and serving, and connections queue until the bridge accepts them.
-    with socket.socket() as listener:
+    with socket.socket() as listener, log.open("wb") as stderr:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
@@ -645,14 +664,55 @@ def _start_http_bridge(
             cwd=cwd,
             env={**env, BRIDGE_TOKEN_ENV: token},
             stdin=subprocess.DEVNULL,
-            # The agent owns the terminal; the bridge's request log must not
-            # reach it.
+            # The agent owns the terminal; the bridge's output must not reach it.
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=stderr,
             pass_fds=(listener.fileno(),),
             start_new_session=True,
         )
-    return bridge, (f"http://127.0.0.1:{port}/mcp", token)
+    url = f"http://127.0.0.1:{port}/mcp"
+    opener = build_opener(ProxyHandler({}))
+    deadline = time.monotonic() + STARTUP_TIMEOUT
+    while True:
+        if bridge.poll() is not None:
+            reason = _last_line(log)
+            raise StartError(
+                f"MCP bridge exited before serving; agent not started ({reason})"
+            )
+        try:
+            opener.open(url, timeout=1).close()
+        except HTTPError as exc:
+            if exc.code == 401:
+                return bridge, (url, token)
+            _stop(bridge)
+            raise StartError(
+                f"MCP bridge answered {exc.code} without its token"
+            ) from exc
+        except OSError:
+            # Not serving yet (refused, or reset by a bridge that is exiting).
+            if time.monotonic() > deadline:
+                _stop(bridge)
+                raise StartError(
+                    "MCP bridge did not start serving; agent not started"
+                ) from None
+            time.sleep(0.1)
+        else:
+            _stop(bridge)
+            raise StartError("MCP bridge served a request without its token")
+
+
+def _last_line(log: Path) -> str:
+    """The last line a failed bridge wrote (its exception), at most 300 chars.
+
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     log = Path(d) / "log"
+    ...     _ = log.write_text("Traceback ...\\nOSError: bad fd\\n")
+    ...     _last_line(log)
+    'OSError: bad fd'
+    """
+    lines = log.read_text(errors="replace").strip().splitlines()
+    return lines[-1][:300] if lines else "no output"
 
 
 def _claude_command(
@@ -670,12 +730,15 @@ def _claude_command(
     protected_snapshot: Path | None = None,
     workspace_edit_deny: list[str] | None = None,
     bridge: list[str] | None = None,
-    bridge_http: tuple[str, str] | None = None,
+    bridge_http_config: Path | None = None,
 ) -> list[str]:
     """The Claude command line; ``workspace_edit_deny`` selects workspace edit.
 
     A workspace-edit session gets Read, Edit and Write besides the bridge, and
     these ``Edit(...)`` deny rules for the protected paths.
+    ``bridge_http_config`` is the private config file of a bridge the launcher
+    serves over HTTP (``_write_http_bridge_config``); without it Claude starts
+    the bridge itself over stdio.
     """
     # Inline configuration is session-local: no project or user files to edit
     # or restore. The bridge accepts source, never a shell command or root flags.
@@ -686,15 +749,11 @@ def _claude_command(
         )
     config = {
         "mcpServers": {
-            "clauz3": (
-                _http_bridge_config(*bridge_http)
-                if bridge_http is not None
-                else {
-                    "command": bridge[0],
-                    "args": bridge[1:],
-                    "env": env,
-                }
-            )
+            "clauz3": {
+                "command": bridge[0],
+                "args": bridge[1:],
+                "env": env,
+            }
         }
     }
     settings = dict(CLAUDE_SESSION_SETTINGS)
@@ -706,7 +765,7 @@ def _claude_command(
         executable,
         *SESSION_CLI_FLAGS,
         "--mcp-config",
-        json.dumps(config),
+        str(bridge_http_config) if bridge_http_config else json.dumps(config),
         "--setting-sources",
         "",
         "--settings",
@@ -1250,9 +1309,30 @@ def start_session(
                         "Debug mode: native agent tools can bypass clauz3 approval.",
                         file=sys.stderr,
                     )
+                bridge_http_config: Path | None = None
+                if bridge_outside_agent:
+                    bridge, (bridge_url, bridge_token) = _start_http_bridge(
+                        _session_bridge_command(
+                            cwd, roots, skills_snapshot, protected_snapshot
+                        ),
+                        cwd=cwd,
+                        env={**base_env, **runner_env},
+                        log=Path(session_directory) / "bridge.log",
+                    )
+                    bridge_http_config = _write_http_bridge_config(
+                        Path(session_directory), bridge_url, bridge_token
+                    )
+                # With the bridge outside, the agent needs none of the runner's
+                # credentials: it reaches the bridge over HTTP.
+                agent_env = {
+                    **base_env,
+                    **({} if bridge_http_config else runner_env),
+                    **AGENT_ENV,
+                }
                 if workspace_edit and not use_acp:
                     # Fail closed: the tools Claude itself reports must be
-                    # exactly its editor and the bridge's six.
+                    # exactly its editor and the bridge's six, from the bridge
+                    # the session uses.
                     try:
                         check_claude_tools(
                             _claude_command(
@@ -1266,9 +1346,10 @@ def start_session(
                                 skills_snapshot=skills_snapshot,
                                 protected_snapshot=protected_snapshot,
                                 workspace_edit_deny=deny,
+                                bridge_http_config=bridge_http_config,
                             ),
                             cwd=cwd,
-                            env={**base_env, **runner_env, **AGENT_ENV},
+                            env=agent_env,
                             expected=[*CLAUDE_EDIT_TOOLS, *SESSION_TOOLS],
                         )
                     except ValueError as exc:
@@ -1285,15 +1366,6 @@ def start_session(
                     if snapshot is not None:
                         save_protected_snapshot(record.session_id, snapshot.to_json())
                 print(f"Clauz3 session: {record.session_id}", file=sys.stderr)
-                bridge_http: tuple[str, str] | None = None
-                if bridge_outside_agent:
-                    bridge, bridge_http = _start_http_bridge(
-                        _session_bridge_command(
-                            cwd, roots, skills_snapshot, protected_snapshot
-                        ),
-                        cwd=cwd,
-                        env={**base_env, **runner_env},
-                    )
                 harness = subprocess.Popen(
                     (
                         [
@@ -1319,17 +1391,11 @@ def start_session(
                             resume=_resume is not None,
                             protected_snapshot=protected_snapshot,
                             workspace_edit_deny=deny,
-                            bridge_http=bridge_http,
+                            bridge_http_config=bridge_http_config,
                         )
                     ),
                     cwd=cwd,
-                    # With the bridge outside, the agent needs none of the
-                    # runner's credentials: it reaches the bridge over HTTP.
-                    env={
-                        **base_env,
-                        **({} if bridge_http else runner_env),
-                        **AGENT_ENV,
-                    },
+                    env=agent_env,
                 )
                 while True:
                     if service.poll() is not None:

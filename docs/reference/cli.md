@@ -1264,9 +1264,10 @@ inherit the agent's environment, and any OS sandbox a host wraps around it.
 
 `clauz3 start claude --bridge-outside-agent` runs the bridge as clauz3's own
 child, with clauz3's environment, and serves its six tools on
-`http://127.0.0.1:<port>/mcp`. Claude's `--mcp-config` gets an `http` entry
-with an `Authorization: Bearer <token>` header; the token is new for every
-session, and any request without it is refused (401). The agent's environment
+`http://127.0.0.1:<port>/mcp`. Claude's `--mcp-config` is a file in the session's
+private temporary directory (mode 0600) with an `http` entry and an
+`Authorization: Bearer <token>` header; the token is new for every session, and
+any request without it is refused (401). The agent's environment
 no longer carries the runner's `CLAUZ3_APPROVAL_*` credentials.
 
 A host can then strip credentials from the agent's environment, or run it in a
@@ -1274,9 +1275,13 @@ sandbox, without starving the trusted layers: Orca's restricted terminal
 workers start Claude through a shim that does both, and approved programs still
 reach Orca, GitHub and Slack with the credentials clauz3 was started with.
 
-The bearer token is in Claude's arguments, like the stdio bridge's submission
-token was: it grants exactly the agent's own tool access (submit programs,
-which still need approval), nothing more.
+The bearer token lets its holder run programs in clauz3's trusted environment,
+so it is never on a command line, where other local users could read it
+(`/proc/<pid>/cmdline`, `ps`); only the session's own user can read the config
+file. clauz3 starts the agent only once the bridge answers (401 without the
+token), and reports the bridge's last line if it exits first. A
+`--workspace-edit` session's tool check runs against the same HTTP bridge,
+without the runner's credentials.
 
 clauz3 binds the loopback listener itself and hands the bridge the descriptor,
 so the port is never free for another process to take, and it stops the agent

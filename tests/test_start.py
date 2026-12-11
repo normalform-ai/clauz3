@@ -281,7 +281,12 @@ from mcp.client.streamable_http import streamablehttp_client
 
 assert not any(k.startswith("CLAUZ3_APPROVAL") for k in os.environ), sorted(os.environ)
 assert "CLAUZ3_BRIDGE_TOKEN" not in os.environ
-config = json.loads(sys.argv[sys.argv.index("--mcp-config") + 1])
+import stat
+config_file = Path(sys.argv[sys.argv.index("--mcp-config") + 1])
+# The bearer token is in a file only this user can read, never in argv.
+assert stat.S_IMODE(config_file.stat().st_mode) == 0o600
+assert not any("Bearer" in arg for arg in sys.argv)
+config = json.loads(config_file.read_text())
 bridge = config["mcpServers"]["clauz3"]
 assert set(bridge) == {"type", "url", "headers"}, bridge
 assert bridge["type"] == "http" and bridge["url"].startswith("http://127.0.0.1:")
@@ -341,7 +346,8 @@ def test_a_bridge_outside_agent_session_resumes_with_the_bridge_outside(
 import json, os, sys
 from pathlib import Path
 args = sys.argv
-config = json.loads(args[args.index('--mcp-config') + 1])['mcpServers']['clauz3']
+config = json.loads(Path(args[args.index('--mcp-config') + 1]).read_text())
+config = config['mcpServers']['clauz3']
 result = {
  'id': args[args.index('--resume' if '--resume' in args else '--session-id') + 1],
  'type': config.get('type'),
@@ -391,7 +397,7 @@ def test_the_session_stops_when_the_outside_bridge_exits(
     """A dead bridge leaves the agent with no tools; stop rather than carry on."""
 
     def dead_bridge(
-        command: list[str], *, cwd: Path, env: dict[str, str]
+        command: list[str], *, cwd: Path, env: dict[str, str], log: Path
     ) -> tuple[subprocess.Popen[bytes], tuple[str, str]]:
         bridge = subprocess.Popen([sys.executable, "-c", "pass"])
         bridge.wait()
@@ -403,6 +409,18 @@ def test_the_session_stops_when_the_outside_bridge_exits(
     assert main(["start", "claude", "--no-browser", "--bridge-outside-agent"]) == 2
     assert time.monotonic() - started < 25
     assert "MCP bridge exited; stopping the agent" in capsys.readouterr().err
+
+
+def test_a_bridge_that_cannot_serve_never_gets_an_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The launcher waits for the bridge to answer (401) before starting the
+    agent, and a bridge that dies first is reported with its last line."""
+    failing = [sys.executable, "-c", "raise OSError('bad fd')"]
+    with pytest.raises(launcher.StartError, match="bad fd"):
+        launcher._start_http_bridge(
+            failing, cwd=tmp_path, env=dict(os.environ), log=tmp_path / "bridge.log"
+        )
 
 
 def test_bridge_outside_agent_is_for_terminal_claude_only() -> None:

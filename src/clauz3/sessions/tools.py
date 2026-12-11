@@ -218,6 +218,9 @@ def serve_http(server: FastMCP, fd: int, token: str) -> None:
 
 
 if __name__ == "__main__":
+    # Read and drop the HTTP bridge's token first: every process this one
+    # starts (workers, approved programs) inherits its environment.
+    bridge_token = os.environ.pop(BRIDGE_TOKEN_ENV, "")
     lifetime_socket = os.environ.get("CLAUZ3_SESSION_LIFETIME_SOCKET")
     if lifetime_socket:
         # MCP adapters may detach the bridge into another process group. Tie it
@@ -259,7 +262,6 @@ if __name__ == "__main__":
     if args.check:
         print(json.dumps([tool.name for tool in asyncio.run(server.list_tools())]))
     elif args.http_fd is not None:
-        # Read and drop the token: workers inherit this environment.
-        serve_http(server, args.http_fd, os.environ.pop(BRIDGE_TOKEN_ENV, ""))
+        serve_http(server, args.http_fd, bridge_token)
     else:
         server.run()
