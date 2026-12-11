@@ -1052,9 +1052,13 @@ See [Approval policies](../todos/approval-policies.md).
 ## `clauz3 policy-compile`
 
 Check a `.rules` approval policy and print the ground JSON policy it compiles
-to. Rules are grounded against the facts in the file; nothing is proved and no
-trusted module is imported. Exits `2` if the file is missing or breaks a rule of
-the language.
+to. Rules are grounded against the facts in the file and the fact files it
+loads (`facts rel(str) from "file.csv" with header.`); nothing is proved and no
+trusted module is imported. The output's `fact_files` list names each fact file
+read, its row count and the SHA-256 of its contents. Warns on stderr about a
+fact file with no rows and a decision rule with no solutions. Exits `2` if the
+rules file or a fact file is missing, a fact file is malformed, or the rules
+break a rule of the language.
 
 ```
 clauz3 policy-compile RULES

@@ -38,7 +38,7 @@ from clauz3.approvals.receipts import (
     ReceiptError,
     generate_keypair,
 )
-from clauz3.approvals.rules import compile_program, parse_rules
+from clauz3.approvals.rules import compile_program, parse_rules, read_fact_files
 from clauz3.approvals.service import serve_approval_service
 from clauz3.config import ConfigError, configure_repo
 from clauz3.credentials import (
@@ -468,8 +468,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="check a .rules approval policy and print its ground JSON form",
         description=(
             "Parse a rule-language approval policy, ground its rules against "
-            "the facts it states, and print the JSON policy it compiles to. "
-            "Nothing is proved and no trusted module is imported."
+            "the facts it states or loads from fact files, and print the JSON "
+            "policy it compiles to, with the path and sha256 of each fact file "
+            "read. Nothing is proved and no trusted module is imported."
         ),
     )
     policy_compile.add_argument("rules", type=Path, help="the .rules file")
@@ -1253,12 +1254,20 @@ def _policy_compile(args: argparse.Namespace) -> int:
         return 2
     try:
         program = parse_rules(args.rules.read_text())
-        compiled = compile_program(program)
+        loaded = read_fact_files(program, args.rules.parent)
+        compiled = compile_program(program, loaded)
         # Check the output exactly as policy-check and the service would load it.
         policy = approval_policy_from_dict(compiled)
     except ApprovalPolicyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    for facts in loaded:
+        if not facts.rows:
+            print(
+                f"warning: facts {facts.source.relation} from "
+                f"{facts.source.path!r} has no rows",
+                file=sys.stderr,
+            )
     kept = {rule.name.split("[")[0] for rule in policy.rules}
     for rule in program.decisions:
         if rule.name not in kept:

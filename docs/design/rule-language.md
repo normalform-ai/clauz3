@@ -18,7 +18,9 @@ Datalog language:
   such as a contacts list) with one **contract literal**, `proves(...)` for a
   permit and `not proves(...)` for a deny;
 - variables range over the user's facts only, and a set term `{X | p(X)}`
-  turns a relation into a finite list a contract can test membership in.
+  turns a relation into a finite list a contract can test membership in;
+- facts are written inline, or loaded from a CSV or TSV file with
+  `facts colleague(str) from "colleagues.csv" with header.`
 
 A rule file compiles, by grounding, to the existing JSON form. Evaluation is
 then the existing entailment check, unchanged, so a Permit is sound by the
@@ -115,9 +117,12 @@ it.
 
 ```ebnf
 policy     ::= statement*
-statement  ::= use | fact | derivation | decision
+statement  ::= use | fact | facts | derivation | decision
 use        ::= "use" ALIAS "=" MODULE "."
 fact       ::= relation "(" [const {"," const}] ")" "."
+facts      ::= "facts" relation "(" type {"," type} ")" "from" STRING
+                   ("with" | "without") "header" "."
+type       ::= "str" | "int" | "float"
 derivation ::= atom ":-" atom {"," atom} "."
 decision   ::= ("permit" | "deny") NAME [STRING] ":-" literal {"," literal} "."
 literal    ::= atom | "proves" "(" call {"," call} ")"
@@ -134,7 +139,38 @@ bare `_` is anonymous: each occurrence is a distinct variable. `relation`,
 `ALIAS` and `NAME` start lower-case. In a string, a backslash takes the next
 character literally (`\"`, `\\`); there are no other escapes. `%` begins a
 comment. The optional string after a decision's name is its reason, shown to
-the user.
+the user. `facts` is a reserved word; `from`, `with`, `without` and `header`
+are keywords only inside a `facts` directive.
+
+### Facts from a file
+
+A `facts` directive loads one relation from a data file, one fact per row:
+
+```prolog
+facts colleague(str) from "colleagues.csv" with header.
+facts limit(str, int) from "limits.tsv" without header.
+```
+
+- **Columns.** The parenthesised list declares the relation's arity and each
+  column's type, in the style of a Soufflé `.decl`. Every row, including the
+  header, must have exactly that many columns.
+- **Types.** `str` keeps the cell verbatim, with no trimming. `int` and
+  `float` cells must match the same number syntax as an inline fact
+  (`-?\d+`, `-?\d+(\.\d+)?`) and are read as numbers.
+- **Format.** The file's suffix picks the delimiter: `.csv` is
+  comma-separated, `.tsv` tab-separated (case-insensitive; no other suffix is
+  accepted). Quoting follows Python's `csv` module in strict mode, and the
+  file must be UTF-8.
+- **Header.** Header handling is never guessed: `with header` skips the first
+  row (which must still have the declared number of columns, and must exist),
+  and `without header` reads every row as a fact. A header's cell text is not
+  checked; it is documentation for whoever edits the file.
+- **Paths** are relative to the folder of the rules file. A rule text compiled
+  without a file (for example in a test) cannot use `facts`.
+- **Merging.** Loaded rows join any inline facts of the same relation, and
+  several `facts` directives may load the same relation; the relation is
+  their union. A relation that only a `facts` directive defines is defined
+  for static rule 3.
 
 ### Static rules
 
@@ -151,8 +187,8 @@ seen.
    already bound by the rule body, so `{A | contact(A)}` always means the whole
    set.
 3. **Defined, consistent relations.** Every relation used has at least one
-   fact or derivation, and is always used with the same arity. Facts are
-   ground.
+   fact, `facts` directive or derivation, and is always used with the same
+   arity. Facts are ground.
 4. **Declared vocabulary.** Every contract call starts with a `use` alias.
    Aliases and decision names are unique.
 
@@ -163,7 +199,8 @@ so the user part is positive Datalog with no recursion through `proves`.
 
 ### The user model
 
-Let `F` be the facts and `R` the derivations. The **user model** `M` is the
+Let `F` be the facts, inline and loaded from files, and `R` the
+derivations. The **user model** `M` is the
 least model of `F ∪ R`, computed bottom-up. It exists and is finite because
 positive Datalog over a finite set of constants has a unique least fixpoint.
 For a body's user atoms `B`, `Sol(B)` is the set of substitutions `θ` from
@@ -210,6 +247,44 @@ permit could still fire. The manuscript's text, "a clause that cannot be
 evaluated falls through to a human", already describes the corrected
 behaviour.)
 
+### Loading fact files: fail closed, audited
+
+Fact files are read when the rules are loaded, before any request is seen.
+Loading is all or nothing:
+
+- a missing file, a file the CSV reader rejects, a row with the wrong number
+  of columns (a blank line is a row with none), an `int` or `float` cell that
+  is not a number, or a `with header` file with no rows at all is a load
+  error, reported like a syntax error. A policy never loads with silently
+  fewer facts.
+- a file that loads with zero facts is not an error, since an empty blocked
+  list is legitimate, but `clauz3 policy-compile` warns about it, as it does
+  about a decision rule with no solutions. A permit whose set term ranges over
+  an empty relation still compiles: `only({A | colleague(A)})` becomes
+  `only([])`, which only a program that sends no email entails.
+
+The compiled policy lists every file it read under `fact_files`, with the
+relation, the path as written, the number of rows and the SHA-256 of the
+file's bytes:
+
+```json
+"fact_files": [
+  {"relation": "blocked/1", "path": "blocked.csv", "sha256": "7e4a…", "rows": 2},
+  {"relation": "colleague/1", "path": "colleagues.csv", "sha256": "a861…", "rows": 2}
+]
+```
+
+so a decision can be traced to the exact data it was grounded against.
+`policy-compile` prints this list.
+
+The approval service keeps the loaded policy in memory. It also keeps the
+SHA-256 of every file the policy came from (the rules or JSON file itself and
+each fact file), and before each request rehashes them. If any changed, it
+reloads the policy, so an edited blocked list takes effect on the next
+request without a restart. If the reload fails (a file was deleted or a row
+was broken by the edit), the request is refused with HTTP 503 rather than
+decided against the old snapshot.
+
 ## Reduction to the existing entailment check
 
 Compilation grounds each decision rule against `M`.
@@ -242,7 +317,8 @@ guarantee is its own obligation over the same givens `G`: the obligations for
 `φ ∧ ψ` are the union of the obligations for `φ` and for `ψ`.
 
 Compilation happens once, at load time, from facts that do not depend on the
-request. The compiled policy is plain JSON policy data and is evaluated by
+request. Fact files are read at that same moment, so the grounding is a
+snapshot of the files as they were when the policy was loaded. The compiled policy is plain JSON policy data and is evaluated by
 `evaluate_policy` with no new code path.
 
 ## Soundness
@@ -387,17 +463,17 @@ permit weekend_court :-
            tennis.on_days({D | weekend(D)}), tennis.only_emails({A | contact(A)})).
 ```
 
-### Email: a deny list
+### Email: a deny list loaded from files
 
-`examples/email/approval.rules` restates `approval-policy.json`:
+`examples/email/approval.rules` restates `approval-policy.json`, keeping its
+two address lists in `blocked.csv` and `colleagues.csv` beside it (each a
+one-column CSV with an `address` header):
 
 ```prolog
 use pol = cz3tools.email.trusted.contracts.
 
-blocked("ceo@example.com").
-blocked("press@example.com").
-colleague("bob@example.com").
-colleague("ann@example.com").
+facts blocked(str) from "blocked.csv" with header.
+facts colleague(str) from "colleagues.csv" with header.
 
 deny deny_blocked_recipients "the program cannot prove it never emails a blocked address" :-
     blocked(A),
@@ -410,7 +486,7 @@ permit auto_pass_internal "bounded, unique, internal-only email" :-
 ```
 
 "Deny any request that cannot prove it never emails `ceo@example.com`" is one
-fact, `blocked("ceo@example.com")`, and the deny rule compiles to one
+row of `blocked.csv`, and the deny rule compiles to one
 `unless_proven` conjunction over every blocked address. The tests check that
 the rule file and the JSON policy decide the three example cases identically.
 
@@ -426,6 +502,64 @@ permit one_group :- group(G), proves(pol.only({A | member(G, A)})).
 `one_group` compiles to one permit per group: a program may email any members
 of one group, but not mix groups. Derivations may be recursive
 (`reach(X, Z) :- knows(X, Y), reach(Y, Z).`).
+
+## Where should a lookup live?
+
+"Only email my contacts" can be written in two places, and they mean
+different things.
+
+**(a) In the program and its guarantees.** A trusted lookup function, say
+`contacts() -> list[str]`, reads the address book when the program runs. The
+program emails only addresses it got from `contacts()` and states that as a
+guarantee, written here `only(contacts())`. (A guarantee's arguments must be
+literals, so in practice it is a contract helper stating provenance, in the
+style of `addresses_from(UserRow, "email")` in `examples/email-from-db`.) The
+guarantee is *symbolic*: "every recipient is whatever `contacts()` returned",
+and it holds against the address book as it is at run time.
+
+**(b) In the approval rules, as loaded facts.** The policy loads
+`facts colleague(str) from "colleagues.csv" with header.` and permits
+`proves(pol.only({A | colleague(A)}))`. The set term is grounded when the
+policy loads, so the rule asks the prover for `only(['ann@…', 'bob@…'])`, a
+*literal* list: a snapshot of the file at approval time.
+
+**They do not combine automatically.** Permit needs the program to entail the
+rule's ground clause. If the program proves `only(contacts())`, the prover
+knows only that each recipient is some value `contacts()` returned; nothing
+says those values lie in `['ann@…', 'bob@…']`. The clause is not entailed,
+the permit rule does not fire, and the request falls to **Ask**. That is
+safe, because a human decides, but a user who has the same people in both
+places will expect a Permit and be surprised.
+
+**Recommendation: one source of truth.** Keep the list in one data file and
+point both at it: the trusted `contacts()` reads `colleagues.csv` at run
+time, and the rule file loads the same `colleagues.csv` as facts. Then the
+two at least agree on the data. Until they are linked (below), write the
+program's guarantee against the literal list the policy grounds
+(`only(["ann@…", "bob@…"])`), or let the program fall to Ask.
+
+**Future work: a sound link.** The link would be a trusted lookup whose
+postcondition is stated against the loaded relation, for example a scalar
+check
+
+```python
+@clauz3.ensures(lambda addr, result: not result or addr in COLLEAGUES)
+@clauz3.trusted
+def is_colleague(addr: str) -> bool: ...
+```
+
+where `COLLEAGUES` is the list the policy grounded `colleague` to. A program
+that emails only addresses for which `is_colleague` returned true would then
+prove `only(COLLEAGUES)` and match the permit rule. It is sound only if three
+snapshots agree: the list the postcondition names at prove time, the list the
+policy grounded, and the data `is_colleague` consults at run time. That needs
+the trusted function to pin the content hash recorded in `fact_files` and to
+refuse (raise, so nothing is sent) when the file it reads at run time has a
+different hash, plus a way for the trusted layer to name a policy relation.
+A list-returning `contacts()` additionally needs postconditions that
+quantify over a returned list, which the prover does not support yet
+([quantified postconditions](../todos/quantified-postconditions.md)). Neither
+piece is small, so the link is not built.
 
 ## Limits
 
@@ -468,8 +602,10 @@ of one group, but not mix groups. Derivations may be recursive
 | Piece | Where |
 | --- | --- |
 | Parser, static checks, user model, compiler | `src/clauz3/approvals/rules.py` |
+| Fact files, `fact_files` audit | `read_fact_file` in `rules.py` |
+| Reload on a changed policy or fact file | `refresh_approval_policy` in `policy.py`, called by the approval service |
 | `.rules` dispatch in `load_approval_policy` | `src/clauz3/approvals/policy.py` |
 | Undetermined deny falls to Ask | `_evaluate_rules` in `policy.py` |
 | `clauz3 policy-compile FILE.rules` | `src/clauz3/cli.py` |
 | Examples | `examples/tennis/approval.rules`, `examples/email/approval.rules` |
-| Tests | `tests/test_approval_rules.py` |
+| Tests | `tests/test_approval_rules.py`, `tests/test_approval_fact_files.py` |

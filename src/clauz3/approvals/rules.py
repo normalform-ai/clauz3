@@ -8,10 +8,11 @@ Evaluation is then the existing entailment check, unchanged, so a Permit is
 sound for exactly the reason a JSON ``auto_approved`` rule is: the prover showed
 that the program entails every instantiated clause.
 
-A policy has four kinds of statement::
+A policy has five kinds of statement::
 
     use tennis = cz3tools.tennis.trusted.contracts.      % contract vocabulary
     contact("pat@example.com").                          % a user fact
+    facts contact(str) from "contacts.csv" with header.  % user facts from a file
     reachable(A) :- contact(A).                          % a derived relation
     permit weekend_court "one cheap weekend court" :-    % a decision rule
         proves(tennis.max_bookings(1),
@@ -45,9 +46,12 @@ pol.recipient_at_most('press@example.com', 0)
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
 import re
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from clauz3.approvals.policy import (
@@ -121,12 +125,33 @@ class Derivation:
     body: tuple[Atom, ...]
 
 
+#: Column types a ``facts`` directive may declare, with the pattern a cell must
+#: match: the same number syntax an inline fact accepts.
+COLUMN_TYPES = {"str": r"(?s).*", "int": r"-?\d+", "float": r"-?\d+(?:\.\d+)?"}
+
+
+@dataclass(frozen=True)
+class FactFile:
+    """``facts rel(str, int) from "file.csv" with header.``: a relation's rows.
+
+    ``path`` is as written, relative to the rules file. ``header`` says whether
+    the file's first row names the columns (and is not a fact).
+    """
+
+    relation: str
+    types: tuple[str, ...]
+    path: str
+    header: bool
+    line: int
+
+
 @dataclass(frozen=True)
 class RuleProgram:
     imports: tuple[tuple[str, str], ...]
     facts: tuple[Atom, ...]
     derivations: tuple[Derivation, ...]
     decisions: tuple[DecisionRule, ...]
+    fact_files: tuple[FactFile, ...] = ()
 
 
 # --- lexer ----------------------------------------------------------------
@@ -219,9 +244,12 @@ class _Parser:
         facts: list[Atom] = []
         derivations: list[Derivation] = []
         decisions: list[DecisionRule] = []
+        fact_files: list[FactFile] = []
         while self._peek() is not None:
             if self._at("use"):
                 imports.append(self._use())
+            elif self._at("facts"):
+                fact_files.append(self._fact_file())
             elif self._at("permit") or self._at("deny"):
                 decisions.append(self._decision())
             else:
@@ -233,8 +261,53 @@ class _Parser:
                     facts.append(head)
                 self._expect(".")
         return RuleProgram(
-            tuple(imports), tuple(facts), tuple(derivations), tuple(decisions)
+            tuple(imports),
+            tuple(facts),
+            tuple(derivations),
+            tuple(decisions),
+            tuple(fact_files),
         )
+
+    def _fact_file(self) -> FactFile:
+        line = self._expect("facts").line
+        relation = self._name().text
+        if relation in _KEYWORDS or _is_variable(relation):
+            raise RuleSyntaxError(f"line {line}: unexpected {relation!r}")
+        self._expect("(")
+        types = [self._column_type()]
+        while self._at(","):
+            self._next()
+            types.append(self._column_type())
+        self._expect(")")
+        self._expect("from")
+        token = self._next()
+        if token.kind != "string":
+            raise RuleSyntaxError(
+                f"line {token.line}: expected a quoted file name, found {token.text!r}"
+            )
+        path = _string(token)
+        if Path(path).suffix.lower() not in _DELIMITERS:
+            raise RuleSyntaxError(
+                f"line {token.line}: fact file {path!r} must end in .csv or .tsv"
+            )
+        token = self._next()
+        if token.text not in ("with", "without") or token.kind == "string":
+            raise RuleSyntaxError(
+                f"line {token.line}: expected 'with header' or 'without header', "
+                f"found {token.text!r}"
+            )
+        self._expect("header")
+        self._expect(".")
+        return FactFile(relation, tuple(types), path, token.text == "with", line)
+
+    def _column_type(self) -> str:
+        token = self._name()
+        if token.text not in COLUMN_TYPES:
+            raise RuleSyntaxError(
+                f"line {token.line}: column type must be one of "
+                f"{', '.join(COLUMN_TYPES)}, found {token.text!r}"
+            )
+        return token.text
 
     def _use(self) -> tuple[str, str]:
         self._expect("use")
@@ -354,7 +427,7 @@ class _Parser:
         raise RuleSyntaxError(f"line {token.line}: unexpected {token.text!r}")
 
 
-_KEYWORDS = frozenset({"use", "permit", "deny", "not", "proves"})
+_KEYWORDS = frozenset({"use", "facts", "permit", "deny", "not", "proves"})
 
 
 def _is_variable(name: str) -> bool:
@@ -443,6 +516,8 @@ def _check(program: RuleProgram) -> None:
         record(fact)
         if not all(isinstance(arg, Value) for arg in fact.args):
             raise RuleSyntaxError(f"fact {fact.relation} must be ground constants")
+    for fact_file in program.fact_files:
+        record(Atom(fact_file.relation, tuple(Var(t) for t in fact_file.types)))
     for derivation in program.derivations:
         head = derivation.head
         record(head)
@@ -498,6 +573,107 @@ def _check(program: RuleProgram) -> None:
                         )
 
 
+# --- fact files -----------------------------------------------------------
+
+_DELIMITERS = {".csv": ",", ".tsv": "\t"}
+
+
+@dataclass(frozen=True)
+class LoadedFacts:
+    """The rows one ``facts`` directive read, and the bytes they came from."""
+
+    source: FactFile
+    resolved: Path
+    sha256: str
+    rows: tuple[tuple[Value, ...], ...]
+
+    def audit(self) -> dict[str, object]:
+        """The compiled policy's record of this file: what was read, and its hash."""
+        return {
+            "relation": f"{self.source.relation}/{len(self.source.types)}",
+            "path": self.source.path,
+            "sha256": self.sha256,
+            "rows": len(self.rows),
+        }
+
+
+def read_fact_file(fact_file: FactFile, base: Path) -> LoadedFacts:
+    r"""Read a ``facts`` directive's file, relative to ``base`` (the rules' folder).
+
+    Fail closed: a missing file, a file the csv module cannot parse, or a row
+    whose column count or cell syntax does not match the declared columns is a
+    load error. A blank line is a row with no columns, so it is an error too.
+
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> _ = (folder / "a.tsv").write_text("who\tcap\npat\t3\n")
+    >>> program = parse_rules('facts cap(str, int) from "a.tsv" with header.')
+    >>> read_fact_file(program.fact_files[0], folder).rows
+    (('pat', 3),)
+    >>> _ = (folder / "a.tsv").write_text("who\tcap\npat\tx\n")
+    >>> read_fact_file(program.fact_files[0], folder)
+    Traceback (most recent call last):
+    ...
+    clauz3.approvals.rules.RuleSyntaxError: a.tsv line 2, column 2: 'x' is not int
+    """
+    path = base / fact_file.path
+    where = f"facts {fact_file.relation} (line {fact_file.line})"
+    if not path.is_file():
+        raise RuleSyntaxError(f"{where}: fact file not found: {path}")
+    data = path.read_bytes()
+    try:
+        # Translate the csv module's and the decoder's errors into a load
+        # error that names the file; nothing is skipped.
+        reader = csv.reader(
+            io.StringIO(data.decode("utf-8"), newline=""),
+            delimiter=_DELIMITERS[path.suffix.lower()],
+            strict=True,
+        )
+        records = [(reader.line_num, cells) for cells in reader]
+    except (csv.Error, UnicodeDecodeError) as exc:
+        raise RuleSyntaxError(f"{fact_file.path}: {exc}") from exc
+    if fact_file.header and not records:
+        raise RuleSyntaxError(f"{fact_file.path}: declared 'with header' but empty")
+    arity = len(fact_file.types)
+    rows: list[tuple[Value, ...]] = []
+    for index, (line, cells) in enumerate(records):
+        if len(cells) != arity:
+            raise RuleSyntaxError(
+                f"{fact_file.path} line {line}: {len(cells)} columns, "
+                f"but {fact_file.relation} takes {arity}"
+            )
+        if index > 0 or not fact_file.header:
+            rows.append(_typed_row(fact_file, line, cells))
+    return LoadedFacts(
+        fact_file, path.resolve(), hashlib.sha256(data).hexdigest(), tuple(rows)
+    )
+
+
+def _typed_row(fact_file: FactFile, number: int, cells: list[str]) -> tuple[Value, ...]:
+    row: list[Value] = []
+    for column, (kind, cell) in enumerate(zip(fact_file.types, cells, strict=True)):
+        if not re.fullmatch(COLUMN_TYPES[kind], cell):
+            raise RuleSyntaxError(
+                f"{fact_file.path} line {number}, column {column + 1}: "
+                f"{cell!r} is not {kind}"
+            )
+        row.append(
+            int(cell) if kind == "int" else float(cell) if kind == "float" else cell
+        )
+    return tuple(row)
+
+
+def read_fact_files(program: RuleProgram, base: Path | None) -> tuple[LoadedFacts, ...]:
+    """Read every ``facts`` directive of ``program``; ``base`` is the rules' folder."""
+    if not program.fact_files:
+        return ()
+    if base is None:
+        raise RuleSyntaxError(
+            "'facts ... from' needs a rules file: paths are relative to it"
+        )
+    return tuple(read_fact_file(fact_file, base) for fact_file in program.fact_files)
+
+
 # --- evaluation and compilation ------------------------------------------
 
 Model = Mapping[str, frozenset[tuple[Value, ...]]]
@@ -533,8 +709,12 @@ def _order(value: object) -> tuple[str, str]:
     return (type(value).__name__, repr(value))
 
 
-def least_model(program: RuleProgram) -> dict[str, frozenset[tuple[Value, ...]]]:
+def least_model(
+    program: RuleProgram, loaded: Iterable[LoadedFacts] = ()
+) -> dict[str, frozenset[tuple[Value, ...]]]:
     """The facts closed under the derivation rules (naive bottom-up Datalog).
+
+    ``loaded`` holds rows read from fact files, merged with the inline facts.
 
     Positive Datalog over a finite set of constants has a unique least model,
     reached in finitely many rounds.
@@ -550,6 +730,8 @@ def least_model(program: RuleProgram) -> dict[str, frozenset[tuple[Value, ...]]]
     model: dict[str, set[tuple[Value, ...]]] = {}
     for fact in program.facts:
         model.setdefault(fact.relation, set()).add(_ground_row(fact, {}))
+    for facts in loaded:
+        model.setdefault(facts.source.relation, set()).update(facts.rows)
     for rule in program.derivations:
         model.setdefault(rule.head.relation, set())
     changed = True
@@ -592,8 +774,14 @@ def _render(call: ContractCall, model: Model, binding: Binding) -> str:
     return f"{call.name}({args})"
 
 
-def compile_program(program: RuleProgram) -> dict[str, object]:
+def compile_program(
+    program: RuleProgram, loaded: tuple[LoadedFacts, ...] = ()
+) -> dict[str, object]:
     """Ground every decision rule against the user's facts, as JSON policy data.
+
+    ``loaded`` is what :func:`read_fact_files` read for the program's ``facts``
+    directives. Each file is listed under ``fact_files`` with its content hash,
+    so a decision can be traced to the data it was grounded against.
 
     A ``permit`` rule becomes one ``auto_approved`` rule per distinct solution,
     so it fires when any instance is entailed. A ``deny`` rule becomes a single
@@ -601,7 +789,9 @@ def compile_program(program: RuleProgram) -> dict[str, object]:
     clauses: some instance fails to be entailed exactly when their conjunction
     does. A rule with no solutions compiles to nothing.
     """
-    model = least_model(program)
+    if len(loaded) != len(program.fact_files):
+        raise RuleSyntaxError("read the program's fact files before compiling it")
+    model = least_model(program, loaded)
     rules: list[dict[str, object]] = []
     for rule in program.decisions:
         instances: dict[tuple[str, ...], Binding] = {}
@@ -631,9 +821,11 @@ def compile_program(program: RuleProgram) -> dict[str, object]:
                     "when_proven": list(clauses),
                 }
             )
+    audit = {"fact_files": [facts.audit() for facts in loaded]} if loaded else {}
     return {
         "version": 1,
         "imports": dict(program.imports),
+        **audit,
         "rules": rules,
     }
 
@@ -652,20 +844,40 @@ def _instance_name(name: str, binding: Binding) -> str:
     return f"{name}[{pairs}]"
 
 
-def compile_rules(text: str) -> dict[str, object]:
-    """Parse and compile rule text to JSON policy data."""
-    return compile_program(parse_rules(text))
+def compile_rules(text: str, base: Path | None = None) -> dict[str, object]:
+    """Parse and compile rule text to JSON policy data.
+
+    ``base`` is the folder ``facts ... from`` paths are relative to; rule text
+    that loads no files needs none.
+    """
+    program = parse_rules(text)
+    return compile_program(program, read_fact_files(program, base))
 
 
 def load_rule_policy(path: Path) -> ApprovalPolicy:
-    """Load a ``.rules`` file as an :class:`ApprovalPolicy`."""
+    """Load a ``.rules`` file as an :class:`ApprovalPolicy`.
+
+    The policy records the hash of the rules file and of every fact file it
+    read, so :func:`clauz3.approvals.policy.refresh_approval_policy` can reload
+    it when any of them changes.
+    """
     if not path.is_file():
         raise ApprovalPolicyError(f"approval policy not found: {path}")
-    return approval_policy_from_dict(compile_rules(path.read_text()))
+    data = path.read_bytes()
+    program = parse_rules(data.decode("utf-8"))
+    loaded = read_fact_files(program, path.parent)
+    policy = approval_policy_from_dict(compile_program(program, loaded))
+    sources = ((path.resolve(), hashlib.sha256(data).hexdigest()),) + tuple(
+        (facts.resolved, facts.sha256) for facts in loaded
+    )
+    return replace(policy, sources=sources)
 
 
 __all__ = [
+    "COLUMN_TYPES",
     "RULES_SUFFIX",
+    "FactFile",
+    "LoadedFacts",
     "RuleProgram",
     "RuleSyntaxError",
     "compile_program",
@@ -673,4 +885,6 @@ __all__ = [
     "least_model",
     "load_rule_policy",
     "parse_rules",
+    "read_fact_file",
+    "read_fact_files",
 ]

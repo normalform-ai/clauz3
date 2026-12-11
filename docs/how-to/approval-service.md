@@ -155,7 +155,7 @@ Command-line arguments:
 | --- | --- | --- |
 | `--host HOST` | `127.0.0.1` | Host address to bind. Use localhost for normal use. |
 | `--port PORT` | `8765` | TCP port to listen on. |
-| `--policy PATH` | none | Operator-authored JSON rules for automatic decisions. Requires explicit root configuration below. |
+| `--policy PATH` | none | Operator-authored JSON or `.rules` policy for automatic decisions. Reloaded before a request if it, or a fact file it loads, changed; a reload that fails refuses the request (HTTP 503). Requires explicit root configuration below. |
 | `--trusted-root PATH` / `--trusted-roots PATH ...` | none | Ordered trusted roots the operator allows policy evaluation to load. |
 | `--import-root PATH` / `--import-roots PATH ...` | current directory | Ordered import roots for that authorized layer. |
 | `--no-auth` | off | Disable both credentials: anyone who can reach the port can submit, view, and decide. Receipt signing is unaffected. Localhost demos only. |

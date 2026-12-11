@@ -29,10 +29,11 @@ The two decisions are duals over the same primitive:
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from clauz3.approvals.authority import ApprovedLayer, authorize_layer
@@ -78,6 +79,10 @@ class ApprovalPolicy:
     # (alias, dotted module) pairs the clause expressions resolve through
     imports: tuple[tuple[str, str], ...]
     rules: tuple[Rule, ...]
+    # (resolved path, sha256) of every file the policy was loaded from: the
+    # policy file itself first, then any fact files a ``.rules`` policy read.
+    # Empty for a policy built from data in memory.
+    sources: tuple[tuple[Path, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,12 +111,33 @@ def load_approval_policy(path: Path) -> ApprovalPolicy:
     if path.suffix.lower() == RULES_SUFFIX:
         return load_rule_policy(path)
     try:
-        raw = json.loads(path.read_text())
+        data = path.read_bytes()
+        raw = json.loads(data)
     except FileNotFoundError as exc:
         raise ApprovalPolicyError(f"approval policy not found: {path}") from exc
     except json.JSONDecodeError as exc:
         raise ApprovalPolicyError(f"invalid approval policy {path}: {exc}") from exc
-    return approval_policy_from_dict(raw)
+    return replace(
+        approval_policy_from_dict(raw),
+        sources=((path.resolve(), hashlib.sha256(data).hexdigest()),),
+    )
+
+
+def refresh_approval_policy(policy: ApprovalPolicy) -> ApprovalPolicy:
+    """Return ``policy``, reloaded from its file if any of its sources changed.
+
+    A ``.rules`` policy is grounded against its fact files once, at load time.
+    A long-running service calls this before each decision, so an edited
+    policy or fact file takes effect on the next request rather than at the
+    next restart. A source that is now missing or no longer loads is a load
+    error, never a silent fall back to the old snapshot.
+    """
+    if all(
+        path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+        for path, digest in policy.sources
+    ):
+        return policy
+    return load_approval_policy(policy.sources[0][0])
 
 
 def approval_policy_from_dict(data: object) -> ApprovalPolicy:

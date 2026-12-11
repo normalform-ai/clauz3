@@ -204,11 +204,12 @@ Those features are proposed, not part of the implementation described above.
   expressed with `recipient_at_most(addr, 0)`; there is no first-class
   "avoid this set" contract, so each blocked address is one clause. Richer
   avoidance and set predicates are trusted-layer work, not policy-engine work.
-- **Policy provenance.** Only an explicit `--policy <file>` is supported,
-  loaded once at startup. A default location (e.g.
-  `.clauz3/approval-policy.json`), hot reload, and signing — the policy is what
-  auto-issues receipts without a human, so its integrity matters — are future
-  work.
+- **Policy provenance.** Only an explicit `--policy <file>` is supported. The
+  service reloads it, and any fact files a `.rules` policy loads, when their
+  SHA-256 changes (checked before each request; a reload that fails refuses
+  the request). A default location (e.g. `.clauz3/approval-policy.json`) and
+  signing — the policy is what auto-issues receipts without a human, so its
+  integrity matters — are future work.
 - **Inherits the receipt-enforcement gap.** An auto-approval issues an `auto-…`
   receipt, but trusted functions do not yet verify receipts against bound
   arguments at execution time; auto-approval is exactly as strong as the proof,

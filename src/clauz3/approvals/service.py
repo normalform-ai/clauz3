@@ -62,8 +62,10 @@ from clauz3.approvals.login_links import (
 )
 from clauz3.approvals.policy import (
     ApprovalPolicy,
+    ApprovalPolicyError,
     auto_approval_response,
     evaluate_policy,
+    refresh_approval_policy,
 )
 from clauz3.approvals.profiles.store import ProfileStore
 from clauz3.approvals.profiles.verification import verify as verify_profile
@@ -613,9 +615,19 @@ def create_approval_app(
         authorization: str | None = Header(default=None),
         origin: str | None = Header(default=None),
     ) -> dict[str, object]:
+        nonlocal policy
         _check_origin(origin, request)
         with condition:
             _check_auth(authorization)
+            if policy is not None:
+                # Decide against the policy and fact files as they are now.
+                # A source that no longer loads refuses the request.
+                try:
+                    policy = refresh_approval_policy(policy)
+                except ApprovalPolicyError as exc:
+                    raise HTTPException(
+                        status_code=503, detail=f"approval policy: {exc}"
+                    ) from exc
             generation = workspace_generation
             request_profile = profile
             request_policy = policy
