@@ -944,9 +944,9 @@ def start_session(
                 )
             protected_snapshot = None
             snapshot = None
-            # Conversations run through the chat host (the browser workspace,
-            # clauz3 start pi) snapshot themselves when their agent starts.
-            if workspace_edit and not use_acp:
+            # One snapshot for the whole server: every bridge it issues, in
+            # every conversation, enforces it.
+            if workspace_edit:
                 if _resume is not None:
                     # A resume continues the original session: protected
                     # changes made since it started are not silently accepted.
@@ -1031,6 +1031,7 @@ def start_session(
                             "unrestricted": unrestricted,
                             # Rules are computed when a conversation arms.
                             "workspace_edit": {} if workspace_edit else None,
+                            "workspace_edit_available": workspace_edit,
                             "protected_extra": list(protected_extra),
                             "select_provider": browser_ui,
                             "command": agent_command,

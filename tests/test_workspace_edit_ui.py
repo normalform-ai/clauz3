@@ -17,7 +17,7 @@ from clauz3.approvals.service import create_approval_app
 from clauz3.cli import main
 from clauz3.sessions import launcher, providers
 from clauz3.sessions.chat import ChatConfig, Conversation, session_parameters
-from clauz3.sessions.protected import editor_rules
+from clauz3.sessions.protected import editor_rules, take_snapshot
 from clauz3.sessions.workspace_edit import claude_deny_rules
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +34,12 @@ def project(tmp_path: Path) -> Path:
     return folder
 
 
-def config(project: Path, agent: str = "pi", **update: Any) -> ChatConfig:
+def config(
+    project: Path, agent: str = "pi", *, server: bool = False, **update: Any
+) -> ChatConfig:
+    """A chat config; ``server`` makes it a workspace-edit server's, whose
+    bridges carry the project's protected-path snapshot (as the launcher
+    hands them)."""
     fields: dict[str, Any] = {
         "agent": agent,
         "select_provider": True,
@@ -44,6 +49,11 @@ def config(project: Path, agent: str = "pi", **update: Any) -> ChatConfig:
         "runner_env": {"CLAUZ3_APPROVAL_TOKEN": "submit"},
         "status_file": str(project.parent / "runs.json"),
     }
+    if server:
+        snapshot = project.parent / f"server-snapshot-{project.name}.json"
+        snapshot.write_text(take_snapshot(project).to_json())
+        fields["bridge"] = [*fields["bridge"], "--protected-snapshot", str(snapshot)]
+        fields["workspace_edit_available"] = True
     return ChatConfig(**{**fields, **update})
 
 
@@ -64,9 +74,9 @@ def test_inventory_offers_workspace_edit_with_reasons() -> None:
 
 def test_browser_claude_gets_the_cli_tier(project: Path) -> None:
     rules = editor_rules(project)
-    options = session_parameters(config(project, "claude", workspace_edit=rules))[
-        "_meta"
-    ]["claudeCode"]["options"]
+    options = session_parameters(
+        config(project, "claude", server=True, workspace_edit=rules)
+    )["_meta"]["claudeCode"]["options"]
     cli = launcher._claude_command(
         "/claude",
         cwd=project,
@@ -136,8 +146,9 @@ def test_browser_claude_runs_the_cli_probe_on_the_adapter_binary(
         config(
             project,
             "claude",
+            server=True,
             command=[str(tmp_path / "claude-agent-acp")],
-            workspace_edit=editor_rules(project),
+            workspace_edit={},
         )
     )
     directory = tmp_path / "private"
@@ -152,10 +163,7 @@ def test_browser_claude_runs_the_cli_probe_on_the_adapter_binary(
             conversation.arm_workspace_edit(directory)
         return
     assert conversation.arm_workspace_edit(directory) == binary.resolve()
-    bridge = conversation.config.bridge
-    assert bridge[bridge.index("--protected-snapshot") + 1] == str(
-        directory / "protected.json"
-    )
+    assert "--protected-snapshot" in conversation.config.bridge
     assert conversation.config.runner_env["PYTHONDONTWRITEBYTECODE"] == "1"
     assert conversation.protected_snapshot is not None
 
@@ -167,8 +175,9 @@ def test_runtime_inside_the_project_is_refused_in_the_browser(
     conversation = Conversation(
         config(
             project,
+            server=True,
             command=[sys.executable, "-m", "x", "pi", str(inside)],
-            workspace_edit=editor_rules(project),
+            workspace_edit={},
         )
     )
     with pytest.raises(ValueError, match="outside the project"):
@@ -198,7 +207,7 @@ def test_ui_starts_resumes_and_guards_workspace_edit_conversations(
     record = tmp_path / "session-params.json"
     monkeypatch.setenv("CLAUZ3_FIXTURE_SESSION_PARAMS", str(record))
     monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
-    cfg = config(project)
+    cfg = config(project, server=True)
     monkeypatch.setattr(providers, "command", lambda _: cfg.command)
     monkeypatch.setattr(providers, "check_runtime", lambda *_: None)
     app = create_approval_app(
@@ -211,6 +220,11 @@ def test_ui_starts_resumes_and_guards_workspace_edit_conversations(
         ) as ws:
             first = _state(ws, workspaceEdit=False, sessionId="fixture")
             assert first["providers"]
+            # On a workspace-edit server a restricted conversation's runs are
+            # checked against the protected paths too.
+            restricted = json.loads(record.read_text())
+            assert "--protected-snapshot" in restricted["mcpServers"][0]["args"]
+            assert "workspace_edit" not in restricted["_meta"]["clauz3"]
             # An agent without the tier is refused, with its reason.
             ws.send_json(
                 {
@@ -368,20 +382,24 @@ def test_an_unlisted_provider_never_gets_the_tier() -> None:
         providers.check_workspace_edit("future-agent", False)
 
 
-def test_arming_twice_or_without_readable_git_is_refused(
+def test_arming_needs_the_server_snapshot_and_readable_git(
     project: Path, tmp_path: Path
 ) -> None:
-    armed = Conversation(
-        config(
-            project, bridge=["python", "--protected-snapshot", "x"], workspace_edit={}
-        )
-    )
-    with pytest.raises(ValueError, match="already armed"):
-        armed.arm_workspace_edit(tmp_path)
+    # Only a workspace-edit server's bridges carry the snapshot.
+    unarmed = Conversation(config(project, workspace_edit={}))
+    with pytest.raises(ValueError, match="started with --workspace-edit"):
+        unarmed.arm_workspace_edit(tmp_path)
+    broken = Conversation(config(project, server=True, workspace_edit={}))
     (project / ".git").write_text("gitdir: /nonexistent/clauz3-gitdir\n")
-    broken = Conversation(config(project, workspace_edit={}))
     with pytest.raises(ValueError, match="cannot read the project's git configuration"):
         broken.arm_workspace_edit(tmp_path)
+
+
+def test_an_unarmed_tier_is_never_handed_to_an_agent(project: Path) -> None:
+    with pytest.raises(ValueError, match="not armed"):
+        session_parameters(config(project, "claude", workspace_edit={}))
+    with pytest.raises(ValueError, match="not armed"):
+        session_parameters(config(project, "pi", workspace_edit=editor_rules(project)))
 
 
 def test_embedded_workspace_edit_instructions_have_one_file_access_rule() -> None:
@@ -417,6 +435,7 @@ def test_the_bundled_adapter_binary_has_its_own_checked_floor(
         config(
             project,
             "claude",
+            server=True,
             command=[str(tmp_path / "claude-agent-acp")],
             workspace_edit={},
         )
@@ -503,3 +522,109 @@ def test_real_adapter_forwards_the_workspace_edit_flags(
     assert set(mcp["mcpServers"]) == {"clauz3"}
     assert "--protected-snapshot" in mcp["mcpServers"]["clauz3"]["args"]
     assert "--strict-mcp-config" in argv
+
+
+def test_operator_library_changes_rebaseline_the_workspace(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+
+    from clauz3.sessions.chat import SessionManager
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    sessions = SessionManager(FastAPI(), config(project, server=True))
+    before = sessions.protected_flag()
+    assert before[0] == "--protected-snapshot"
+    (project / "Justfile").write_text("operator change\n")
+    sessions.rebaseline()
+    after = sessions.protected_flag()
+    assert after != before
+    from clauz3.sessions.protected import Snapshot, changes
+
+    assert changes(Snapshot.from_json(Path(after[1]).read_text())) == []
+    # A server started without --workspace-edit arms nothing and offers nothing.
+    plain = SessionManager(FastAPI(), config(project))
+    assert plain.protected_flag() == [] and not plain.edit_available()
+
+
+def test_ui_without_the_server_flag_greys_out_workspace_edit(project: Path) -> None:
+    inventory = Conversation(config(project)).provider_inventory
+    support: Any = next(p for p in inventory if p["id"] == "claude")["workspaceEdit"]
+    assert support["available"] is False
+    assert "--workspace-edit" in support["reason"]
+    served = Conversation(config(project, server=True)).provider_inventory
+    support = next(p for p in served if p["id"] == "claude")["workspaceEdit"]
+    assert support["available"] is True
+
+
+def test_ui_starts_a_claude_workspace_edit_conversation_end_to_end(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = tmp_path / "session-params.json"
+    binary = tmp_path / "claude"
+    binary.write_text(PROBE)
+    binary.chmod(0o700)
+    monkeypatch.setenv("CLAUZ3_FIXTURE_SESSION_PARAMS", str(record))
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CLAUDE_CODE_EXECUTABLE", str(binary))
+    monkeypatch.setenv("PATH", os.pathsep.join([".", os.environ["PATH"]]))
+    cfg = config(project, "claude", server=True, command=[sys.executable, str(FIXTURE)])
+    app = create_approval_app(
+        auth_token="submit", decision_token="decide", chat_config=cfg
+    )
+    with _client(app) as client:
+        client.get("/ui/login?key=decide")
+        with client.websocket_connect(
+            "ws://127.0.0.1/api/chat/acp", headers={"Origin": "http://127.0.0.1"}
+        ) as ws:
+            _state(ws, workspaceEdit=False, sessionId="fixture")
+            ws.send_json(
+                {
+                    "method": "clauz3/new",
+                    "params": {"agent": "claude", "workspaceEdit": "yes"},
+                }
+            )
+            assert "true or false" in _state(ws, notice=True)["notice"]
+            ws.send_json(
+                {
+                    "method": "clauz3/new",
+                    "params": {"agent": "claude", "workspaceEdit": True},
+                }
+            )
+            _state(ws, workspaceEdit=True, sessionId="fixture")
+            for _ in range(100):
+                if record.exists() and "Read" in record.read_text():
+                    break
+                ws.receive_json()
+    params = json.loads(record.read_text())
+    options = params["_meta"]["claudeCode"]["options"]
+    assert options["tools"] == ["Read", "Edit", "Write"]
+    assert "restricted" in options["extraArgs"]
+    assert options["settings"]["permissions"]["deny"] == claude_deny_rules(project)
+    assert "--protected-snapshot" in params["mcpServers"][0]["args"]
+    # The adapter runs the binary the probe checked, on a PATH without the
+    # project.
+    assert params["_env"]["CLAUDE_CODE_EXECUTABLE"] == str(binary)
+    assert "." not in params["_env"]["PATH"].split(os.pathsep)
+
+
+def test_a_saved_workspace_edit_conversation_cannot_start_unrestricted(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+
+    from clauz3.sessions.chat import SessionManager
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    sessions = SessionManager(FastAPI(), config(project, "pi", unrestricted=True))
+    saved = {"id": "x", "state": {"agent": "pi", "workspaceEdit": True}, "history": []}
+    selected = sessions.selected_config(saved)
+    assert "--unrestricted" in selected.startup_error
+
+
+def test_ui_refuses_workspace_edit_with_unrestricted(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(project)
+    assert main(["ui", "--workspace-edit", "--unrestricted", "--no-browser"]) == 2
+    assert "different tiers" in capsys.readouterr().err

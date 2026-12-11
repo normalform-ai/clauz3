@@ -434,12 +434,13 @@ def test_start_pi_hands_its_session_the_editor_rules_and_an_armed_backstop(
     assert main(["start", "pi", "--no-browser", "--workspace-edit"]) == 0
     config, armed = seen["config"], seen["armed"]
     assert config["agent"] == "pi"
-    # The launcher hands the tier; the conversation computes the rules and
-    # arms its bridge when the agent starts.
+    # The launcher hands the tier and the server's snapshot on the bridge;
+    # the conversation computes the editor rules when the agent starts.
     assert config["workspace_edit"] == {}
-    assert "--protected-snapshot" not in config["bridge"]
+    assert config["workspace_edit_available"] is True
+    assert "--protected-snapshot" in config["bridge"]
     assert armed["workspace_edit"]["dirs"] == editor_rules(project)["dirs"]
-    assert "--protected-snapshot" in armed["bridge"]
+    assert armed["bridge"] == config["bridge"]
     assert armed["runner_env"]["PYTHONDONTWRITEBYTECODE"] == "1"
     assert "phase: refused" in seen["run"]
     assert "changed: Justfile" in seen["run"]

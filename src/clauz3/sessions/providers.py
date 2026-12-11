@@ -145,7 +145,9 @@ WORKSPACE_EDIT_UNSUPPORTED = {
 }
 
 
-def workspace_edit_support(name: str, unrestricted: bool) -> dict[str, object]:
+def workspace_edit_support(
+    name: str, unrestricted: bool, *, server: bool = True
+) -> dict[str, object]:
     """Whether a new conversation with ``name`` may use workspace edit, and why not.
 
     >>> workspace_edit_support("claude", False)["available"]
@@ -169,16 +171,22 @@ def workspace_edit_support(name: str, unrestricted: bool) -> dict[str, object]:
             "This workspace runs with --unrestricted; workspace edit is a "
             "confined tier. Restart without --unrestricted to use it."
         )
+    if not reason and not server:
+        reason = (
+            "This workspace was not started with workspace edit. Restart it "
+            "with `clauz3 ui --workspace-edit` in this project, so every "
+            "conversation's runs are checked against protected paths."
+        )
     return {"available": not reason, "reason": reason, "docs": WORKSPACE_EDIT_DOCS}
 
 
-def check_workspace_edit(name: str, unrestricted: bool) -> None:
-    support = workspace_edit_support(name, unrestricted)
+def check_workspace_edit(name: str, unrestricted: bool, *, server: bool = True) -> None:
+    support = workspace_edit_support(name, unrestricted, server=server)
     if not support["available"]:
         raise ValueError(f"Workspace edit is unavailable: {support['reason']}")
 
 
-def inventory(unrestricted: bool) -> list[dict[str, object]]:
+def inventory(unrestricted: bool, *, server: bool = True) -> list[dict[str, object]]:
     return [
         {
             "id": p.name,
@@ -192,7 +200,9 @@ def inventory(unrestricted: bool) -> list[dict[str, object]]:
             if not p.restricted and not unrestricted
             else "",
             "install": p.install,
-            "workspaceEdit": workspace_edit_support(p.name, unrestricted),
+            "workspaceEdit": workspace_edit_support(
+                p.name, unrestricted, server=server
+            ),
         }
         for p in PROVIDERS.values()
     ]

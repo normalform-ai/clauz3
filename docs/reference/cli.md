@@ -474,28 +474,25 @@ yet (see the [design](../todos/workspace-edit.md)). `--workspace-edit` cannot
 be combined with `--unrestricted`. The walkthrough is in
 [Let the agent edit project files](../how-to/workspace-edit.md).
 
-**In the browser workspace** each conversation chooses its tier before its
-first message with the **Workspace edit** switch beside the agent picker
-(`clauz3 ui --workspace-edit` turns it on by default). For an agent without
-the tier, the switch is greyed out with a link to this section. A
-workspace-edit conversation shows the badge *Workspace edit · Read/Edit/Write
-inside the project; protected paths blocked*. When its agent starts, the
-workspace does what `clauz3 start --workspace-edit` does: refuses a runtime
-inside the project, snapshots the protected paths and hands the snapshot to
-the bridge, and for Claude runs the same tool-surface probe against the
-binary the `claude-agent-acp` adapter will run (pinned with
-`CLAUDE_CODE_EXECUTABLE`). The probe runs that binary with the CLI flags
-`clauz3 start` uses; the live session reaches it through the adapter, which
-turns the session's options (`tools`, the deny rules in `settings`,
-`--restricted`) into the same flags. That forwarding is the reviewed,
-pinned adapter release's (`claude-agent-acp` 0.89.1); the probe does not
-observe it, so CI pins it instead: a test runs the real adapter against a
-binary that records how it is started and checks it receives `--restricted`,
-`--tools Read,Edit,Write`, the deny rules and the armed bridge. The adapter's
-bundled Claude must be 2.1.293 or newer, the version CI checks the deny rules
-against; a `CLAUDE_CODE_EXECUTABLE` you set yourself needs 2.1.325, as
-`clauz3 start` does. The first snapshot is saved with the
-conversation; resuming it refuses protected changes made since it started.
+**In the browser workspace**, start the server with `clauz3 ui
+--workspace-edit`. It snapshots the protected paths once, and every bridge it
+issues in that project, for every conversation and chat bridge, restricted or
+not, refuses runs after a protected change: a conversation in another tier
+cannot run against trusted code an editing conversation changed. Each
+conversation then chooses its tier before its first message with the
+**Workspace edit** switch beside the agent picker (on by default). Without the
+server flag, in another workspace you switch to, or for an agent without the
+tier, the switch is greyed out with a link to this section. A workspace-edit
+conversation shows the badge *Workspace edit · Read/Edit/Write inside the
+project; protected paths blocked*. When its agent starts, the workspace does
+what `clauz3 start --workspace-edit` does: refuses a runtime inside the
+project, checks the snapshot, and for Claude runs the same tool-surface probe
+against the binary the `claude-agent-acp` adapter will run (pinned with
+`CLAUDE_CODE_EXECUTABLE`). The snapshot is saved with the conversation;
+resuming it refuses protected changes made since it started. Installing or
+removing libraries from the browser takes a new baseline for conversations
+started afterwards; conversations started before refuse their next run and
+must be restarted.
 A conversation keeps its tier; start a new one to change it.
 
 **Embedded hosts** receive the workspace-edit spec: `tools` is
