@@ -1586,13 +1586,27 @@ class SessionManager:
         New bridges get it; a conversation armed before keeps its snapshot,
         so its next run is refused and it must be restarted.
         """
-        from clauz3.sessions.protected import take_snapshot
+        from clauz3.sessions.protected import Snapshot, changes, take_snapshot
 
         if self.protected_file is None or not self.edit_available():
             return
         if self.protected_directory is None:
             self.protected_directory = tempfile.TemporaryDirectory(
                 prefix="clauz3-protected-"
+            )
+        # Only the library change itself is adopted: anything else that
+        # changed since the last baseline keeps it.
+        previous = Snapshot.from_json(Path(self.protected_file).read_text())
+        stray = [
+            change
+            for change in changes(previous)
+            if change.split(": ", 1)[-1].split("/", 1)[0] not in {".clauz3", "cz3tools"}
+        ]
+        if stray:
+            raise ValueError(
+                "Protected paths outside the libraries changed during the "
+                "library change: " + ", ".join(stray[:10]) + ". The baseline "
+                "was kept; review them and restart clauz3 ui."
             )
         snapshot = take_snapshot(
             Path(self.config.cwd), tuple(self.config.protected_extra)

@@ -482,3 +482,44 @@ def test_editor_rules_cover_the_targets_of_file_symlinks(tmp_path: Path) -> None
     rules = editor_rules(project)
     assert "src/x/effects.py" in rules["files"]
     assert "src/app.py" in rules["files"]
+
+
+def test_editor_rules_follow_the_snapshot_for_link_targets(tmp_path: Path) -> None:
+    from clauz3.sessions.protected import editor_rules
+
+    project = (tmp_path / "project").resolve()
+    (project / "src" / "data").mkdir(parents=True)
+    # A dangling protected link: its target could be created.
+    (project / "main.py").symlink_to(project / "src" / "app.py")
+    # A generic top-level link to a non-package folder is not followed by
+    # the snapshot, so the editor does not protect its target either.
+    (project / "data").symlink_to(project / "src" / "data")
+    rules = editor_rules(project)
+    assert "src/app.py" in rules["files"]
+    assert "src/data" not in rules["dirs"]
+
+
+def test_restricted_pi_is_required_for_workspace_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path))
+
+    async def check() -> None:
+        adapter = NativeAdapter("pi", "unused")
+        try:
+            params: dict[str, Any] = {
+                "cwd": str(tmp_path),
+                "_meta": {
+                    "clauz3": {
+                        "unrestricted": True,
+                        "workspace_edit": {"dirs": [], "files": []},
+                    }
+                },
+            }
+            with pytest.raises(ValueError, match="needs restricted Pi"):
+                await adapter.start(params, resume=False)
+            assert adapter.process is None
+        finally:
+            await adapter.close()
+
+    asyncio.run(check())

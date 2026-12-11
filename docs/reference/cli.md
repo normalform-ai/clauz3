@@ -480,7 +480,9 @@ issues in that project, for every conversation and chat bridge, restricted or
 not, refuses runs after a protected change: a conversation in another tier
 cannot run against trusted code an editing conversation changed. Each
 conversation then chooses its tier before its first message with the
-**Workspace edit** switch beside the agent picker (on by default). Without the
+**Workspace edit** switch beside the agent picker (on for the first
+conversation; New keeps the current conversation's tier where it is still
+offered). Without the
 server flag, in another workspace you switch to, or for an agent without the
 tier, the switch is greyed out with a link to this section. A workspace-edit
 conversation shows the badge *Workspace edit · Read/Edit/Write inside the

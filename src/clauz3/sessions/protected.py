@@ -212,14 +212,21 @@ def editor_rules(
         parts = path.casefold().split("/")
         return any("/".join(parts[:n]) in folders for n in range(1, len(parts) + 1))
 
+    snapshot_keys = list(snapshot.entries) if snapshot else []
     for path, fingerprint in (snapshot.entries if snapshot else {}).items():
         if not covered(path):
             (dirs if fingerprint == "dir" else files).append(path)
         if fingerprint.startswith("link:"):
             # What a protected link points to inside the project: editing it
-            # changes what imports through the link load.
+            # changes what imports through the link load. A folder counts
+            # only where the snapshot followed the link (as it does under
+            # protected paths and for packages), so the editor matches it;
+            # a file or a missing target (it could be created) always counts.
             target = (project / path).resolve()
-            if target.exists() and target.is_relative_to(project.resolve()):
+            followed = any(key.startswith(f"{path}/") for key in snapshot_keys)
+            if target.is_relative_to(project.resolve()) and (
+                not target.is_dir() or followed
+            ):
                 relative = target.relative_to(project.resolve()).as_posix()
                 if not covered(relative):
                     (dirs if target.is_dir() else files).append(relative)
