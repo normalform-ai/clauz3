@@ -404,6 +404,15 @@ def _variables(term: Term) -> set[str]:
     return set()
 
 
+def _shown(names: set[str]) -> list[str]:
+    """Variable names for an error message, with anonymous ones shown as ``_``.
+
+    >>> _shown({"Y", "_#2"})
+    ['Y', '_']
+    """
+    return sorted("_" if name.startswith("_#") else name for name in names)
+
+
 def _atom_variables(atoms: tuple[Atom, ...]) -> set[str]:
     return {name for atom in atoms for arg in atom.args for name in _variables(arg)}
 
@@ -442,7 +451,7 @@ def _check(program: RuleProgram) -> None:
         unbound = _atom_variables((head,)) - _atom_variables(derivation.body)
         if unbound:
             raise RuleSyntaxError(
-                f"rule for {head.relation}: {sorted(unbound)} not in its body"
+                f"rule for {head.relation}: {_shown(unbound)} not in its body"
             )
     defined = set(arity)
 
@@ -473,7 +482,7 @@ def _check(program: RuleProgram) -> None:
                 unbound = _variables(arg) - bound
                 if unbound:
                     raise RuleSyntaxError(
-                        f"{where}: {sorted(unbound)} not bound by a user relation"
+                        f"{where}: {_shown(unbound)} not bound by a user relation"
                     )
                 for set_term in _set_terms(arg):
                     check_atoms(set_term.body, where)

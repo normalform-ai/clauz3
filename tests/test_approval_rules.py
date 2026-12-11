@@ -274,6 +274,25 @@ def test_load_missing_rules_file(tmp_path: Path) -> None:
         load_approval_policy(tmp_path / "absent.rules")
 
 
+def test_cli_policy_compile_warns_about_rules_with_no_solutions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "p.rules"
+    path.write_text(
+        'use t = m.\nb("x").\nq(X) :- b(X), b("y").\n'
+        "deny d :- q(A), not proves(t.f(A)).\n"
+    )
+    assert main(["policy-compile", str(path)]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["rules"] == []
+    assert "deny d has no solutions" in captured.err
+
+
+def test_anonymous_variables_are_shown_as_underscore() -> None:
+    with pytest.raises(RuleSyntaxError, match=r"\['_'\] not in its body"):
+        parse_rules("c(1). foo(_) :- c(X).")
+
+
 def test_cli_policy_compile_prints_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["policy-compile", str(TENNIS / "approval.rules")]) == 0
     compiled = json.loads(capsys.readouterr().out)
@@ -285,8 +304,9 @@ def test_cli_policy_compile_prints_json(capsys: pytest.CaptureFixture[str]) -> N
     [
         ("permit p :- proves(t.f(X)).", "not bound"),
         (None, "not found"),
+        ("permit p :- proves(t.class(1)).", "not a valid expression"),
     ],
-    ids=["bad-rule", "missing"],
+    ids=["bad-rule", "missing", "invalid-clause"],
 )
 def test_cli_policy_compile_errors(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str | None, error: str

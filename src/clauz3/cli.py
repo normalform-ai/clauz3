@@ -28,6 +28,7 @@ from clauz3.approvals.client import (
 from clauz3.approvals.decisions import UnknownDecisionError
 from clauz3.approvals.policy import (
     ApprovalPolicyError,
+    approval_policy_from_dict,
     evaluate_policy,
     load_approval_policy,
 )
@@ -37,7 +38,7 @@ from clauz3.approvals.receipts import (
     ReceiptError,
     generate_keypair,
 )
-from clauz3.approvals.rules import compile_rules
+from clauz3.approvals.rules import compile_program, parse_rules
 from clauz3.approvals.service import serve_approval_service
 from clauz3.config import ConfigError, configure_repo
 from clauz3.credentials import (
@@ -1232,10 +1233,21 @@ def _policy_compile(args: argparse.Namespace) -> int:
         print(f"error: rules not found: {args.rules}", file=sys.stderr)
         return 2
     try:
-        compiled = compile_rules(args.rules.read_text())
+        program = parse_rules(args.rules.read_text())
+        compiled = compile_program(program)
+        # Check the output exactly as policy-check and the service would load it.
+        policy = approval_policy_from_dict(compiled)
     except ApprovalPolicyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    kept = {rule.name.split("[")[0] for rule in policy.rules}
+    for rule in program.decisions:
+        if rule.name not in kept:
+            print(
+                f"warning: {rule.decision} {rule.name} has no solutions and "
+                "compiles to nothing",
+                file=sys.stderr,
+            )
     print(json.dumps(compiled, indent=2))
     return 0
 
