@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import Scope
 
+from clauz3.approvals.asker import asker_from_dict, describe_asker
 from clauz3.approvals.authority import (
     ApprovalAuthorizationError,
     ApprovedLayer,
@@ -341,6 +342,13 @@ def create_approval_app(
     # started; automatic rejections still apply.
     approvals_paused = False
     workspace_generation = 0
+    # Who asked for the current turn, as the session host attests it with its
+    # approver credential (POST /api/asker); stamped on each new request.
+    current_asker: dict[str, str] | None = None
+    # Bumped by every POST /api/asker. A request snapshots the asker and this
+    # generation before verification and fails with 409 if the host changed
+    # the asker meanwhile, so work is never attributed to a later turn.
+    asker_generation = 0
 
     def _list_requests_internal() -> list[dict[str, object]]:
         with condition:
@@ -429,6 +437,7 @@ def create_approval_app(
         def activate_workspace(project: Path, reset: bool) -> dict[str, str]:
             nonlocal profile, policy, workspace_project
             nonlocal authorized_layers, auth_token, workspace_generation
+            nonlocal current_asker, asker_generation
             next_policy = initial_policy if project == initial_project else None
             next_profile = (
                 None if next_policy else ProfileStore(profile_path, project=project)
@@ -440,6 +449,9 @@ def create_approval_app(
                     ).clear()
                 workspace_generation += 1
                 auth_token = secrets.token_urlsafe(32)
+                # A new project starts unattested, like its records and tokens.
+                current_asker = None
+                asker_generation += 1
                 profile, policy = next_profile, next_policy
                 workspace_project = project
                 authorized_layers = ()
@@ -605,6 +617,49 @@ def create_approval_app(
         with condition:
             return HTMLResponse(_render_index(records=records, order=order))
 
+    @app.post("/api/asker")
+    def set_asker(
+        payload: dict[str, object],
+        request: Request,
+        authorization: str | None = Header(default=None),
+        origin: str | None = Header(default=None),
+        session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
+    ) -> dict[str, object]:
+        """The session host attests who asked for the work that follows.
+
+        Only the approver credential may set it: the agent holds only the
+        submission token, so neither it nor its programs can claim an asker.
+        ``{"asker": null}`` clears it.
+        """
+        nonlocal current_asker, asker_generation
+        _check_origin(origin, request)
+        if decision_token is None:
+            # In the shared-token configuration the agent's submission token
+            # is also the approver credential, so it could claim any asker.
+            raise HTTPException(
+                status_code=403,
+                detail="setting the asker requires a distinct decision_token",
+            )
+        _check_approver(authorization, session, request.scope)
+        # The key is required: a missing or misspelled one must not clear
+        # attribution silently.
+        if set(payload) != {"asker"}:
+            raise HTTPException(
+                status_code=400, detail='body must be {"asker": <asker or null>}'
+            )
+        raw = payload["asker"]
+        try:
+            asker = None if raw is None else asker_from_dict(raw).record()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with condition:
+            # Only a change moves the generation: a host re-asserting the
+            # same asker (before each run) must not fail requests in flight.
+            if asker != current_asker:
+                current_asker = asker
+                asker_generation += 1
+        return {"asker": asker}
+
     @app.post("/requests")
     @app.post("/api/requests")
     def create_request(
@@ -617,6 +672,8 @@ def create_approval_app(
         with condition:
             _check_auth(authorization)
             generation = workspace_generation
+            request_asker = current_asker
+            request_asker_generation = asker_generation
             request_profile = profile
             request_policy = policy
             request_layers = authorized_layers
@@ -681,7 +738,16 @@ def create_approval_app(
         with condition:
             if generation != workspace_generation:
                 raise HTTPException(409, "Workspace changed during verification")
+            if request_asker_generation != asker_generation:
+                raise HTTPException(409, "Asker changed during verification")
             previous = records.get(request_id)
+            other_asker = (
+                previous is not None and previous.get("asker") != request_asker
+            )
+            if other_asker and previous is not None and not previous.get("approval"):
+                # A pending request belongs to the turn that asked for it: it
+                # never moves to a later asker or re-runs policy as them.
+                raise HTTPException(409, "request ID already belongs to another asker")
             if profile is not None and previous is not None:
                 fields = (
                     "program",
@@ -706,6 +772,12 @@ def create_approval_app(
                     raise HTTPException(
                         409, "verification context changed for a pending request"
                     )
+            if other_asker:
+                # Request IDs are program hashes, so another asker running the
+                # same program reuses a decided request's ID. That is their own
+                # new submission: nothing of the earlier decision carries over,
+                # and policy and remembered rules are consulted as them.
+                previous = None
             previous_approval = (
                 previous.get("approval") if previous is not None else None
             )
@@ -715,9 +787,13 @@ def create_approval_app(
                 "request_id": request_id,
                 "status": "pending",
             }
-            # Decision state belongs to the service, never to the submitter.
+            # Decision state belongs to the service, never to the submitter,
+            # and so does the asker: only the host attests it.
             record.pop("approval", None)
             record.pop("auto_decision", None)
+            record.pop("asker", None)
+            if request_asker is not None:
+                record["asker"] = dict(request_asker)
             record.pop("library_mock_declarations", None)
             if declarations is not None:
                 record["library_mock_declarations"] = declarations
@@ -813,6 +889,7 @@ def create_approval_app(
                             request_id=request_id,
                             request_payload=record,
                             decision=decision.decision,
+                            asker=request_asker,
                         )
                     record["approval"] = auto_approval
                     record["status"] = _status_for_decision(auto_approval)
@@ -875,6 +952,12 @@ def create_approval_app(
                     raise HTTPException(
                         status_code=409,
                         detail="request superseded by a different authorized layer",
+                    )
+                if records[request_id].get("asker") != request_asker:
+                    # Another asker's fresh submission of the same program
+                    # replaced this one: its decision is not this request's.
+                    raise HTTPException(
+                        status_code=409, detail="request superseded by another asker"
                     )
                 approval = (record if profile is not None else records[request_id]).get(
                     "approval"
@@ -1147,11 +1230,15 @@ def _decision_receipt(
     key = signing_key()
     if key is None:
         return f"local-{request_id}"
+    # The stored record's asker was set by the service (create_request drops
+    # any submitted one), so it is the attested asker.
+    asker = record.get("asker")
     return sign_approval_receipt(
         signing_key_b64=key,
         request_id=request_id,
         request_payload=record,
         decision=decision,
+        asker=asker if isinstance(asker, Mapping) else None,
     )
 
 
@@ -1228,6 +1315,7 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
       </div>
       <a class="request-link" href="/ui/requests/{escape(request_id)}">
         {escape(request_id)}</a>
+      {_render_asker(record.get("asker"))}
       <h3>Verified limits</h3><ul class="contract-list">{guarantees}</ul>
       {_render_notices(record)}
       {_render_mock_declarations(record.get("library_mock_declarations"))}
@@ -1244,6 +1332,13 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
         <pre>{escape(dumps(dict(record), indent=2, sort_keys=True))}</pre></details>
     </article>
     """
+
+
+def _render_asker(value: object) -> str:
+    """The host-attested asker, when the host set one."""
+    if not isinstance(value, Mapping):
+        return ""
+    return f'<p class="asker">Asked by {escape(describe_asker(value))}</p>'
 
 
 def _render_mock_declarations(value: object) -> str:

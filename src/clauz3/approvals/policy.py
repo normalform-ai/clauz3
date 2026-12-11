@@ -35,6 +35,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from clauz3.approvals.asker import ASKER_KINDS, asker_kind
 from clauz3.approvals.authority import ApprovedLayer, authorize_layer
 from clauz3.approvals.decisions import (
     AUTO_DECISIONS,
@@ -54,6 +55,7 @@ _CLAUSE_KEY = {
     Decision.AUTO_APPROVED: "when_proven",
     Decision.AUTO_REJECTED: "unless_proven",
 }
+_RULE_KEYS = {"name", "decision", "reason", "asker", *_CLAUSE_KEY.values()}
 
 
 class ApprovalPolicyError(Exception):
@@ -66,6 +68,10 @@ class Rule:
     decision: Decision  # one of AUTO_DECISIONS
     clauses: tuple[str, ...]  # contract expressions to test for entailment
     reason: str | None = None
+    # When set, the rule applies only to requests whose host-attested asker is
+    # one of these kinds (clauz3.approvals.asker). For a request without one, an
+    # approval rule never applies and a denial always does (_asker_applies).
+    askers: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -143,6 +149,10 @@ def evaluate_policy(
     so the request falls through to a human rather than being auto-approved past
     a block-list it might have broken.
 
+    ``request["asker"]``, which rules with ``asker`` select on, must be the
+    host-attested asker (clauz3.approvals.asker), never the submitter's
+    payload: the approval service drops a submitted one before calling this.
+
     The operator must configure ``authorized_layers`` independently of requests.
     An unauthorized selection raises ``ApprovalAuthorizationError`` before any
     layer is loaded; it must not fall through to a human approval.
@@ -161,7 +171,14 @@ def evaluate_policy(
 
     try:
         with _selected_layer_context(trusted_roots, import_roots):
-            return _evaluate_rules(policy, program, target, trusted_roots, import_roots)
+            return _evaluate_rules(
+                policy,
+                program,
+                target,
+                trusted_roots,
+                import_roots,
+                asker=asker_kind(request),
+            )
     except ProverConfigError as exc:
         print(
             f"approval policy: could not select trusted layer: {exc}", file=sys.stderr
@@ -175,11 +192,17 @@ def _evaluate_rules(
     target: str,
     trusted_roots: list[Path],
     import_roots: list[Path],
+    *,
+    asker: str | None = None,
 ) -> PolicyDecision | None:
     for wanted in (Decision.AUTO_REJECTED, Decision.AUTO_APPROVED):
         undetermined = False
         for rule in policy.rules:
             if rule.decision != wanted:
+                continue
+            if rule.askers is not None and not _asker_applies(
+                rule.askers, asker, deny=wanted is Decision.AUTO_REJECTED
+            ):
                 continue
             entailed = _entails_all(
                 program=program,
@@ -343,6 +366,13 @@ def _rule_from_dict(item: object) -> Rule:
     name = item.get("name")
     if not isinstance(name, str) or not name:
         raise ApprovalPolicyError("each rule must have a non-empty 'name'")
+    # A misspelled key that narrows a rule (such as 'askers') must not be
+    # ignored: the rule would then apply to every request.
+    unknown = set(item) - _RULE_KEYS
+    if unknown:
+        raise ApprovalPolicyError(
+            f"rule {name!r} has unknown keys: {', '.join(sorted(unknown))}"
+        )
     try:
         decision = parse_decision(item.get("decision"), allowed=AUTO_DECISIONS)
     except UnknownDecisionError as exc:
@@ -361,7 +391,46 @@ def _rule_from_dict(item: object) -> Rule:
         decision=decision,
         clauses=tuple(_clause(name, raw) for raw in raw_clauses),
         reason=reason,
+        askers=_askers(name, item.get("asker")),
     )
+
+
+def _asker_applies(askers: tuple[str, ...], asker: str | None, *, deny: bool) -> bool:
+    """Whether an asker-scoped rule applies to a request's attested asker kind.
+
+    An approval needs the asker attested and listed. A denial applies unless the
+    asker is attested and not listed, so an unattested request (one submitted
+    after the host cleared the asker) cannot slip past a deny rule: deny wins.
+
+    >>> [_asker_applies(("bot",), None, deny=deny) for deny in (False, True)]
+    [False, True]
+    >>> _asker_applies(("bot",), "owner", deny=True)
+    False
+    """
+    if asker is None:
+        return deny
+    return asker in askers
+
+
+def _askers(rule_name: str, value: object) -> tuple[str, ...] | None:
+    """A rule's ``asker``: one kind or a list of kinds, or absent for any request.
+
+    >>> _askers("r", ["member", "bot"]), _askers("r", "owner"), _askers("r", None)
+    (('member', 'bot'), ('owner',), None)
+    """
+    if value is None:
+        return None
+    kinds = [value] if isinstance(value, str) else value
+    if (
+        not isinstance(kinds, list)
+        or not kinds
+        or any(kind not in ASKER_KINDS for kind in kinds)
+    ):
+        raise ApprovalPolicyError(
+            f"rule {rule_name!r} 'asker' must be one or more of "
+            f"{', '.join(ASKER_KINDS)}"
+        )
+    return tuple(kinds)
 
 
 def _clause(rule_name: str, value: object) -> str:

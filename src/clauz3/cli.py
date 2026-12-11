@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from clauz3 import __version__, interp
 from clauz3 import decorators as decorators_mod
 from clauz3._vendor import deal_solver
+from clauz3.approvals.asker import ASKER_KINDS
 from clauz3.approvals.authority import ApprovalAuthorizationError, ApprovedLayer
 from clauz3.approvals.client import (
     APPROVAL_DECISION_TOKEN_ENV,
@@ -455,6 +456,12 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_trusted_root_args(policy_check)
     _add_import_root_args(policy_check)
     policy_check.add_argument("--target", default="main")
+    policy_check.add_argument(
+        "--asker",
+        choices=ASKER_KINDS,
+        default=None,
+        help="the host-attested asker kind, for rules that select on 'asker'",
+    )
     policy_check.add_argument(
         "--expect",
         choices=["auto_approved", "auto_rejected", "ask"],
@@ -1227,6 +1234,7 @@ def _policy_check(args: argparse.Namespace) -> int:
             "target": args.target,
             "trusted_roots": [str(path) for path in trusted_roots],
             "import_roots": [str(path) for path in import_roots],
+            **({"asker": {"kind": args.asker}} if args.asker else {}),
         }
         decision = evaluate_policy(
             policy, request, authorized_layers=(authorized_layer,)

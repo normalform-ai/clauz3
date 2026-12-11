@@ -430,6 +430,8 @@
         // A request may have several decisions over time. Only show its
         // immutable request details here; the profile lists the dated decisions.
         card.append(text("h3", "Saved approval request"));
+        const asker = window.clauz3DescribeAsker(event.record.asker);
+        if (asker) card.append(text("p", `Asked by ${asker}`, "asker"));
         const guarantees = window.clauz3RenderGuarantees(event.record);
         const source = text("details", "");
         source.append(

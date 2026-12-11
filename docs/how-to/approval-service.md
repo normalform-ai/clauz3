@@ -348,6 +348,78 @@ that is not approved, and cannot be remembered as a rule.
 The optional reason field is stored as `feedback` in the JSON response. It is
 user-authored decision text, not startup config.
 
+## Who asked (host-attested asker)
+
+A host that runs agents for several people (Orca's bots answer their owner,
+members in Slack or Linear, automations and other bots) can tell the service who
+asked for the work that follows. Only the approver credential sets it, so
+neither the agent (which holds the submission token) nor its programs can claim
+an asker. The service refuses `/api/asker` (403) unless it was started with a
+distinct `decision_token`, and the route is loopback-only for remote control:
+
+```bash
+curl -X POST "$SERVICE/api/asker" -H "Authorization: Bearer $DECISION_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"asker": {"kind": "member", "name": "Dana", "via": "Slack #ops"}}'
+```
+
+`kind` is one of `owner`, `member`, `automation` or `bot`; `name` and `via` are
+optional labels of at most 200 characters. `{"asker": null}` clears it. Every
+request submitted afterwards carries it as `asker` (an `asker` in the submitted
+payload is discarded), the card shows "Asked by Dana (member) via Slack #ops",
+and the signed receipt names it (`clauz3.approvals.receipts.receipt_asker`).
+
+A pending request keeps the asker it was submitted under. If the host changes
+the asker while a request is being verified, or a pending request is posted
+again under a different asker, the service answers 409 rather than attribute
+the work to the later turn or re-run policy as them. Request IDs are program
+hashes, so another asker running a program that was already decided reuses its
+ID: that is their own new submission, evaluated as them, and nothing of the
+earlier decision carries over.
+Re-attesting the same asker changes nothing, so a host may set it before every
+run. The body must be exactly `{"asker": ...}`; any other shape is refused
+(400) rather than read as clearing it.
+
+The asker is one value for the whole service, not bound to the submitter: any
+holder of the submission token that submits while an asker is set is stamped
+with it. So the host must make sure that only the turn it attested can submit:
+
+- run one turn at a time, and stop every process of the previous turn before
+  attesting the next one;
+- clear the asker (`{"asker": null}`) when the attested work ends, so a late
+  submission is unattested rather than stamped with whoever asked next.
+
+An agent with a shell can start a process that outlives its turn, so a host
+that gives its agent one cannot meet this. Orca's restricted bots can: their
+agent's only tools are the bridge's, Orca sets the asker just before it
+forwards each `run` and clears it when the run returns. Binding the asker to a
+per-turn submission credential, so a stale submitter is refused outright, is a
+follow-up.
+
+Policy rules can select on it with `asker`, one kind or a list. A rule with
+`asker` is skipped for any other attested asker. For a request whose asker was
+not attested, an asker-scoped `auto_approved` rule is skipped but an
+asker-scoped `auto_rejected` rule applies, so deny still wins. Skipped rules
+fall through to later ones, so an unscoped `auto_approved` rule can still match
+an unattested request. Scope every rule that should depend on who
+asked. A rule with an unknown key (such as a misspelled `askers`) is refused;
+policies that carried extra annotation keys on a rule must drop them.
+
+Remembered decisions (approval profiles) are keyed by the contract, not the
+asker: "always allow" on a bot's request also allows the same contract when a
+member asks later, and the receipt then names the member. Remember decisions
+only for contracts any asker may run. Try a rule with
+`clauz3 policy-check --asker member`:
+
+```json
+{
+  "name": "members: one internal email",
+  "decision": "auto_approved",
+  "asker": ["member"],
+  "when_proven": ["pol.only(['bob@example.com'])", "pol.at_most(1)"]
+}
+```
+
 ## REST and UI routes
 
 | Route | Method | Purpose |
@@ -358,6 +430,7 @@ user-authored decision text, not startup config.
 | `/requests` or `/api/requests` | `GET` | List recorded requests. |
 | `/requests/{request_id}` or `/api/requests/{request_id}` | `GET` | Fetch one recorded request. |
 | `/requests/{request_id}/decision` or `/api/requests/{request_id}/decision` | `POST` | Record the user decision. Needs the approver token or session. |
+| `/api/asker` | `POST` | The host attests who asked for the work that follows (see [Who asked](#who-asked-host-attested-asker)). Needs the approver token or session. |
 | `/ui/requests/{request_id}` | `GET` | Browser detail view for one request. Needs an approver session. |
 | `/ui/login?key=<approver-token>` | `GET` | Exchange the approver token for a browser session cookie. |
 

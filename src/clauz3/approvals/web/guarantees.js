@@ -1,3 +1,15 @@
+/* "Dana (member) via Slack #ops" for a host-attested asker, or null: the same
+   text as clauz3.approvals.asker.describe_asker. */
+window.clauz3DescribeAsker = (asker) => {
+  const kinds = ["owner", "member", "automation", "bot"];
+  if (asker === null || typeof asker !== "object" || !kinds.includes(asker.kind))
+    return null;
+  const who = typeof asker.name === "string" && asker.name
+    ? `${asker.name} (${asker.kind})`
+    : asker.kind;
+  return typeof asker.via === "string" && asker.via ? `${who} via ${asker.via}` : who;
+};
+
 /* Render historical, independently verified identity as inert text. */
 window.clauz3RenderGuarantees = (record) => {
   const text = (tag, value, cls) => {
