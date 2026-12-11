@@ -745,3 +745,11 @@ def test_more_build_files_are_protected(project: Path, name: str) -> None:
     snapshot = take_snapshot(project)
     (project / name).write_text("x")
     assert changes(snapshot) == [f"added: {name}"]
+
+
+def test_top_level_module_links_are_keyed_by_their_real_path(project: Path) -> None:
+    (project / "src" / "impl.py").write_text("X = 1\n")
+    (project / "foo.py").symlink_to(project / "src" / "impl.py")
+    snapshot = take_snapshot(project)
+    assert "src/impl.py" in snapshot.entries
+    assert protected.protected_findings(snapshot, ["src/impl.py"]) == []

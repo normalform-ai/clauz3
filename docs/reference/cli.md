@@ -538,7 +538,7 @@ was added, removed or changed:
 | `.git/config`, `.git/config.worktree`, `.git/hooks/`, `.git/info/`, a `.git` file, a `core.hooksPath` folder and every git configuration file (`[include]` target) inside the project, `.gitmodules` | git runs hooks and filters with your authority |
 | `--policy` files and `--skills-dir` folders inside the project | they control approval and the agent's instructions |
 | `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.pi/`, `.gemini/`, `.cursor/`, `.vscode/`, `.devcontainer/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` | agent runtimes and editors load hooks, MCP servers, tasks and instructions from them |
-| `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `uv.toml`, `package.json`, `Dockerfile`, `Taskfile.yml`, `Rakefile`, `Cargo.toml`, `build.rs`, `.mise.toml`, `setup.py`, `setup.cfg`, `tox.ini`, `noxfile.py`, `conftest.py`, `.pre-commit-config.yaml`, `.envrc` | run later by people or CI with more authority |
+| `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `uv.toml`, `package.json`, `Dockerfile`, `Taskfile.yml`, `Rakefile`, `Cargo.toml`, `build.rs`, `.mise.toml`, `mise.toml`, `.tool-versions`, `Taskfile.yaml`, `Taskfile.dist.yml`, `Containerfile`, `compose.yaml`, `docker-compose.yml`, `.npmrc`, `setup.py`, `setup.cfg`, `tox.ini`, `noxfile.py`, `conftest.py`, `.pre-commit-config.yaml`, `.envrc` | run later by people or CI with more authority |
 
 **The runtime must live outside the project.** The agent may edit anything
 unprotected inside the project, so a workspace-edit session refuses to start

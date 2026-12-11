@@ -722,3 +722,19 @@ def test_a_rebaseline_never_adopts_changes_outside_the_libraries(
     with pytest.raises(ValueError, match="changed: Justfile"):
         sessions.rebaseline()
     assert sessions.protected_flag() == before
+
+
+def test_a_legacy_tools_library_change_is_adopted(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+
+    from clauz3.sessions.chat import SessionManager
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    (project / "tools" / "acme").mkdir(parents=True)
+    sessions = SessionManager(FastAPI(), config(project, server=True))
+    before = sessions.protected_flag()
+    (project / "tools" / "acme" / "effects.py").write_text("")
+    sessions.rebaseline()
+    assert sessions.protected_flag() != before

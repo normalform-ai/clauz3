@@ -1600,7 +1600,8 @@ class SessionManager:
         stray = [
             change
             for change in changes(previous)
-            if change.split(": ", 1)[-1].split("/", 1)[0] not in {".clauz3", "cz3tools"}
+            if change.split(": ", 1)[-1].split("/", 1)[0]
+            not in {".clauz3", "cz3tools", "tools"}
         ]
         if stray:
             raise ValueError(

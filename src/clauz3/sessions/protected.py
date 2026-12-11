@@ -86,6 +86,14 @@ PROTECTED_FILES = (
     "package.json",
     "Dockerfile",
     "Taskfile.yml",
+    "Taskfile.yaml",
+    "Taskfile.dist.yml",
+    "Containerfile",
+    "compose.yaml",
+    "docker-compose.yml",
+    "mise.toml",
+    ".tool-versions",
+    ".npmrc",
     "Rakefile",
     "Cargo.toml",
     "build.rs",
@@ -289,7 +297,7 @@ def take_snapshot(project: Path, extra: Iterable[str] = ()) -> Snapshot:
             package = target.is_dir() and any(
                 child.name.split(".", 1)[0] == "__init__" for child in _listing(target)
             )
-            visit(path, relative, follow=package)
+            visit(path, relative, follow=package or target.is_file())
         else:
             visit(path, relative, follow=False)
     links: dict[str, str] = {}

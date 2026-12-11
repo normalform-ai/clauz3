@@ -111,7 +111,7 @@ function readText(path, requested) {
   // Refuse rather than replace bytes that are not UTF-8: an edit writes the
   // whole text back and would corrupt them.
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     throw new WorkspacePathError(`${requested} is not UTF-8 text.`);
   }
