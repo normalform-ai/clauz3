@@ -144,6 +144,30 @@ def test_anonymous_variables_are_distinct() -> None:
     ]
 
 
+def test_anonymous_variables_never_alias_a_named_variable() -> None:
+    """Review finding: ``_`` once became ``_1``, so a user's ``_1`` joined with
+    it, the deny body had no solutions, and the deny rule vanished."""
+    compiled = _rules(
+        """
+        member("club", "ceo@x").
+        blocked("ceo@x").
+        deny d :- member(_, _1), blocked(_1), not proves(t.never_email(_1)).
+        """
+    )
+    assert compiled == [
+        {
+            "name": "d",
+            "decision": "auto_rejected",
+            "unless_proven": ["t.never_email('ceo@x')"],
+        }
+    ]
+
+
+def test_errors_report_the_line() -> None:
+    with pytest.raises(RuleSyntaxError, match="line 4: unexpected"):
+        parse_rules('use t = m.\n% a comment\nc("a").\nc(1) ?')
+
+
 def test_a_budget_fact_feeds_a_contract_argument() -> None:
     compiled = _rules("budget(40). permit p :- budget(B), proves(t.max_price(B)).")
     assert compiled[0]["when_proven"] == ["t.max_price(40)"]
@@ -211,6 +235,11 @@ def test_imports_become_the_policy_import_map() -> None:
         ("c(1)", "unexpected end"),
         ("c(1) d(2).", "expected '.'"),
         ("not(1).", "unexpected 'not'"),
+        ('Contact("x").', "unexpected 'Contact'"),
+        (
+            "c(1). permit p :- c(A), proves(t.f({A | c(A)})).",
+            "reuses a variable",
+        ),
     ],
 )
 def test_static_errors(text: str, message: str) -> None:
@@ -232,6 +261,12 @@ def test_load_approval_policy_reads_rules_by_suffix() -> None:
         "deny_blocked_recipients",
         "auto_pass_internal",
     ]
+
+
+def test_rules_suffix_is_case_insensitive(tmp_path: Path) -> None:
+    path = tmp_path / "policy.RULES"
+    path.write_text((EMAIL / "approval.rules").read_text())
+    assert len(load_approval_policy(path).rules) == 2
 
 
 def test_load_missing_rules_file(tmp_path: Path) -> None:

@@ -129,9 +129,12 @@ simple     ::= const | VAR
 const      ::= STRING | NUMBER
 ```
 
-`VAR` starts with an upper-case letter or `_` (the Prolog convention);
-`relation`, `ALIAS` and `NAME` start lower-case. `%` begins a comment. The
-optional string after a decision's name is its reason, shown to the user.
+`VAR` starts with an upper-case letter or `_` (the Prolog convention), and a
+bare `_` is anonymous: each occurrence is a distinct variable. `relation`,
+`ALIAS` and `NAME` start lower-case. In a string, a backslash takes the next
+character literally (`\"`, `\\`); there are no other escapes. `%` begins a
+comment. The optional string after a decision's name is its reason, shown to
+the user.
 
 ### Static rules
 
@@ -144,7 +147,9 @@ seen.
    one contract literal, so no rule can permit unconditionally.
 2. **Range restriction (safety).** Every variable in a contract argument
    occurs in a user atom of the same body. Every variable in a derivation's head
-   occurs in its body. A set term's variable occurs in its own body.
+   occurs in its body. A set term's variable occurs in its own body and is not
+   already bound by the rule body, so `{A | contact(A)}` always means the whole
+   set.
 3. **Defined, consistent relations.** Every relation used has at least one
    fact or derivation, and is always used with the same arity. Facts are
    ground.
@@ -221,6 +226,11 @@ Compilation grounds each decision rule against `M`.
 
   This is why a deny body has exactly one `not proves`: with two,
   `¬proves(φ) ∧ ¬proves(ψ)` is not a single entailment test.
+- One `unless_proven` rule is one prover call. The price is precision under
+  failure: if one instance is provably not entailed and another makes the
+  prover error, the per-instance definition gives Deny but the single call is
+  undetermined and gives Ask. Both are fail-closed. Compiling a deny per
+  instance would restore the exact reading at one prover call per instance.
 - A rule with no solutions compiles to nothing. For a permit this is the
   empty disjunction; for a deny, the empty conjunction is trivially entailed,
   so the rule never fires.

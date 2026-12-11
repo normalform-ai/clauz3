@@ -103,7 +103,7 @@ def load_approval_policy(path: Path) -> ApprovalPolicy:
     # Imported here because the rule language builds on this module.
     from clauz3.approvals.rules import RULES_SUFFIX, load_rule_policy
 
-    if path.suffix == RULES_SUFFIX:
+    if path.suffix.lower() == RULES_SUFFIX:
         return load_rule_policy(path)
     try:
         raw = json.loads(path.read_text())

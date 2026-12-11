@@ -160,15 +160,16 @@ def _tokens(text: str) -> list[_Token]:
     """
     tokens: list[_Token] = []
     position = 0
+    line = 1
     while position < len(text):
         match = _TOKEN.match(text, position)
-        line = text.count("\n", 0, position) + 1
         if match is None:
             raise RuleSyntaxError(f"line {line}: unexpected {text[position]!r}")
         kind = match.lastgroup
         assert kind is not None
         if kind != "space":
             tokens.append(_Token(kind, match.group(), line))
+        line += match.group().count("\n")
         position = match.end()
     return tokens
 
@@ -298,7 +299,7 @@ class _Parser:
 
     def _atom(self) -> Atom:
         token = self._name()
-        if token.text in _KEYWORDS:
+        if token.text in _KEYWORDS or _is_variable(token.text):
             raise RuleSyntaxError(f"line {token.line}: unexpected {token.text!r}")
         return Atom(token.text, self._args())
 
@@ -328,8 +329,9 @@ class _Parser:
             return float(token.text) if "." in token.text else int(token.text)
         if token.text == "_":
             # Each anonymous variable is distinct, as in Prolog.
+            # ``#`` cannot occur in a lexed name, so no user variable collides.
             self._anonymous += 1
-            return Var(f"_{self._anonymous}")
+            return Var(f"_#{self._anonymous}")
         if token.kind == "name" and _is_variable(token.text):
             return Var(token.text)
         if token.text == "[":
@@ -365,7 +367,8 @@ def _is_variable(name: str) -> bool:
 
 
 def _string(token: _Token) -> str:
-    r"""Decode a double-quoted string with backslash escapes.
+    r"""Decode a double-quoted string: a backslash takes the next character
+    literally, so ``\"`` is a quote and ``\\`` a backslash (``\n`` is ``n``).
 
     >>> _string(_Token("string", '"a\\"b"', 1))
     'a"b'
@@ -474,6 +477,11 @@ def _check(program: RuleProgram) -> None:
                     )
                 for set_term in _set_terms(arg):
                     check_atoms(set_term.body, where)
+                    if set_term.var.name in bound:
+                        raise RuleSyntaxError(
+                            f"{where}: {{{set_term.var.name} | ...}} reuses a "
+                            "variable the rule body already binds"
+                        )
                     if set_term.var.name not in _atom_variables(set_term.body):
                         raise RuleSyntaxError(
                             f"{where}: {{{set_term.var.name} | ...}} must use "
