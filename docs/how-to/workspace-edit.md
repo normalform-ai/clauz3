@@ -11,7 +11,12 @@ clauz3 start claude --workspace-edit
 clauz3 start pi --workspace-edit
 ```
 
-Supported agents: Claude Code and Pi, in `clauz3 start`. Codex and
+In the browser workspace, start it with `clauz3 ui --workspace-edit` and turn
+on **Workspace edit** beside the agent picker before the first message; the conversation then shows a
+*Workspace edit* badge. The switch is greyed out, with a link explaining why,
+for agents that cannot be confined.
+
+Supported agents: Claude Code and Pi, in `clauz3 start` and `clauz3 ui`. Codex and
 Antigravity are not supported yet, because their tool surface cannot be
 confined; see the [design notes](../todos/workspace-edit.md).
 

@@ -98,8 +98,16 @@ class ChatConfig(BaseModel):
     tutorial: bool = False
     agent: str = "claude"
     unrestricted: bool = False
-    # A workspace-edit Pi session's protected-path rules for its editor.
+    # Workspace edit: the protected-path rules for the agent's editor (Pi's
+    # Clauz3-owned editor, Claude's deny rules), or None for restricted. A
+    # server default for new conversations; each conversation keeps its own.
     workspace_edit: dict[str, list[str]] | None = None
+    # Project-relative --policy and --skills-dir paths that are protected too.
+    protected_extra: list[str] = []
+    # Whether this server offers workspace edit (clauz3 ui/start --workspace-edit):
+    # then every bridge it issues carries the project's protected-path
+    # snapshot, so no conversation in the workspace runs unchecked.
+    workspace_edit_available: bool = False
     select_provider: bool = False
     command: list[str]
     cwd: str
@@ -201,9 +209,34 @@ def session_parameters(
             "append": SESSION_INSTRUCTIONS
             + "Agent slash commands are disabled in this browser workspace. "
             "If the bridge is unavailable, ask the user to exit and restart "
-            "clauz3 ui. All effects go through clauz3 run.",
+            "clauz3 ui. ",
         },
     }
+    if config.workspace_edit is not None and (
+        not config.workspace_edit or "--protected-snapshot" not in config.bridge
+    ):
+        # The tier is chosen but not armed: never hand it to an agent.
+        raise ValueError("Workspace edit was not armed for this conversation")
+    if config.workspace_edit is not None and config.agent == "claude":
+        # The same tool surface and deny rules as clauz3 start --workspace-edit.
+        from clauz3.sessions.launcher import CLAUDE_SESSION_SETTINGS
+        from clauz3.sessions.workspace_edit import (
+            CLAUDE_EDIT_TOOLS,
+            INSTRUCTIONS,
+        )
+
+        options["tools"] = list(CLAUDE_EDIT_TOOLS)
+        options["allowedTools"] = [*SESSION_TOOLS, *CLAUDE_EDIT_TOOLS]
+        options["settings"] = {
+            **CLAUDE_SESSION_SETTINGS,
+            # Computed and probed when the conversation armed.
+            "permissions": {"deny": config.workspace_edit["claudeDeny"]},
+        }
+        options["extraArgs"] = {**options["extraArgs"], "restricted": None}
+        # One file-access rule, as clauz3 start chooses it: the tier's own.
+        options["systemPrompt"]["append"] += INSTRUCTIONS
+    if config.workspace_edit is None:
+        options["systemPrompt"]["append"] += "All effects go through clauz3 run."
     if config.model:
         options["model"] = config.model
     parameters: dict[str, Any] = {
@@ -255,7 +288,11 @@ class Conversation:
     ) -> None:
         self.config = config
         self.provider_inventory = (
-            providers.inventory(config.unrestricted) if config.select_provider else []
+            providers.inventory(
+                config.unrestricted, server=config.workspace_edit_available
+            )
+            if config.select_provider
+            else []
         )
         self.store = store
         self.identifier = saved["id"] if saved else store.create() if store else ""
@@ -267,6 +304,12 @@ class Conversation:
             bool(saved["state"].get("unrestricted")) if saved else config.unrestricted
         )
         self.saved_state = ""
+        # A workspace-edit conversation's first protected-path snapshot: kept
+        # with the conversation so a resume refuses changes made since.
+        self.protected_snapshot: str | None = (
+            saved["state"].get("protectedSnapshot") if saved else None
+        )
+        self.snapshot_saved = self.protected_snapshot is not None
         self.process: asyncio.subprocess.Process | None = None
         self.tasks: list[asyncio.Task[None]] = []
         self.pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
@@ -348,9 +391,17 @@ class Conversation:
             state["sessionId"] = self.session_id or self.resume_id
             state["libraryChanges"] = self.library_changes
             encoded = json.dumps(state)
-            if encoded != self.saved_state:
+            # The snapshot is large and fixed: left out of the per-message
+            # comparison, and added to every save (a save replaces the state).
+            snapshot_due = (
+                self.protected_snapshot is not None and not self.snapshot_saved
+            )
+            if encoded != self.saved_state or snapshot_due:
+                if self.protected_snapshot is not None:
+                    state["protectedSnapshot"] = self.protected_snapshot
                 self.store.save(self.identifier, state)
                 self.saved_state = encoded
+                self.snapshot_saved = self.protected_snapshot is not None
 
     def runs(self) -> list[dict[str, Any]]:
         try:
@@ -379,6 +430,7 @@ class Conversation:
             "agent": self.config.agent,
             "agentLabel": selected.label if selected else self.config.agent,
             "unrestricted": self.unrestricted,
+            "workspaceEdit": self.config.workspace_edit is not None,
             "providers": self.provider_inventory,
             "conversationId": self.identifier,
             "sessionId": self.session_id,
@@ -651,6 +703,12 @@ class Conversation:
                 self.lifetime_server = await asyncio.start_unix_server(
                     bridge_connected, path=lifetime_socket
                 )
+                if self.config.workspace_edit is not None:
+                    # Per conversation, before its agent starts.
+                    binary = await asyncio.to_thread(self.arm_workspace_edit)
+                    if binary is not None:
+                        env["CLAUDE_CODE_EXECUTABLE"] = str(binary)
+                    env["PATH"] = os.environ["PATH"]
                 if self.config.agent in {"agy", "pi"}:
                     # The host removes private bridge files even when Stop kills
                     # the adapter before its own cleanup can run.
@@ -793,6 +851,147 @@ class Conversation:
             finally:
                 if read_fd != -1:
                     os.close(read_fd)
+
+    def arm_workspace_edit(self) -> Path | None:
+        """Set up a workspace-edit conversation exactly as clauz3 start does.
+
+        Refuses an agent without the tier, a runtime inside the project and a
+        bridge without the workspace's protected-path snapshot (a
+        workspace-edit server hands it to every bridge it issues); a resume
+        first refuses protected changes made since the conversation started.
+        For Claude, runs the same tool-surface probe against the binary
+        the adapter will run, with the CLI's flags (the live session gets the
+        same flags through the pinned adapter's forwarding of its options,
+        which the probe cannot observe). Returns that binary for Claude.
+        """
+        from clauz3.sessions.launcher import (
+            AGENT_ENV,
+            WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION,
+            WORKSPACE_EDIT_MIN_CLAUDE_VERSION,
+            StartError,
+            _check_claude_version,
+            _check_runtime_outside,
+            _claude_command,
+            outside_path,
+            pi_agent_dir,
+        )
+        from clauz3.sessions.launcher import (
+            SESSION_TOOLS as CLAUDE_SESSION_TOOLS,
+        )
+        from clauz3.sessions.protected import (
+            Snapshot,
+            changes,
+            editor_rules,
+        )
+        from clauz3.sessions.workspace_edit import (
+            CLAUDE_EDIT_TOOLS,
+            adapter_claude_binary,
+            check_claude_tools,
+            claude_deny_rules,
+        )
+
+        if "--protected-snapshot" not in self.config.bridge:
+            # Only a workspace-edit server arms every bridge it issues.
+            raise ValueError(
+                "Workspace edit needs this workspace to be started with "
+                "--workspace-edit, so every conversation's runs are checked."
+            )
+        agent = self.config.agent
+        providers.check_workspace_edit(agent, self.config.unrestricted)
+        project = Path(self.config.cwd).resolve()
+        # This service, the agent and its bridge look programs (git, node) up
+        # outside the project only. Intentionally process-wide: the service's
+        # own git lookups for snapshots need it too.
+        os.environ["PATH"] = outside_path(project, os.environ.get("PATH", ""))
+        extra = tuple(self.config.protected_extra)
+        binary = (
+            adapter_claude_binary(self.config.command[0]) if agent == "claude" else None
+        )
+        try:
+            _check_runtime_outside(
+                project,
+                [
+                    self.config.command[0],
+                    self.config.command[-1],
+                    *([str(binary)] if binary else []),
+                    *(
+                        [node]
+                        if agent == "pi" and (node := shutil.which("node"))
+                        else []
+                    ),
+                    *([pi_agent_dir()] if agent == "pi" else []),
+                ],
+            )
+        except StartError as exc:
+            raise ValueError(str(exc)) from exc
+        if self.protected_snapshot is not None:
+            try:
+                original = Snapshot.from_json(self.protected_snapshot)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ValueError(
+                    "This conversation's protected-path snapshot is damaged; "
+                    "start a new conversation."
+                ) from exc
+        if self.protected_snapshot is not None and (found := changes(original)):
+            raise ValueError(
+                "Protected paths changed since this conversation started: "
+                + ", ".join(found[:10])
+                + ". Review them and start a new conversation."
+            )
+        # The workspace's snapshot, the one every bridge here enforces.
+        bridge = self.config.bridge
+        snapshot_file = Path(bridge[bridge.index("--protected-snapshot") + 1])
+        snapshot = Snapshot.from_json(snapshot_file.read_text())
+        if found := changes(snapshot):
+            raise ValueError(
+                "Protected paths changed since this workspace started: "
+                + ", ".join(found[:10])
+                + ". Review them and restart clauz3 ui."
+            )
+        if self.protected_snapshot is None:
+            self.protected_snapshot = snapshot.to_json()
+        runner_env = {**self.config.runner_env, "PYTHONDONTWRITEBYTECODE": "1"}
+        rules = editor_rules(project, extra, snapshot)
+        if agent == "claude":
+            # The exact deny rules the probe checks and the session gets.
+            rules["claudeDeny"] = claude_deny_rules(project, extra)
+        self.config = self.config.model_copy(
+            update={"runner_env": runner_env, "workspace_edit": rules}
+        )
+        if binary is not None:
+            # The adapter's bundled binary is checked in CI at a lower floor;
+            # an operator's own CLAUDE_CODE_EXECUTABLE needs the CLI's.
+            required = (
+                WORKSPACE_EDIT_MIN_CLAUDE_VERSION
+                if os.environ.get("CLAUDE_CODE_EXECUTABLE")
+                else WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION
+            )
+            try:
+                # Never with this service's own environment: it holds the
+                # signing key and the decision token.
+                _check_claude_version(
+                    str(binary), required, {**agent_environment(), **AGENT_ENV}
+                )
+            except StartError as exc:
+                raise ValueError(str(exc)) from exc
+            command = _claude_command(
+                str(binary),
+                cwd=project,
+                roots=[],
+                env=runner_env,
+                model=None,
+                prompt=None,
+                unrestricted=False,
+                workspace_edit_deny=rules["claudeDeny"],
+                bridge=self.config.bridge,
+            )
+            check_claude_tools(
+                command,
+                cwd=project,
+                env={**agent_environment(), **runner_env, **AGENT_ENV},
+                expected=[*CLAUDE_EDIT_TOOLS, *CLAUDE_SESSION_TOOLS],
+            )
+        return binary
 
     def active(self) -> bool:
         """Whether a turn or any of its runs is still going."""
@@ -1100,6 +1299,15 @@ class SessionManager:
         )
         self.launch_project = self.config.cwd
         self.launch_bridge = self.config.bridge.copy()
+        # Workspace edit: the launch project's protected-path snapshot, handed
+        # to every bridge this service issues there.
+        self.launch_edit = self.config.workspace_edit_available
+        self.launch_workspace_edit = self.config.workspace_edit
+        self.protected_file: str | None = None
+        if "--protected-snapshot" in self.launch_bridge:
+            index = self.launch_bridge.index("--protected-snapshot")
+            self.protected_file = self.launch_bridge[index + 1]
+        self.protected_directory: tempfile.TemporaryDirectory[str] | None = None
         self.workspaces = Workspaces(self.store.path.parent)
         self.leases = ExitStack()
         # True while a tab switches workspace.
@@ -1163,6 +1371,7 @@ class SessionManager:
         accept_changes: bool = False,
         pause: bool = False,
         adapter: str | None = None,
+        workspace_edit: bool | None = None,
     ) -> ChatConfig:
         """Build the config for a new or saved conversation.
 
@@ -1174,9 +1383,22 @@ class SessionManager:
             if saved
             else agent or self.config.agent
         )
-        base = self.config
+        # A saved chat keeps its tier; a new one takes the request, else the
+        # server's default.
+        edit = (
+            bool(saved["state"].get("workspaceEdit"))
+            if saved
+            else self.config.workspace_edit is not None and self.edit_available()
+            if workspace_edit is None
+            else workspace_edit
+        )
+        base = self.config.model_copy(
+            # The tier only: its rules are computed when the agent starts,
+            # off the event loop (Conversation.arm_workspace_edit).
+            update={"workspace_edit": {} if edit else None}
+        )
         if saved:
-            base = self.config.model_copy(
+            base = base.model_copy(
                 update={
                     "agent": selected_agent,
                     "model": saved["state"].get("requestedModel"),
@@ -1209,6 +1431,12 @@ class SessionManager:
             providers.check_mode(
                 selected_agent, self.config.unrestricted, browser_ui=True
             )
+            if edit:
+                providers.check_workspace_edit(
+                    selected_agent,
+                    self.config.unrestricted,
+                    server=self.edit_available(),
+                )
             if selected_agent != self.config.agent:
                 if not self.config.select_provider:
                     raise ValueError("Provider switching is unavailable")
@@ -1282,6 +1510,7 @@ class SessionManager:
             if "--skills-snapshot" in self.config.bridge:
                 index = self.config.bridge.index("--skills-snapshot")
                 bridge += self.config.bridge[index : index + 2]
+            bridge += self.protected_flag()
             if not self.authorize(
                 roots,
                 paused,
@@ -1325,6 +1554,59 @@ class SessionManager:
                     "prompt": None,
                 }
             )
+
+    def edit_available(self) -> bool:
+        """Whether this workspace offers workspace edit: the server's flag, in
+        the project it was started in."""
+        return self.launch_edit and self.config.cwd == self.launch_project
+
+    def protected_flag(self) -> list[str]:
+        """The bridge flag that arms every conversation's runs in the launch
+        project of a workspace-edit server."""
+        if self.protected_file is None or not self.edit_available():
+            return []
+        return ["--protected-snapshot", self.protected_file]
+
+    def check_baseline(self) -> None:
+        """Refuse if protected paths changed since the current baseline."""
+        from clauz3.sessions.protected import Snapshot, changes
+
+        if self.protected_file is None or not self.edit_available():
+            return
+        if found := changes(Snapshot.from_json(Path(self.protected_file).read_text())):
+            raise ValueError(
+                "Protected paths changed since this workspace's protected-path "
+                "baseline: " + ", ".join(found[:10]) + ". Review them and restart "
+                "clauz3 ui before changing libraries."
+            )
+
+    def rebaseline(self) -> None:
+        """Take a new snapshot after the operator changed libraries.
+
+        New bridges get it; a conversation armed before keeps its snapshot,
+        so its next run is refused and it must be restarted.
+        """
+        from clauz3.sessions.protected import take_snapshot
+
+        if self.protected_file is None or not self.edit_available():
+            return
+        if self.protected_directory is None:
+            self.protected_directory = tempfile.TemporaryDirectory(
+                prefix="clauz3-protected-"
+            )
+        snapshot = take_snapshot(
+            Path(self.config.cwd), tuple(self.config.protected_extra)
+        )
+        path = Path(self.protected_directory.name) / f"{uuid4().hex}.json"
+        path.write_text(snapshot.to_json())
+        path.chmod(0o600)
+        self.protected_file = str(path)
+        # Bridges handed to other sessions use the new baseline too.
+        bridge = self.shared.get("bridge")
+        if isinstance(bridge, list) and "--protected-snapshot" in bridge:
+            bridge = list(bridge)
+            bridge[bridge.index("--protected-snapshot") + 1] = self.protected_file
+            self.shared = {**self.shared, "bridge": bridge}
 
     async def adapter_check(self, agent: str) -> str | None:
         """Check the Claude adapter in a thread before switching to it."""
@@ -1513,7 +1795,15 @@ class SessionManager:
         """The config for a new conversation in a session other than the
         browser's: the libraries the approval service currently authorizes."""
         return self.config.model_copy(
-            update={**self.shared, "prompt": None, "status_file": self.status_file(key)}
+            update={
+                **self.shared,
+                "prompt": None,
+                "status_file": self.status_file(key),
+                # The server's default tier, where it is offered.
+                "workspace_edit": self.config.workspace_edit
+                if self.edit_available()
+                else None,
+            }
         )
 
     def session(self, key: str) -> Session:
@@ -1875,6 +2165,9 @@ def install_chat(
                     str(payload.get("domain", "")),
                 )
             elif action == "apply":
+                # Library changes re-baseline the protected paths; never over
+                # a protected change nobody accounted for.
+                await asyncio.to_thread(sessions.check_baseline)
                 if sessions.conversation.active():
                     raise ValueError(
                         "Wait for the current action to finish or press Stop "
@@ -1889,6 +2182,8 @@ def install_chat(
                 result = await asyncio.to_thread(
                     sessions.libraries.apply, str(payload.get("id", "")), active
                 )
+                # The operator's change is the new protected baseline.
+                await asyncio.to_thread(sessions.rebaseline)
             elif action == "select":
                 domains = payload.get("domains")
                 if not isinstance(domains, list) or not all(
@@ -2242,6 +2537,13 @@ def install_chat(
                                     if str(destination) == sessions.launch_project
                                     else [],
                                     "libraries": next_manager.selected,
+                                    "workspace_edit_available": sessions.launch_edit
+                                    and str(destination) == sessions.launch_project,
+                                    # The server's default tier belongs to the
+                                    # launch project only.
+                                    "workspace_edit": sessions.launch_workspace_edit
+                                    if str(destination) == sessions.launch_project
+                                    else None,
                                     "prompt": None,
                                     "startup_error": "",
                                     "show_libraries": False,
@@ -2335,6 +2637,22 @@ def install_chat(
                             continue
                         requested_agent = params.get("agent", sessions.config.agent)
                         providers.provider(requested_agent)
+                        requested_edit = params.get("workspaceEdit")
+                        if requested_edit is not None and not isinstance(
+                            requested_edit, bool
+                        ):
+                            raise ValueError("workspaceEdit must be true or false")
+                        if (
+                            sessions.config.workspace_edit is not None
+                            if requested_edit is None
+                            else requested_edit
+                        ):
+                            # Before this chat is stopped.
+                            providers.check_workspace_edit(
+                                requested_agent,
+                                sessions.config.unrestricted,
+                                server=sessions.edit_available(),
+                            )
                         providers.check_mode(
                             requested_agent,
                             sessions.config.unrestricted,
@@ -2354,8 +2672,15 @@ def install_chat(
                             if domains is None
                             else domains
                         )
+                        wanted_edit = (
+                            sessions.config.workspace_edit is not None
+                            if requested_edit is None
+                            else requested_edit
+                        )
                         if (
                             requested_agent == sessions.conversation.config.agent
+                            and wanted_edit
+                            == (sessions.conversation.config.workspace_edit is not None)
                             and not sessions.conversation.turn
                             and not sessions.conversation.ended
                             # A chat that cannot start (e.g. a mode refusal)
@@ -2392,6 +2717,7 @@ def install_chat(
                                 domains=domains,
                                 agent=requested_agent,
                                 adapter=adapter,
+                                workspace_edit=wanted_edit,
                             ),
                         )
                     elif method == "clauz3/libraries":

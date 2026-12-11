@@ -52,7 +52,6 @@ from clauz3.sessions.bridges import enabled_bridge_names
 from clauz3.sessions.protected import (
     Snapshot,
     changes,
-    editor_rules,
     relative_extras,
     take_snapshot,
 )
@@ -86,13 +85,15 @@ from clauz3.sessions.workspace_edit import (
 )
 
 STARTUP_TIMEOUT = 15.0
-# Agents whose workspace-edit tier is implemented (docs/todos/workspace-edit.md).
-WORKSPACE_EDIT_AGENTS = ("claude", "pi")
+WORKSPACE_EDIT_AGENTS = providers.WORKSPACE_EDIT_AGENTS
 # The native-command configuration below was verified with this CLI version.
 MIN_CLAUDE_VERSION = (2, 1, 283)
 # Workspace edit also relies on Claude's permission-rule matching (deny-rule
 # globs, gitignore folder semantics), verified with this version in CI.
 WORKSPACE_EDIT_MIN_CLAUDE_VERSION = (2, 1, 325)
+# The browser workspace runs the Claude bundled with the pinned claude-agent-acp
+# adapter; CI runs the same deny-rule checks against that binary too.
+WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION = (2, 1, 293)
 SESSION_INSTRUCTIONS = """You are running inside a clauz3 session.
 First read_skill(id="builtin:clauz3-authoring") for the supported Python subset
 and submission workflow. Use list_skills for previews of tested recipes and
@@ -193,15 +194,16 @@ def local_no_proxy(env: Mapping[str, str]) -> str:
 
 
 BROWSER_APPROVAL = "waits for the user to approve in their browser"
+EMBEDDED_HOST = """
+The host application shows approval requests to the user in its own
+approvals panel; there is no browser page and no terminal for this session.
+"""
 EMBEDDED_INSTRUCTIONS = (
     SESSION_INSTRUCTIONS.replace(
         BROWSER_APPROVAL, "waits for the user to approve in the host's panel"
     )
-    + """
-The host application shows approval requests to the user in its own
-approvals panel; there is no browser page and no terminal for this session.
-All file access and effects must go through installed tools and clauz3 run.
-"""
+    + EMBEDDED_HOST
+    + "All file access and effects must go through installed tools and clauz3 run.\n"
 )
 
 
@@ -211,8 +213,18 @@ def embedded_session(
     bridge: list[str],
     runner_env: dict[str, str],
     no_proxy: str,
+    workspace_edit_deny: list[str] | None = None,
 ) -> dict[str, object]:
     """What an embedding host needs to drive a restricted Claude session itself.
+
+    With ``workspace_edit_deny`` the spec is the workspace-edit tier instead:
+    ``Read``, ``Edit`` and ``Write`` besides the bridge, these deny rules,
+    and ``verify``: the host must compare the ``tools`` and ``mcp_servers``
+    of Claude's ``system``/``init`` event with it exactly, as clauz3 start's
+    probe does (as sets: order does not matter), and stop the session on any
+    difference. The host's Claude binary and configuration must live outside
+    the project, which clauz3 cannot check for it. The bridge refuses runs
+    after protected-path changes either way.
 
     The host (for example Orca's SDK chat) starts Claude with exactly these
     options: the bridge as the only MCP server, only the bridge's tools, no
@@ -242,6 +254,10 @@ def embedded_session(
     False
     """
     local = {"no_proxy": no_proxy, "NO_PROXY": no_proxy}
+    edit = workspace_edit_deny is not None
+    settings: dict[str, object] = dict(CLAUDE_SESSION_SETTINGS)
+    if edit:
+        settings["permissions"] = {"deny": workspace_edit_deny}
     return {
         "session_id": session_id,
         "mcp_server_name": "clauz3",
@@ -250,10 +266,21 @@ def embedded_session(
             "args": bridge[1:],
             "env": {**runner_env, **local},
         },
-        "allowed_tools": list(SESSION_TOOLS),
-        "tools": [],
+        "allowed_tools": [*SESSION_TOOLS, *(CLAUDE_EDIT_TOOLS if edit else ())],
+        "tools": list(CLAUDE_EDIT_TOOLS) if edit else [],
         "setting_sources": [],
-        "settings": dict(CLAUDE_SESSION_SETTINGS),
+        "settings": settings,
+        "workspace_edit": edit,
+        **(
+            {
+                "verify": {
+                    "tools": [*CLAUDE_EDIT_TOOLS, *SESSION_TOOLS],
+                    "mcp_servers": ["clauz3"],
+                }
+            }
+            if edit
+            else {}
+        ),
         "permission_mode": "dontAsk",
         "cli_flags": list(RESTRICTED_CLI_FLAGS),
         "agent_env": {**AGENT_ENV, **local},
@@ -261,8 +288,19 @@ def embedded_session(
             "prefixes": list(SCRUBBED_ENV_PREFIXES),
             "names": list(SCRUBBED_ENV_NAMES),
         },
-        "min_claude_version": ".".join(map(str, MIN_CLAUDE_VERSION)),
-        "instructions": EMBEDDED_INSTRUCTIONS,
+        "min_claude_version": ".".join(
+            map(str, WORKSPACE_EDIT_MIN_CLAUDE_VERSION if edit else MIN_CLAUDE_VERSION)
+        ),
+        # One file-access rule, as for clauz3 start: the tier's own.
+        "instructions": (
+            SESSION_INSTRUCTIONS.replace(
+                BROWSER_APPROVAL, "waits for the user to approve in the host's panel"
+            )
+            + EMBEDDED_HOST
+            + WORKSPACE_EDIT_INSTRUCTIONS
+            if edit
+            else EMBEDDED_INSTRUCTIONS
+        ),
     }
 
 
@@ -311,7 +349,9 @@ class _Terminated(BaseException):
 
 
 def _check_claude_version(
-    executable: str, required: tuple[int, int, int] = MIN_CLAUDE_VERSION
+    executable: str,
+    required: tuple[int, int, int] = MIN_CLAUDE_VERSION,
+    env: Mapping[str, str] | None = None,
 ) -> None:
     minimum = ".".join(map(str, required))
     try:
@@ -320,6 +360,7 @@ def _check_claude_version(
             capture_output=True,
             text=True,
             timeout=STARTUP_TIMEOUT,
+            env=env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StartError(
@@ -582,6 +623,7 @@ def _claude_command(
     resume: bool = False,
     protected_snapshot: Path | None = None,
     workspace_edit_deny: list[str] | None = None,
+    bridge: list[str] | None = None,
 ) -> list[str]:
     """The Claude command line; ``workspace_edit_deny`` selects workspace edit.
 
@@ -591,7 +633,10 @@ def _claude_command(
     # Inline configuration is session-local: no project or user files to edit
     # or restore. The bridge accepts source, never a shell command or root flags.
     workspace_edit = workspace_edit_deny is not None
-    bridge = _session_bridge_command(cwd, roots, skills_snapshot, protected_snapshot)
+    if bridge is None:
+        bridge = _session_bridge_command(
+            cwd, roots, skills_snapshot, protected_snapshot
+        )
     config = {
         "mcpServers": {
             "clauz3": {
@@ -680,12 +725,9 @@ def start_session(
             "--remote adds its own LAN listener; it cannot be combined with --host"
         )
     if workspace_edit:
-        _check_workspace_edit(
-            agent=agent,
-            unrestricted=unrestricted,
-            browser_ui=browser_ui,
-            embedded=embedded,
-        )
+        _check_workspace_edit(agent=agent, unrestricted=unrestricted)
+        if tutorial:
+            raise StartError("The tutorial requires a restricted browser UI session")
     host_stdin = -1
     if embedded:
         _check_embedded(
@@ -756,14 +798,15 @@ def start_session(
                 # The interpreter or executable that starts the agent and, for
                 # Pi and Antigravity, the native CLI it wraps (its last part).
                 *([agent_command[0], agent_command[-1]] if agent_command else []),
-                *([executable] if executable else []),
+                # An embedded host runs its own Claude: there is none here.
+                *([executable] if executable and not embedded else []),
                 # Restricted Pi runs its SDK under Node and reads its auth and
                 # settings from its agent folder.
                 *([node] if agent == "pi" and (node := shutil.which("node")) else []),
                 *([pi_agent_dir()] if agent == "pi" else []),
             ],
         )
-    if tutorial and (not browser_ui or unrestricted):
+    if tutorial and (not browser_ui or unrestricted or workspace_edit):
         raise StartError("The tutorial requires a restricted browser UI session")
     roots = (
         []
@@ -903,6 +946,8 @@ def start_session(
                 )
             protected_snapshot = None
             snapshot = None
+            # One snapshot for the whole server: every bridge it issues, in
+            # every conversation, enforces it.
             if workspace_edit:
                 if _resume is not None:
                     # A resume continues the original session: protected
@@ -925,7 +970,10 @@ def start_session(
                             + "; review them and use clauz3 start for a new session"
                         )
                 # Taken before any agent starts, outside the project.
-                snapshot = take_snapshot(cwd, protected_extra)
+                try:
+                    snapshot = take_snapshot(cwd, protected_extra)
+                except ValueError as exc:  # git cannot read the configuration
+                    raise StartError(str(exc)) from exc
                 protected_snapshot = Path(session_directory) / "protected.json"
                 protected_snapshot.write_text(snapshot.to_json())
             _check_bridge(cwd, roots, base_env, skills_snapshot, protected_snapshot)
@@ -983,11 +1031,10 @@ def start_session(
                             "tutorial": tutorial,
                             "agent": agent,
                             "unrestricted": unrestricted,
-                            "workspace_edit": editor_rules(
-                                cwd, protected_extra, snapshot
-                            )
-                            if workspace_edit
-                            else None,
+                            # Rules are computed when a conversation arms.
+                            "workspace_edit": {} if workspace_edit else None,
+                            "workspace_edit_available": workspace_edit,
+                            "protected_extra": list(protected_extra),
                             "select_provider": browser_ui,
                             "command": agent_command,
                             "cwd": str(cwd),
@@ -1070,9 +1117,12 @@ def start_session(
                         decision,
                         embedded_session(
                             session_id=record.session_id,
-                            bridge=_session_bridge_command(cwd, roots, skills_snapshot),
+                            bridge=_session_bridge_command(
+                                cwd, roots, skills_snapshot, protected_snapshot
+                            ),
                             runner_env=runner_env,
                             no_proxy=base_env["no_proxy"],
+                            workspace_edit_deny=deny,
                         ),
                     )
                     print(
@@ -1320,18 +1370,14 @@ def _check_runtime_outside(project: Path, executables: list[str]) -> None:
             )
 
 
-def _check_workspace_edit(
-    *, agent: str, unrestricted: bool, browser_ui: bool, embedded: bool
-) -> None:
+def _check_workspace_edit(*, agent: str, unrestricted: bool) -> None:
     """Refuse a workspace-edit start this agent or mode cannot confine.
 
-    >>> _check_workspace_edit(agent="claude", unrestricted=False,
-    ...     browser_ui=False, embedded=False)
-    >>> _check_workspace_edit(agent="claude", unrestricted=False,
-    ...     browser_ui=False, embedded=True)
+    >>> _check_workspace_edit(agent="claude", unrestricted=False)
+    >>> _check_workspace_edit(agent="claude", unrestricted=True)
     Traceback (most recent call last):
     ...
-    clauz3.sessions.launcher.StartError: --embedded sessions are always restricted
+    clauz3.sessions.launcher.StartError: --workspace-edit and --unrestricted ...
     """
     if agent not in WORKSPACE_EDIT_AGENTS:
         raise StartError(
@@ -1343,13 +1389,8 @@ def _check_workspace_edit(
         raise StartError(
             "--workspace-edit and --unrestricted are different tiers; choose one"
         )
-    if embedded:
-        raise StartError("--embedded sessions are always restricted")
-    if browser_ui:
-        raise StartError(
-            "the browser workspace does not offer --workspace-edit yet; "
-            "use clauz3 start"
-        )
+    # The browser workspace arms each workspace-edit conversation when its
+    # agent starts; --embedded hands the host the workspace-edit spec.
 
 
 def _check_embedded(

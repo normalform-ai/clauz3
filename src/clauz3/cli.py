@@ -151,7 +151,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "let the agent edit files inside the project with its own editor; "
             "protected paths stay off limits and everything else still needs "
-            "a clauz3 proof (claude and pi)"
+            "a clauz3 proof (claude and pi; with --embedded, claude)"
         ),
     )
     start.add_argument(
@@ -226,6 +226,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "--unrestricted",
         action="store_true",
         help="allow providers whose native tools can bypass Clauz3 approval",
+    )
+    ui.add_argument(
+        "--workspace-edit",
+        action="store_true",
+        help=(
+            "start new conversations in workspace edit (the agent edits project "
+            "files with its own editor; protected paths blocked); each "
+            "conversation can still choose (claude and pi)"
+        ),
     )
     ui.add_argument(
         "--max-sessions",

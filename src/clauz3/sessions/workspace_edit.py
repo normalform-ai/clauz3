@@ -14,10 +14,12 @@ unless that list is exactly the expected set. No model request is made.
 
 import json
 import os
+import platform
 import queue
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterable, Mapping
@@ -73,6 +75,32 @@ PI_INSTRUCTIONS = (
     "initializers. clauz3 run refuses every proof after a protected path "
     "changes. Every other effect must go through installed tools and clauz3 run."
 )
+
+
+def adapter_claude_binary(adapter: str) -> Path:
+    """The Claude Code binary the ``claude-agent-acp`` adapter will run.
+
+    The adapter runs ``$CLAUDE_CODE_EXECUTABLE`` or the native binary of its
+    Agent SDK's platform package. The browser workspace pins the variable to
+    this path, so the startup probe checks the binary the session then runs.
+    """
+    if pinned := os.environ.get("CLAUDE_CODE_EXECUTABLE"):
+        return Path(pinned).resolve()
+    root = Path(adapter).resolve().parent.parent
+    machine = platform.machine().lower()
+    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"}.get(machine, machine)
+    name = f"claude-agent-sdk-{sys.platform}-{arch}"
+    names = [name, f"{name}-musl"] if sys.platform == "linux" else [name]
+    # Nested under the adapter, or hoisted beside it by npm.
+    for base in (root / "node_modules", root.parent.parent):
+        for candidate in names:
+            binary = base / "@anthropic-ai" / candidate / "claude"
+            if binary.is_file():
+                return binary
+    raise ValueError(
+        "Workspace edit could not find the Claude Code binary of the "
+        f"claude-agent-acp adapter at {root}; reinstall the adapter."
+    )
 
 
 def case_insensitive(name: str) -> str:

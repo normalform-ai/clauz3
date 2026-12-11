@@ -1741,6 +1741,31 @@ input[role="switch"]:focus-visible {
   border: 1px solid var(--line);
   border-radius: 7px;
 }
+.workspace-edit-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.workspace-edit-control.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.workspace-edit-why {
+  font-size: 12px;
+  margin-left: 6px;
+  color: var(--muted, inherit);
+}
+#workspace-edit-mode {
+  padding: 10px 14px;
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
 #unrestricted-mode {
   padding: 10px 14px;
   margin: 8px 0;

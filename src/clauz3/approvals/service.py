@@ -208,6 +208,7 @@ def create_approval_app(
             "markdown.js",
             "tool-cards.js",
             "run-status.js",
+            "workspace-edit.js",
             "copy.js",
             "menus.js",
             "history.js",
