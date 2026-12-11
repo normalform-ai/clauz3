@@ -175,6 +175,55 @@ def relative_extras(project: Path, paths: Iterable[Path]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(result))
 
 
+def editor_rules(
+    project: Path, extra: Iterable[str] = (), snapshot: Snapshot | None = None
+) -> dict[str, list[str]]:
+    """What a Clauz3-owned editor must refuse to write, for the Pi editor.
+
+    At least as strict as ``snapshot`` (taken now if not given): everything
+    it fingerprints that no folder rule already covers (the real locations
+    behind symlinks, case variants, top-level modules), plus all of
+    ``.git``. Extra and git paths are folder rules even when absent, so a
+    ``core.hooksPath`` folder that does not exist yet cannot be created.
+    Folders cover everything below them; files match exactly;
+    ``moduleSuffixes`` apply at the top level; every top-level folder's
+    ``__init__`` file and ``__pycache__``, and ``instructionFiles`` at any
+    depth, are refused too. All matching ignores case.
+
+    >>> rules = editor_rules(Path("/nonexistent"), ["policy.yaml"])
+    >>> ".git" in rules["dirs"], "policy.yaml" in rules["dirs"]
+    (True, True)
+    """
+    extra = tuple(extra)
+    dirs = [".git", *PROTECTED_DIRS, *extra, *git_paths(project)]
+    files = [*PROTECTED_FILES]
+    if snapshot is None and project.is_dir():
+        snapshot = take_snapshot(project, extra)
+    folders = {folder.casefold() for folder in dirs}
+
+    def covered(path: str) -> bool:
+        parts = path.casefold().split("/")
+        return any("/".join(parts[:n]) in folders for n in range(1, len(parts) + 1))
+
+    for path, fingerprint in (snapshot.entries if snapshot else {}).items():
+        if not covered(path):
+            (dirs if fingerprint == "dir" else files).append(path)
+        if fingerprint.startswith("link:"):
+            # What a protected link points to inside the project: editing it
+            # changes what imports through the link load.
+            target = (project / path).resolve()
+            if target.exists() and target.is_relative_to(project.resolve()):
+                relative = target.relative_to(project.resolve()).as_posix()
+                if not covered(relative):
+                    (dirs if target.is_dir() else files).append(relative)
+    return {
+        "dirs": list(dict.fromkeys(dirs)),
+        "files": list(dict.fromkeys(files)),
+        "moduleSuffixes": list(MODULE_SUFFIXES),
+        "instructionFiles": list(INSTRUCTION_FILES),
+    }
+
+
 def take_snapshot(project: Path, extra: Iterable[str] = ()) -> Snapshot:
     """Fingerprint the protected paths of ``project`` (an absolute, real path).
 

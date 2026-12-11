@@ -63,6 +63,18 @@ INSTRUCTIONS = (
 )
 
 
+PI_INSTRUCTIONS = (
+    "Workspace-edit session: you may read, create and edit text files inside "
+    "the project folder with read_file, write_file and edit_file. You cannot "
+    "run commands or touch anything outside the project. Protected paths are "
+    "refused: .clauz3/, cz3tools/, tools/, .git/, agent configuration "
+    "(.pi/, .agents/, AGENTS.md, ...), build and CI files (Justfile, Makefile, "
+    "pyproject.toml, .github/, ...) and top-level Python modules and package "
+    "initializers. clauz3 run refuses every proof after a protected path "
+    "changes. Every other effect must go through installed tools and clauz3 run."
+)
+
+
 def case_insensitive(name: str) -> str:
     """A glob that matches ``name`` in any case, with glob characters escaped.
 

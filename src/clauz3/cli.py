@@ -151,7 +151,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "let the agent edit files inside the project with its own editor; "
             "protected paths stay off limits and everything else still needs "
-            "a clauz3 proof (claude only)"
+            "a clauz3 proof (claude and pi)"
         ),
     )
     start.add_argument(

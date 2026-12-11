@@ -3,8 +3,9 @@
 Status: **in progress.** The agent-independent protected-path check
 (`src/clauz3/sessions/protected.py`) and Claude's tier
 (`clauz3 start claude --workspace-edit`, `src/clauz3/sessions/workspace_edit.py`)
-are implemented and documented under
-[Workspace edit](../reference/cli.md#workspace-edit). Pi is next. Research snapshot: 2026-12-03, with
+and Pi's tier (`clauz3 start pi --workspace-edit`, with the Clauz3-owned
+editor in `src/clauz3/sessions/workspace_editor.mjs`) are implemented and
+documented under [Workspace edit](../reference/cli.md#workspace-edit). Research snapshot: 2026-12-03, with
 `codex-cli 0.172.0`, `agy 1.5.21` (it auto-updated from 1.5.18 during the work),
 Claude Code `2.1.325` and Pi `0.82.1`. See the
 [Codex investigation](codex-launcher.md) for the Codex evidence.
@@ -205,7 +206,14 @@ This is the same basis today's restricted Claude relies on (`--restricted
 has no tool attestation. The browser path (`claude-agent-acp`) could compare
 the tools in the session's init message.
 
-### Pi: applicable with a Clauz3-owned editor
+### Pi: implemented with a Clauz3-owned editor
+
+Implemented with the second option below: `restricted_pi.mjs` adds
+`read_file`, `write_file` and `edit_file` from `workspace_editor.mjs`, which
+resolve every path against the real project and refuse protected paths. The
+ready file attests the nine tools.
+
+The original analysis:
 
 The pinned SDK's exact allowlist meets (a): add `edit` and `write` to the six
 bridge tools and attest them in the ready file. But this investigation did not

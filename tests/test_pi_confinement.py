@@ -218,3 +218,267 @@ def test_pi_reports_safe_model_error_through_native_transport(
             await adapter.close()
 
     asyncio.run(check())
+
+
+def _editor_rules(tmp_path: Path) -> Path:
+    from clauz3.sessions.protected import editor_rules
+
+    rules = tmp_path / "rules.json"
+    rules.write_text(json.dumps(editor_rules(tmp_path / "project", ["policy.yaml"])))
+    return rules
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+def test_workspace_editor_confines_paths(tmp_path: Path) -> None:
+    fixture = Path(__file__).with_name("fixtures") / "workspace_editor_check.mjs"
+    result = subprocess.run(
+        ["node", str(fixture), str(_editor_rules(tmp_path)), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "workspace editor checks passed" in result.stdout
+
+
+def test_installed_pi_sdk_workspace_edit(tmp_path: Path) -> None:
+    executable = shutil.which("pi")
+    if executable is None:
+        pytest.skip("Optional pinned Pi runtime is not installed")
+    try:
+        sdk = providers.pi_sdk(executable)
+    except ValueError:
+        pytest.skip("Optional pinned Pi runtime is not installed")
+    fixture = Path(__file__).with_name("fixtures") / "pi_workspace_edit.mjs"
+    result = subprocess.run(
+        ["node", str(fixture), str(sdk), str(_editor_rules(tmp_path)), str(tmp_path)],
+        env=restricted_pi_environment(),
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "workspace-edit verified" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("saved", "requested"),
+    [(False, {"workspace_edit": {"dirs": [], "files": []}}), (True, {})],
+)
+def test_pi_resume_cannot_change_workspace_edit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    saved: bool,
+    requested: dict[str, Any],
+) -> None:
+    from clauz3.sessions.native_adapter import session_path
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path))
+    identifier = "22222222-2222-4222-8222-222222222222"
+    session_path(identifier).write_text(
+        json.dumps(
+            {
+                "agent": "pi",
+                "cwd": str(tmp_path),
+                "restricted": True,
+                "workspace_edit": saved,
+                "native_id": "old",
+            }
+        )
+    )
+
+    async def check() -> None:
+        adapter = NativeAdapter("pi", "unused")
+        try:
+            params: dict[str, Any] = {
+                "sessionId": identifier,
+                "cwd": str(tmp_path),
+                "_meta": {"clauz3": requested},
+            }
+            with pytest.raises(ValueError, match="change Pi confinement mode"):
+                await adapter.start(params, resume=True)
+            assert adapter.process is None
+        finally:
+            await adapter.close()
+
+    asyncio.run(check())
+
+
+def test_workspace_edit_session_parameters_carry_the_editor_rules(
+    tmp_path: Path,
+) -> None:
+    from clauz3.sessions.chat import ChatConfig, session_parameters
+
+    rules = {"dirs": [".git"], "files": ["Justfile"], "moduleSuffixes": [".py"]}
+    config = ChatConfig(
+        agent="pi",
+        command=["pi"],
+        cwd=str(tmp_path),
+        bridge=["python", "-m", "clauz3.sessions.tools", "--protected-snapshot", "s"],
+        runner_env={},
+        status_file=str(tmp_path / "runs.json"),
+        workspace_edit=rules,
+    )
+    meta = session_parameters(config)["_meta"]["clauz3"]
+    assert meta["workspace_edit"] == rules
+    assert "read_file, write_file and edit_file" in meta["instructions"]
+    plain = session_parameters(config.model_copy(update={"workspace_edit": None}))
+    assert "workspace_edit" not in plain["_meta"]["clauz3"]
+    assert "write_file" not in plain["_meta"]["clauz3"]["instructions"]
+
+
+def test_installed_pi_attests_the_workspace_editor_through_native_transport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = shutil.which("pi")
+    if executable is None:
+        pytest.skip("Optional pinned Pi runtime is not installed")
+    try:
+        providers.pi_sdk(executable)
+    except ValueError:
+        pytest.skip("Optional pinned Pi runtime is not installed")
+    from clauz3.sessions.native_adapter import session_path
+    from clauz3.sessions.protected import editor_rules
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    # A literal key makes a model available; no request is sent without a prompt.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
+    project = tmp_path / "project"
+    project.mkdir()
+
+    async def check() -> None:
+        assert executable is not None
+        adapter = NativeAdapter("pi", executable)
+        try:
+            result = await adapter.start(
+                {
+                    "cwd": str(project),
+                    "_meta": {
+                        "clauz3": {
+                            "instructions": "Use the Clauz3 bridge.",
+                            "workspace_edit": editor_rules(project),
+                        }
+                    },
+                    "mcpServers": [
+                        {
+                            "name": "clauz3",
+                            "command": sys.executable,
+                            "args": ["-P", "-m", "clauz3.sessions.tools", str(project)],
+                            "env": [],
+                        }
+                    ],
+                },
+                resume=False,
+            )
+            state = json.loads(session_path(result["sessionId"]).read_text())
+            assert state["restricted"] is True
+            assert state["workspace_edit"] is True
+        finally:
+            await adapter.close()
+
+    asyncio.run(check())
+
+
+def test_installed_pi_must_attest_every_editor_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = shutil.which("pi")
+    if executable is None:
+        pytest.skip("Optional pinned Pi runtime is not installed")
+    try:
+        providers.pi_sdk(executable)
+    except ValueError:
+        pytest.skip("Optional pinned Pi runtime is not installed")
+    from clauz3.sessions import native_adapter
+    from clauz3.sessions.protected import editor_rules
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
+    # Expect fewer tools than Pi will attest: the exact comparison must fail.
+    monkeypatch.setattr(native_adapter, "PI_EDITOR_TOOLS", ["read_file"])
+    project = tmp_path / "project"
+    project.mkdir()
+
+    async def check() -> None:
+        assert executable is not None
+        adapter = NativeAdapter("pi", executable)
+        try:
+            with pytest.raises(ValueError, match="exact Clauz3 tool allowlist"):
+                await adapter.start(
+                    {
+                        "cwd": str(project),
+                        "_meta": {"clauz3": {"workspace_edit": editor_rules(project)}},
+                        "mcpServers": [
+                            {
+                                "name": "clauz3",
+                                "command": sys.executable,
+                                "args": [
+                                    "-P",
+                                    "-m",
+                                    "clauz3.sessions.tools",
+                                    str(project),
+                                ],
+                                "env": [],
+                            }
+                        ],
+                    },
+                    resume=False,
+                )
+            assert not list((tmp_path / "home/native-sessions").glob("*.json"))
+        finally:
+            await adapter.close()
+
+    asyncio.run(check())
+
+
+def test_editor_rules_cover_what_the_snapshot_protects(tmp_path: Path) -> None:
+    from clauz3.sessions.protected import editor_rules
+
+    project = (tmp_path / "project").resolve()
+    (project / "src" / "mydomain" / "trusted").mkdir(parents=True)
+    (project / ".clauz3" / "cz3tools").mkdir(parents=True)
+    (project / ".clauz3" / "cz3tools" / "mydomain").symlink_to(
+        project / "src" / "mydomain"
+    )
+    rules = editor_rules(project)
+    assert "src/mydomain" in rules["dirs"]
+
+
+def test_editor_rules_keep_missing_git_paths_as_folders_and_stay_small(
+    tmp_path: Path,
+) -> None:
+    from clauz3.sessions.protected import editor_rules
+
+    project = (tmp_path / "project").resolve()
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    subprocess.run(
+        ["git", "-C", str(project), "config", "core.hooksPath", ".githooks"],
+        check=True,
+    )
+    layers = project / ".clauz3" / "cz3tools" / "big" / "trusted"
+    layers.mkdir(parents=True)
+    for n in range(200):
+        (layers / f"m{n}.py").write_text("")
+    rules = editor_rules(project)
+    assert ".githooks" in rules["dirs"]
+    # Files under a folder rule are not listed one by one.
+    assert not any(path.startswith(".clauz3/") for path in rules["files"])
+    assert len(json.dumps(rules)) < 4000
+
+
+def test_editor_rules_cover_the_targets_of_file_symlinks(tmp_path: Path) -> None:
+    from clauz3.sessions.protected import editor_rules
+
+    project = (tmp_path / "project").resolve()
+    (project / "src" / "x").mkdir(parents=True)
+    (project / "src" / "x" / "effects.py").write_text("X = 1\n")
+    (project / "src" / "app.py").write_text("")
+    trusted = project / ".clauz3" / "cz3tools" / "x" / "trusted"
+    trusted.mkdir(parents=True)
+    (trusted / "effects.py").symlink_to(project / "src" / "x" / "effects.py")
+    (project / "main.py").symlink_to(project / "src" / "app.py")
+    rules = editor_rules(project)
+    assert "src/x/effects.py" in rules["files"]
+    assert "src/app.py" in rules["files"]

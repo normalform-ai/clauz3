@@ -52,6 +52,7 @@ from clauz3.sessions.bridges import enabled_bridge_names
 from clauz3.sessions.protected import (
     Snapshot,
     changes,
+    editor_rules,
     relative_extras,
     take_snapshot,
 )
@@ -86,7 +87,7 @@ from clauz3.sessions.workspace_edit import (
 
 STARTUP_TIMEOUT = 15.0
 # Agents whose workspace-edit tier is implemented (docs/todos/workspace-edit.md).
-WORKSPACE_EDIT_AGENTS = ("claude",)
+WORKSPACE_EDIT_AGENTS = ("claude", "pi")
 # The native-command configuration below was verified with this CLI version.
 MIN_CLAUDE_VERSION = (2, 1, 283)
 # Workspace edit also relies on Claude's permission-rule matching (deny-rule
@@ -749,7 +750,19 @@ def start_session(
         # This process and everything it starts look programs up outside the
         # project only.
         os.environ["PATH"] = outside_path(cwd, os.environ.get("PATH", ""))
-        _check_runtime_outside(cwd, [] if executable is None else [executable])
+        _check_runtime_outside(
+            cwd,
+            [
+                # The interpreter or executable that starts the agent and, for
+                # Pi and Antigravity, the native CLI it wraps (its last part).
+                *([agent_command[0], agent_command[-1]] if agent_command else []),
+                *([executable] if executable else []),
+                # Restricted Pi runs its SDK under Node and reads its auth and
+                # settings from its agent folder.
+                *([node] if agent == "pi" and (node := shutil.which("node")) else []),
+                *([pi_agent_dir()] if agent == "pi" else []),
+            ],
+        )
     if tutorial and (not browser_ui or unrestricted):
         raise StartError("The tutorial requires a restricted browser UI session")
     roots = (
@@ -970,11 +983,16 @@ def start_session(
                             "tutorial": tutorial,
                             "agent": agent,
                             "unrestricted": unrestricted,
+                            "workspace_edit": editor_rules(
+                                cwd, protected_extra, snapshot
+                            )
+                            if workspace_edit
+                            else None,
                             "select_provider": browser_ui,
                             "command": agent_command,
                             "cwd": str(cwd),
                             "bridge": _session_bridge_command(
-                                cwd, roots, skills_snapshot
+                                cwd, roots, skills_snapshot, protected_snapshot
                             ),
                             "runner_env": runner_env,
                             "model": model,
@@ -1222,6 +1240,11 @@ def start_session(
             # Startup failed before the relay began.
             for fd in relay:
                 os.close(fd)
+
+
+def pi_agent_dir() -> str:
+    """Where Pi reads auth.json and settings.json."""
+    return os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi/agent"))
 
 
 def outside_path(project: Path, path: str) -> str:
