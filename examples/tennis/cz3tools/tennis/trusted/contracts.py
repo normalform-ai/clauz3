@@ -30,3 +30,21 @@ def only_day(day: str) -> ContractSpec:
 def only_email(address: str) -> ContractSpec:
     """Guarantee every email goes to this address."""
     return Email.all(lambda e: e.to == address)
+
+
+@contract
+def on_days(days: list[str]) -> ContractSpec:
+    """Guarantee every booking is on one of these days."""
+    return Book.all(lambda b: b.day in days)
+
+
+@contract
+def only_emails(addresses: list[str]) -> ContractSpec:
+    """Guarantee every email goes to one of these addresses."""
+    return Email.all(lambda e: e.to in addresses)
+
+
+@contract
+def never_email(address: str) -> ContractSpec:
+    """Guarantee this address is never emailed."""
+    return Email.all(lambda e: e.to != address)

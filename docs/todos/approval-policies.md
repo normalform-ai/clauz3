@@ -110,6 +110,11 @@ has no email-, bank-, or db-specific knowledge, matching the rest of clauz3.
 Clause expressions are syntax-checked at load time; their references are
 resolved when a request is proved.
 
+A policy can also be written in the Datalog-style [rule language](../design/rule-language.md)
+(a `.rules` file), whose rules have variables bound by user facts such as a
+contacts table. It compiles to this JSON form; `clauz3 policy-compile` prints
+the result. `examples/email/approval.rules` restates the policy above.
+
 ## Decision semantics
 
 The two decisions are duals over one primitive — "does the program entail every
@@ -134,10 +139,11 @@ Deny wins. Every `auto_rejected` rule is evaluated before any `auto_approved`
 rule, so an allow-list can never override a block-list. The first matching rule
 of the winning kind supplies the decision and its `reason`.
 
-The fallback is always **ask the human** — never a silent pass. A request whose
-clauses can't be evaluated (an unresolvable expression, a prover error) skips
-that rule rather than guessing, and a program matching no rule is sent to the
-UI. Auto-decisions are recorded on the request (`auto_decision`: rule + reason)
+The fallback is always **ask the human** — never a silent pass. A rule whose
+clauses can't be evaluated (an unresolvable expression, a prover error) does
+not fire. If it is a deny rule, no allow rule is tried either, since the deny
+might have fired, so the request goes to a human; a program matching no rule
+is sent to the UI as well. Auto-decisions are recorded on the request (`auto_decision`: rule + reason)
 and shown on the detail page, so a pass is still auditable.
 
 ## Trying it

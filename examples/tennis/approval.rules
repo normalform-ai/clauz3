@@ -1,0 +1,23 @@
+% Approval rules for the weekly tennis booking (docs/design/rule-language.md).
+% Check the compiled form with:  clauz3 policy-compile approval.rules
+
+use tennis = cz3tools.tennis.trusted.contracts.
+
+% The user's own facts: these never come from the agent's program.
+weekend("saturday").
+weekend("sunday").
+contact("pat@example.com").
+contact("sam@example.com").
+blocked("ceo@example.com").
+
+% Deny whatever cannot prove it never emails a blocked address.
+deny avoid_blocked "cannot prove a blocked address is never emailed" :-
+    blocked(A),
+    not proves(tennis.never_email(A)).
+
+% Permit one weekend court at most $40, emailing only contacts.
+permit weekend_court "one weekend court at most $40, emailing only contacts" :-
+    proves(tennis.max_bookings(1),
+           tennis.max_price(40),
+           tennis.on_days({D | weekend(D)}),
+           tennis.only_emails({A | contact(A)})).

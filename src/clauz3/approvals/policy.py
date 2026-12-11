@@ -93,8 +93,18 @@ class PolicyDecision:
 
 
 def load_approval_policy(path: Path) -> ApprovalPolicy:
-    """Load an approval policy from a JSON file authored by the policy admin."""
+    """Load an approval policy authored by the policy admin.
 
+    A ``.rules`` file is the Datalog-style rule language of
+    :mod:`clauz3.approvals.rules`, compiled to this module's ground form; any
+    other file is JSON.
+    """
+
+    # Imported here because the rule language builds on this module.
+    from clauz3.approvals.rules import RULES_SUFFIX, load_rule_policy
+
+    if path.suffix.lower() == RULES_SUFFIX:
+        return load_rule_policy(path)
     try:
         raw = json.loads(path.read_text())
     except FileNotFoundError as exc:
@@ -128,9 +138,10 @@ def evaluate_policy(
 
     Deny wins: every ``auto_rejected`` rule is evaluated before any
     ``auto_approved`` rule, so an allow-list cannot override a block-list. A
-    clause whose entailment cannot be evaluated (a bad expression, a prover
-    error) is skipped, so the request falls through to a human rather than being
-    auto-decided on incomplete information.
+    rule whose entailment cannot be evaluated (a bad expression, a prover
+    error) does not fire. If it is a deny rule, no permit rule is tried either,
+    so the request falls through to a human rather than being auto-approved past
+    a block-list it might have broken.
 
     The operator must configure ``authorized_layers`` independently of requests.
     An unauthorized selection raises ``ApprovalAuthorizationError`` before any
@@ -166,6 +177,7 @@ def _evaluate_rules(
     import_roots: list[Path],
 ) -> PolicyDecision | None:
     for wanted in (Decision.AUTO_REJECTED, Decision.AUTO_APPROVED):
+        undetermined = False
         for rule in policy.rules:
             if rule.decision != wanted:
                 continue
@@ -178,6 +190,7 @@ def _evaluate_rules(
                 import_roots=import_roots,
             )
             if entailed is None:
+                undetermined = True
                 continue
             fires = entailed if rule.decision.approved else not entailed
             if fires:
@@ -186,6 +199,10 @@ def _evaluate_rules(
                     rule=rule.name,
                     reason=rule.reason,
                 )
+        # A deny rule that could not be evaluated might have fired, so no
+        # permit may override it: the request goes to a human.
+        if undetermined and wanted is Decision.AUTO_REJECTED:
+            return None
     return None
 
 

@@ -8,7 +8,7 @@ authoritative output from your installed version.
 ## `clauz3`
 
 ```
-clauz3 [--version] {ui,start,resume,login-url,prove,run,tools,libraries,mock-approval-service,approval-service,approval-keygen,policy-check,install,test,lint,config} ...
+clauz3 [--version] {ui,start,resume,login-url,prove,run,tools,libraries,mock-approval-service,approval-service,approval-keygen,policy-check,policy-compile,install,test,lint,config} ...
 ```
 
 Static contract proofs for agent-authored Python.
@@ -1042,12 +1042,25 @@ clauz3 policy-check [PROGRAM] --policy POLICY [--target NAME] [--expect DECISION
 | Option | Default | Description |
 | --- | --- | --- |
 | `PROGRAM` | stdin | Program path, or stdin when omitted or `-`. |
-| `--policy` | _(required)_ | JSON approval policy to evaluate. |
+| `--policy` | _(required)_ | Approval policy to evaluate: JSON, or a `.rules` file in the [rule language](../design/rule-language.md). |
 | `--trusted-root` / `--import-root` | discovered | Roots used to prove the clauses. |
 | `--target` | `main` | Function to evaluate. |
 | `--expect` | _(none)_ | Exit non-zero unless the decision matches this value. |
 
 See [Approval policies](../todos/approval-policies.md).
+
+## `clauz3 policy-compile`
+
+Check a `.rules` approval policy and print the ground JSON policy it compiles
+to. Rules are grounded against the facts in the file; nothing is proved and no
+trusted module is imported. Exits `2` if the file is missing or breaks a rule of
+the language.
+
+```
+clauz3 policy-compile RULES
+```
+
+See the [rule language design](../design/rule-language.md).
 
 ## `clauz3 mock-approval-service`
 
