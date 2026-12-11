@@ -79,8 +79,9 @@ class ApprovalPolicy:
     # (alias, dotted module) pairs the clause expressions resolve through
     imports: tuple[tuple[str, str], ...]
     rules: tuple[Rule, ...]
-    # (resolved path, sha256) of every file the policy was loaded from: the
+    # (absolute path, sha256) of every file the policy was loaded from: the
     # policy file itself first, then any fact files a ``.rules`` policy read.
+    # Paths are as given, not resolved, so a repointed symlink is a change.
     # Empty for a policy built from data in memory.
     sources: tuple[tuple[Path, str], ...] = ()
 
@@ -119,25 +120,31 @@ def load_approval_policy(path: Path) -> ApprovalPolicy:
         raise ApprovalPolicyError(f"invalid approval policy {path}: {exc}") from exc
     return replace(
         approval_policy_from_dict(raw),
-        sources=((path.resolve(), hashlib.sha256(data).hexdigest()),),
+        sources=((path.absolute(), hashlib.sha256(data).hexdigest()),),
     )
 
 
-def refresh_approval_policy(policy: ApprovalPolicy) -> ApprovalPolicy:
-    """Return ``policy``, reloaded from its file if any of its sources changed.
+def check_policy_unchanged(policy: ApprovalPolicy) -> None:
+    """Refuse a policy whose files changed after it was loaded.
 
     A ``.rules`` policy is grounded against its fact files once, at load time.
-    A long-running service calls this before each decision, so an edited
-    policy or fact file takes effect on the next request rather than at the
-    next restart. A source that is now missing or no longer loads is a load
-    error, never a silent fall back to the old snapshot.
+    A long-running service calls this before each decision, so it never
+    decides against a snapshot that no longer matches the files on disk. It
+    does not reload: the policy and its data are approval authority, and a
+    change takes effect only when the operator restarts the service, as it
+    would for a new session.
     """
-    if all(
-        path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    changed = [
+        str(path)
         for path, digest in policy.sources
-    ):
-        return policy
-    return load_approval_policy(policy.sources[0][0])
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest
+    ]
+    if changed:
+        raise ApprovalPolicyError(
+            "approval policy changed since it was loaded: "
+            + ", ".join(changed)
+            + "; restart the approval service to load it"
+        )
 
 
 def approval_policy_from_dict(data: object) -> ApprovalPolicy:

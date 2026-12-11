@@ -2,7 +2,7 @@
 
 Loading is fail-closed: a missing file, a malformed row or an arity mismatch
 is a load error. The compiled policy records each file's content hash, and the
-approval service reloads the policy when one of its files changes.
+approval service refuses to decide once one of its files changes.
 """
 
 import hashlib
@@ -17,8 +17,8 @@ from fastapi.testclient import TestClient
 from clauz3.approvals.authority import ApprovedLayer
 from clauz3.approvals.policy import (
     ApprovalPolicyError,
+    check_policy_unchanged,
     load_approval_policy,
-    refresh_approval_policy,
 )
 from clauz3.approvals.rules import (
     FactFile,
@@ -73,6 +73,9 @@ def test_parse_fact_file(text: str, expected: FactFile) -> None:
     [
         ('facts c(str) from "a.csv".', "'with header' or 'without header'"),
         ('facts c(str) from "a.json" with header.', "must end in .csv or .tsv"),
+        ('facts c(str) from "/etc/a.csv" with header.', "must be a relative path"),
+        ('facts c(str) from "../a.csv" with header.', "must be a relative path"),
+        ('facts c(str) from "d/../../a.csv" with header.', "must be a relative path"),
         ('facts c(text) from "a.csv" with header.', "column type must be one of"),
         ("facts c(str) from a with header.", "expected a quoted file name"),
         ('facts c() from "a.csv" with header.', "expected a name"),
@@ -172,6 +175,26 @@ def test_malformed_files_fail_to_load(
         compile_rules(text, tmp_path)
 
 
+def test_byte_order_mark_is_not_part_of_the_first_fact(tmp_path: Path) -> None:
+    (tmp_path / "a.csv").write_bytes("\ufeffbob@x\n".encode())
+    compiled = compile_rules(
+        'use t = m.\nfacts c(str) from "a.csv" without header.\n' + PERMIT, tmp_path
+    )
+    assert _clauses(compiled) == ["t.f(['bob@x'])"]
+
+
+@pytest.mark.parametrize("cell", [" bob@x", "bob@x ", "bob@x\t"])
+def test_str_cell_with_outer_whitespace_fails_to_load(
+    tmp_path: Path, cell: str
+) -> None:
+    (tmp_path / "a.csv").write_text(f'"{cell}"\n')
+    with pytest.raises(RuleSyntaxError, match="leading or trailing whitespace"):
+        compile_rules(
+            'use t = m.\nfacts c(str) from "a.csv" without header.\n' + PERMIT,
+            tmp_path,
+        )
+
+
 def test_bad_typed_cell_fails_to_load(tmp_path: Path) -> None:
     with pytest.raises(RuleSyntaxError, match="line 2, column 2: '1.5' is not int"):
         _compile(
@@ -220,15 +243,37 @@ def test_loaded_policy_records_its_sources(tmp_path: Path) -> None:
         "blocked.csv",
         "colleagues.csv",
     ]
-    assert refresh_approval_policy(policy) is policy
+    check_policy_unchanged(policy)
 
     (folder / "colleagues.csv").write_text("address\ncarol@example.com\n")
-    refreshed = refresh_approval_policy(policy)
-    assert refreshed.rules[1].clauses[0] == "pol.only(['carol@example.com'])"
+    with pytest.raises(ApprovalPolicyError, match="colleagues.csv; restart"):
+        check_policy_unchanged(policy)
 
     (folder / "colleagues.csv").unlink()
-    with pytest.raises(ApprovalPolicyError, match="fact file not found"):
-        refresh_approval_policy(refreshed)
+    with pytest.raises(ApprovalPolicyError, match="changed since it was loaded"):
+        check_policy_unchanged(policy)
+
+
+def test_sources_keep_the_given_path_of_a_symlinked_policy(tmp_path: Path) -> None:
+    """Fact files are found beside the path the operator gave, and a repointed
+    link is a change."""
+    (tmp_path / "v1").mkdir()
+    (tmp_path / "v1" / "rules.txt").write_text(
+        'use t = m.\nfacts c(str) from "a.csv" with header.\n' + PERMIT
+    )
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "etc" / "a.csv").write_text("addr\nx@a\n")
+    link = tmp_path / "etc" / "approval.rules"
+    link.symlink_to(tmp_path / "v1" / "rules.txt")
+    policy = load_approval_policy(link)
+    assert [path for path, _ in policy.sources] == [link, tmp_path / "etc" / "a.csv"]
+    check_policy_unchanged(policy)
+
+    (tmp_path / "v2.txt").write_text("% another release\n")
+    link.unlink()
+    link.symlink_to(tmp_path / "v2.txt")
+    with pytest.raises(ApprovalPolicyError, match="approval.rules"):
+        check_policy_unchanged(policy)
 
 
 def test_json_policy_records_its_source() -> None:
@@ -287,10 +332,10 @@ def test_cli_policy_compile_fact_file_errors(
     assert error in capsys.readouterr().err
 
 
-# --- the service reloads a changed fact file -------------------------------
+# --- the service refuses once a fact file changes ---------------------------
 
 
-def test_service_reloads_changed_fact_files(tmp_path: Path) -> None:
+def test_service_refuses_to_decide_after_a_fact_file_changes(tmp_path: Path) -> None:
     folder = tmp_path / "email"
     shutil.copytree(EMAIL, folder, ignore=shutil.ignore_patterns("cases"))
     trusted = folder / "cz3tools" / "email" / "trusted"
@@ -318,12 +363,19 @@ def test_service_reloads_changed_fact_files(tmp_path: Path) -> None:
         )
 
     assert submit("clr_before").json()["decision"] == "auto_approved"
+    sources = client.get("/requests/clr_before").json()["auto_decision"][
+        "policy_sources"
+    ]
+    assert [(Path(s["path"]).name, s["sha256"]) for s in sources] == [
+        (name, hashlib.sha256((folder / name).read_bytes()).hexdigest())
+        for name in ("approval.rules", "blocked.csv", "colleagues.csv")
+    ]
 
-    blocked = folder / "blocked.csv"
-    blocked.write_text(blocked.read_text() + "bob@example.com\n")
-    assert submit("clr_blocked").json()["decision"] == "auto_rejected"
-
-    blocked.write_text("address\nbob@example.com,extra\n")
-    response = submit("clr_broken")
+    # Adding an address to the allow-list is not picked up mid-session: the
+    # service refuses until it is restarted with the new data.
+    colleagues = folder / "colleagues.csv"
+    colleagues.write_text(colleagues.read_text() + "attacker@evil.example\n")
+    response = submit("clr_changed")
     assert response.status_code == 503
-    assert "2 columns" in response.json()["detail"]
+    assert "colleagues.csv" in response.json()["detail"]
+    assert "restart" in response.json()["detail"]

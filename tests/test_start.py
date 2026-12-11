@@ -862,7 +862,9 @@ Path('launch-result.json').write_text(json.dumps(result))
     assert f"clauz3 resume {initial['id']}" in output
 
 
-@pytest.mark.parametrize("changed", ["libraries", "policy", "skill documents"])
+@pytest.mark.parametrize(
+    "changed", ["libraries", "policy", "policy facts", "skill documents"]
+)
 def test_resume_refuses_changed_selection(
     project: Path,
     tmp_path: Path,
@@ -873,8 +875,10 @@ def test_resume_refuses_changed_selection(
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "SKILL.md").write_text("Original")
-    policy = tmp_path / "policy.json"
-    policy.write_text('{"version":1,"rules":[]}')
+    policy = tmp_path / "policy.rules"
+    policy.write_text('use t = m.\nfacts c(str) from "c.csv" with header.\n')
+    facts = tmp_path / "c.csv"
+    facts.write_text("address\nbob@example.com\n")
     fake_agent(tmp_path, monkeypatch, "pass\n")
     assert (
         main(
@@ -894,7 +898,9 @@ def test_resume_refuses_changed_selection(
     if changed == "libraries":
         (project / ".clauz3/cz3tools/email/trusted/extra.py").write_text("# added\n")
     elif changed == "policy":
-        policy.write_text('{"version": 1, "rules": []}\n')
+        policy.write_text(policy.read_text() + "% edited\n")
+    elif changed == "policy facts":
+        facts.write_text(facts.read_text() + "ann@example.com\n")
     else:
         (docs / "SKILL.md").write_text("Replaced")
     capsys.readouterr()

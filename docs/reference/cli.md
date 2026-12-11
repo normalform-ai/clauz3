@@ -592,7 +592,7 @@ newer, the version its deny-rule matching is checked with in CI. Programs are
 looked up on a `PATH` without entries inside the project (`.` and relative
 entries included). The rules name the project by its absolute path, so a project
 whose path contains a glob character (`*?[]{}()!\`) is refused at startup,
-as is an extra protected path (`--policy`, `--skills-dir`, `core.hooksPath`)
+as is an extra protected path (`--policy` and any fact files a `.rules` policy loads, `--skills-dir`, `core.hooksPath`)
 containing one. Before the session starts, the launcher runs the same command
 once in print mode against an API address that refuses connections and reads
 the tools Claude reports in its `init` event. Unless they are exactly `Read`,

@@ -126,8 +126,13 @@ class Derivation:
 
 
 #: Column types a ``facts`` directive may declare, with the pattern a cell must
-#: match: the same number syntax an inline fact accepts.
-COLUMN_TYPES = {"str": r"(?s).*", "int": r"-?\d+", "float": r"-?\d+(?:\.\d+)?"}
+#: match: the same number syntax an inline fact accepts, and for ``str`` no
+#: leading or trailing whitespace (``" bob@x"`` is never silently a new value).
+COLUMN_TYPES = {
+    "str": r"(?s)(?:\S(?:.*\S)?)?",
+    "int": r"-?\d+",
+    "float": r"-?\d+(?:\.\d+)?",
+}
 
 
 @dataclass(frozen=True)
@@ -289,6 +294,11 @@ class _Parser:
         if Path(path).suffix.lower() not in _DELIMITERS:
             raise RuleSyntaxError(
                 f"line {token.line}: fact file {path!r} must end in .csv or .tsv"
+            )
+        if Path(path).is_absolute() or ".." in Path(path).parts or "\\" in path:
+            raise RuleSyntaxError(
+                f"line {token.line}: fact file {path!r} must be a relative path "
+                "inside the rules file's folder"
             )
         token = self._next()
         if token.text not in ("with", "without") or token.kind == "string":
@@ -583,7 +593,7 @@ class LoadedFacts:
     """The rows one ``facts`` directive read, and the bytes they came from."""
 
     source: FactFile
-    resolved: Path
+    absolute: Path
     sha256: str
     rows: tuple[tuple[Value, ...], ...]
 
@@ -625,7 +635,9 @@ def read_fact_file(fact_file: FactFile, base: Path) -> LoadedFacts:
         # Translate the csv module's and the decoder's errors into a load
         # error that names the file; nothing is skipped.
         reader = csv.reader(
-            io.StringIO(data.decode("utf-8"), newline=""),
+            # utf-8-sig drops the byte order mark spreadsheets write, which
+            # would otherwise become part of the first cell.
+            io.StringIO(data.decode("utf-8-sig"), newline=""),
             delimiter=_DELIMITERS[path.suffix.lower()],
             strict=True,
         )
@@ -645,7 +657,7 @@ def read_fact_file(fact_file: FactFile, base: Path) -> LoadedFacts:
         if index > 0 or not fact_file.header:
             rows.append(_typed_row(fact_file, line, cells))
     return LoadedFacts(
-        fact_file, path.resolve(), hashlib.sha256(data).hexdigest(), tuple(rows)
+        fact_file, path.absolute(), hashlib.sha256(data).hexdigest(), tuple(rows)
     )
 
 
@@ -656,6 +668,7 @@ def _typed_row(fact_file: FactFile, number: int, cells: list[str]) -> tuple[Valu
             raise RuleSyntaxError(
                 f"{fact_file.path} line {number}, column {column + 1}: "
                 f"{cell!r} is not {kind}"
+                + (" (leading or trailing whitespace)" if kind == "str" else "")
             )
         row.append(
             int(cell) if kind == "int" else float(cell) if kind == "float" else cell
@@ -858,8 +871,8 @@ def load_rule_policy(path: Path) -> ApprovalPolicy:
     """Load a ``.rules`` file as an :class:`ApprovalPolicy`.
 
     The policy records the hash of the rules file and of every fact file it
-    read, so :func:`clauz3.approvals.policy.refresh_approval_policy` can reload
-    it when any of them changes.
+    read, so :func:`clauz3.approvals.policy.check_policy_unchanged` can refuse
+    it once any of them changes.
     """
     if not path.is_file():
         raise ApprovalPolicyError(f"approval policy not found: {path}")
@@ -867,8 +880,8 @@ def load_rule_policy(path: Path) -> ApprovalPolicy:
     program = parse_rules(data.decode("utf-8"))
     loaded = read_fact_files(program, path.parent)
     policy = approval_policy_from_dict(compile_program(program, loaded))
-    sources = ((path.resolve(), hashlib.sha256(data).hexdigest()),) + tuple(
-        (facts.resolved, facts.sha256) for facts in loaded
+    sources = ((path.absolute(), hashlib.sha256(data).hexdigest()),) + tuple(
+        (facts.absolute, facts.sha256) for facts in loaded
     )
     return replace(policy, sources=sources)
 

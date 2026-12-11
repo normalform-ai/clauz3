@@ -154,19 +154,25 @@ facts limit(str, int) from "limits.tsv" without header.
 - **Columns.** The parenthesised list declares the relation's arity and each
   column's type, in the style of a Soufflé `.decl`. Every row, including the
   header, must have exactly that many columns.
-- **Types.** `str` keeps the cell verbatim, with no trimming. `int` and
-  `float` cells must match the same number syntax as an inline fact
-  (`-?\d+`, `-?\d+(\.\d+)?`) and are read as numbers.
+- **Types.** `str` keeps the cell verbatim, but a cell with leading or
+  trailing whitespace is refused rather than trimmed, so `" bob@x"` never
+  silently becomes a different address. `int` and `float` cells must match the
+  same number syntax as an inline fact (`-?\d+`, `-?\d+(\.\d+)?`) and are
+  read as numbers.
 - **Format.** The file's suffix picks the delimiter: `.csv` is
   comma-separated, `.tsv` tab-separated (case-insensitive; no other suffix is
   accepted). Quoting follows Python's `csv` module in strict mode, and the
-  file must be UTF-8.
+  file must be UTF-8. A leading byte order mark, which spreadsheets write, is
+  dropped rather than read into the first cell.
 - **Header.** Header handling is never guessed: `with header` skips the first
   row (which must still have the declared number of columns, and must exist),
   and `without header` reads every row as a fact. A header's cell text is not
   checked; it is documentation for whoever edits the file.
-- **Paths** are relative to the folder of the rules file. A rule text compiled
-  without a file (for example in a test) cannot use `facts`.
+- **Paths** are relative to the folder of the rules file, as given (a
+  symlinked rules file finds its data beside the link). An absolute path or
+  one with a `..` part is refused, so a policy's data stays in or below its
+  folder. A rule text compiled without a file (for example in a test) cannot
+  use `facts`.
 - **Merging.** Loaded rows join any inline facts of the same relation, and
   several `facts` directives may load the same relation; the relation is
   their union. A relation that only a `facts` directive defines is defined
@@ -277,13 +283,27 @@ file's bytes:
 so a decision can be traced to the exact data it was grounded against.
 `policy-compile` prints this list.
 
-The approval service keeps the loaded policy in memory. It also keeps the
-SHA-256 of every file the policy came from (the rules or JSON file itself and
-each fact file), and before each request rehashes them. If any changed, it
-reloads the policy, so an edited blocked list takes effect on the next
-request without a restart. If the reload fails (a file was deleted or a row
-was broken by the edit), the request is refused with HTTP 503 rather than
-decided against the old snapshot.
+The approval service keeps the loaded policy in memory, with the SHA-256 of
+every file it came from (the rules or JSON file itself, and each fact file).
+Before each request it rehashes them. If any changed, it **refuses** the
+request with HTTP 503 until it is restarted; it neither reloads nor decides
+against the stale snapshot. Each automatic decision records these
+`policy_sources` (path and hash) beside the rule that fired.
+
+It does not reload, on purpose. Fact files are approval authority exactly as
+the rules file is: adding a row to `colleagues.csv` widens what is permitted
+without a human, and deleting one from `blocked.csv` disables a deny. A hot
+reload would let an edit to either take effect on the next request, so an
+agent able to write the file could approve its own program. Instead:
+
+- `clauz3 start --policy FILE.rules` loads the policy at start and treats every
+  fact file it reads as a protected path, like the policy itself: in a
+  workspace-edit session the editor refuses to write it and the bridge
+  refuses proofs and approvals after a native change;
+- the session's selection fingerprint includes the fact files (`policy
+  facts`), so `clauz3 resume` refuses once one changed;
+- keep fact files outside the agent's writable scope, with the same operator
+  ownership as the rules file. To change them, edit and restart.
 
 ## Reduction to the existing entailment check
 
@@ -534,7 +554,8 @@ places will expect a Permit and be surprised.
 **Recommendation: one source of truth.** Keep the list in one data file and
 point both at it: the trusted `contacts()` reads `colleagues.csv` at run
 time, and the rule file loads the same `colleagues.csv` as facts. Then the
-two at least agree on the data. Until they are linked (below), write the
+two at least agree on the data, and the file is protected once, as policy
+authority. Until they are linked (below), write the
 program's guarantee against the literal list the policy grounds
 (`only(["ann@…", "bob@…"])`), or let the program fall to Ask.
 
@@ -576,9 +597,10 @@ piece is small, so the link is not built.
   program.
 - **Per-request only.** As with JSON policies, there is no ledger across
   requests, so "at most ten bookings a month" is out of scope.
-- **The rule file is policy authority.** Its facts decide what is accepted, so
-  it needs the same operator ownership, integrity and placement outside the
-  agent's writable scope as the JSON policy.
+- **The rule file and its fact files are policy authority.** Their facts
+  decide what is accepted, so they need the same operator ownership,
+  integrity and placement outside the agent's writable scope as the JSON
+  policy. `clauz3 start` protects every fact file the policy loads.
 - **The vocabulary is not typed.** The checker does not know a contract's
   parameter types; a wrong argument is found when the clause is proved, and
   that rule is undetermined (for a deny, the request goes to Ask).
@@ -603,7 +625,8 @@ piece is small, so the link is not built.
 | --- | --- |
 | Parser, static checks, user model, compiler | `src/clauz3/approvals/rules.py` |
 | Fact files, `fact_files` audit | `read_fact_file` in `rules.py` |
-| Reload on a changed policy or fact file | `refresh_approval_policy` in `policy.py`, called by the approval service |
+| Refuse after a policy or fact file changes | `check_policy_unchanged` in `policy.py`, called by the approval service |
+| Fact files as protected paths and in the resume fingerprint | `start_session` in `sessions/launcher.py`, `selection_fingerprints` in `sessions/records.py` |
 | `.rules` dispatch in `load_approval_policy` | `src/clauz3/approvals/policy.py` |
 | Undetermined deny falls to Ask | `_evaluate_rules` in `policy.py` |
 | `clauz3 policy-compile FILE.rules` | `src/clauz3/cli.py` |

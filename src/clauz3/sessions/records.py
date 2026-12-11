@@ -139,8 +139,18 @@ def load_session(session_id: str) -> SessionRecord:
 
 
 def selection_fingerprints(
-    cwd: Path, roots: list[Path], policy: Path | None, skills: tuple[SkillDocument, ...]
+    cwd: Path,
+    roots: list[Path],
+    policy: Path | None,
+    skills: tuple[SkillDocument, ...],
+    fact_files: tuple[Path, ...] = (),
 ) -> dict[str, str]:
+    """Hashes of what a session selected; resuming refuses any that changed.
+
+    ``fact_files`` are the data files a ``.rules`` policy loads. They get their
+    own ``policy facts`` entry, present only when there are some, so a session
+    recorded before fact files existed still resumes.
+    """
     files: dict[str, str] = {}
     # Include package initializers outside individual trusted roots as well as
     # the trusted source. Adding/removing a library changes the root inventory.
@@ -170,4 +180,19 @@ def selection_fingerprints(
         "libraries": hashlib.sha256(tools.encode()).hexdigest(),
         "policy": hashlib.sha256(policy.read_bytes()).hexdigest() if policy else "none",
         "skill documents": hashlib.sha256(documents.encode()).hexdigest(),
+        **(
+            {
+                "policy facts": hashlib.sha256(
+                    json.dumps(
+                        {
+                            str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                            for path in fact_files
+                        },
+                        sort_keys=True,
+                    ).encode()
+                ).hexdigest()
+            }
+            if fact_files
+            else {}
+        ),
     }

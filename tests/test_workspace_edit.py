@@ -208,6 +208,35 @@ Path("session-result.json").write_text(json.dumps(results))
     assert record.workspace_edit is True
 
 
+def test_start_protects_the_fact_files_a_rules_policy_loads(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fact file is approval authority, protected like the policy itself."""
+    for name in ("approval.rules", "blocked.csv", "colleagues.csv"):
+        (project / name).write_bytes((EMAIL / name).read_bytes())
+    fake_claude(
+        tmp_path,
+        monkeypatch,
+        """
+from pathlib import Path
+settings = json.loads(args[args.index("--settings") + 1])
+bridge = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["clauz3"]
+snapshot = bridge["args"][bridge["args"].index("--protected-snapshot") + 1]
+Path("seen.json").write_text(json.dumps({
+    "deny": settings["permissions"]["deny"],
+    "extra": json.loads(Path(snapshot).read_text())["extra"],
+}))
+""",
+    )
+    policy = ["--policy", str(project / "approval.rules")]
+    assert main(["start", "claude", "--no-browser", "--workspace-edit", *policy]) == 0
+    seen = json.loads((project / "seen.json").read_text())
+    assert seen["extra"] == ["approval.rules", "blocked.csv", "colleagues.csv"]
+    ci = workspace_edit.case_insensitive
+    for name in seen["extra"]:
+        assert f"Edit(/{project.as_posix()}/{ci(name)})" in seen["deny"], name
+
+
 @pytest.mark.parametrize(
     ("env", "message"),
     [

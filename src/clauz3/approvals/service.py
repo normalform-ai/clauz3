@@ -64,8 +64,8 @@ from clauz3.approvals.policy import (
     ApprovalPolicy,
     ApprovalPolicyError,
     auto_approval_response,
+    check_policy_unchanged,
     evaluate_policy,
-    refresh_approval_policy,
 )
 from clauz3.approvals.profiles.store import ProfileStore
 from clauz3.approvals.profiles.verification import verify as verify_profile
@@ -615,15 +615,14 @@ def create_approval_app(
         authorization: str | None = Header(default=None),
         origin: str | None = Header(default=None),
     ) -> dict[str, object]:
-        nonlocal policy
         _check_origin(origin, request)
         with condition:
             _check_auth(authorization)
             if policy is not None:
-                # Decide against the policy and fact files as they are now.
-                # A source that no longer loads refuses the request.
+                # Never decide against a policy or fact file that changed on
+                # disk after it was loaded: refuse until the service restarts.
                 try:
-                    policy = refresh_approval_policy(policy)
+                    check_policy_unchanged(policy)
                 except ApprovalPolicyError as exc:
                     raise HTTPException(
                         status_code=503, detail=f"approval policy: {exc}"
@@ -831,6 +830,11 @@ def create_approval_app(
                     record["auto_decision"] = {
                         "rule": decision.rule,
                         "reason": decision.reason,
+                        # The files the policy was grounded against.
+                        "policy_sources": [
+                            {"path": str(path), "sha256": digest}
+                            for path, digest in policy.sources
+                        ],
                     }
             if profile is not None and basis is not None and "approval" not in record:
                 rule = profile.match(str(basis["signature"]))
