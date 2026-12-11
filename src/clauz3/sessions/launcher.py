@@ -23,6 +23,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
+from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
@@ -42,6 +43,7 @@ from clauz3.approvals.login_links import (
 from clauz3.approvals.policy import load_approval_policy
 from clauz3.approvals.qr import render_share_qr
 from clauz3.approvals.receipts import SIGNING_KEY_ENV, VERIFY_KEY_ENV, generate_keypair
+from clauz3.approvals.tailscale import Tailscale
 from clauz3.libraries.health import layer_problem
 from clauz3.libraries.install import InstallError
 from clauz3.libraries.layout import domain_name, expand_import_roots
@@ -500,21 +502,26 @@ def _wait_ready(process: subprocess.Popen[bytes], url: str) -> None:
     raise StartError("approval service did not become ready within 15 seconds")
 
 
-def _start_remote(url: str, decision: str, *, show_qr: bool) -> None:
+def _start_remote(url: str, decision: str, *, show_qr: bool, via: str = "lan") -> None:
     """Turn on remote control through the service's loopback API.
 
     The share URL holds the remote credential, so it is shown only as a QR
     on an interactive terminal (``--no-qr`` suppresses that too) and never as
-    text. A refusal, such as no private LAN address, leaves the local
-    workspace running.
+    text. Through Tailscale the terminal shows no QR at all: tailscaled
+    reaches the service from loopback, so clauz3 cannot refuse a program
+    here that read the code from the terminal, as it does on the LAN. A
+    refusal, such as no private LAN address, leaves the local workspace
+    running.
     """
     request = Request(
-        f"{url}/api/remote/start",
+        f"{url}/api/remote/start?via={via}",
         method="POST",
         headers={"Authorization": f"Bearer {decision}"},
     )
     try:
-        with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
+        # Through Tailscale the service may wait on several CLI calls.
+        timeout = 40 if via == "tailscale" else 10
+        with build_opener(ProxyHandler({})).open(request, timeout=timeout) as response:
             snapshot = json.load(response)
     except HTTPError as exc:
         detail = exc.reason
@@ -529,10 +536,15 @@ def _start_remote(url: str, decision: str, *, show_qr: bool) -> None:
         return
     print(
         f"Remote control: on at {snapshot['origin']}. Anyone holding its QR code "
-        "can approve actions. Plain HTTP: use a network you trust.",
+        "can approve actions. "
+        + (
+            "HTTPS through Tailscale: open it on a device on your tailnet."
+            if via == "tailscale"
+            else "Plain HTTP: use a network you trust."
+        ),
         file=sys.stderr,
     )
-    if show_qr and render_share_qr(sys.stderr, snapshot["share_url"]):
+    if via == "lan" and show_qr and render_share_qr(sys.stderr, snapshot["share_url"]):
         print("Scan this with your phone's camera.", file=sys.stderr)
     else:
         print(
@@ -708,7 +720,7 @@ def start_session(
     tutorial: bool = False,
     approver_key_fd: int | None = None,
     max_sessions: int | None = None,
-    remote: bool = False,
+    remote: Literal["lan", "tailscale"] | None = None,
     show_qr: bool = True,
     embedded: bool = False,
     workspace_edit: bool = False,
@@ -722,7 +734,8 @@ def start_session(
     """
     if remote and host != "127.0.0.1":
         raise StartError(
-            "--remote adds its own LAN listener; it cannot be combined with --host"
+            "--remote and --tailscale add their own listener; they cannot be "
+            "combined with --host"
         )
     if workspace_edit:
         _check_workspace_edit(agent=agent, unrestricted=unrestricted)
@@ -740,6 +753,10 @@ def start_session(
             remote=remote,
         )
         host_stdin = _check_host_stdin(sys.stdin)
+    if remote == "tailscale":
+        tailscale = Tailscale().status()
+        if tailscale.name is None:
+            raise StartError(f"--tailscale: {tailscale.reason}")
     try:
         providers.check_mode(agent, unrestricted, browser_ui=browser_ui)
         if approver_key_fd is not None:
@@ -1181,7 +1198,7 @@ def start_session(
                         "approver key yourself"
                     )
                 if remote:
-                    _start_remote(url, decision, show_qr=show_qr)
+                    _start_remote(url, decision, show_qr=show_qr, via=remote)
                 if browser_ui:
                     print(f"Clauz3 workspace ready. {_stop_hint()}", file=sys.stderr)
                     while service.poll() is None:
@@ -1401,7 +1418,7 @@ def _check_embedded(
     browser_ui: bool,
     prompt: str | None,
     model: str | None,
-    remote: bool = False,
+    remote: Literal["lan", "tailscale"] | None = None,
 ) -> None:
     """Refuse an embedded start that the host could not run restricted.
 

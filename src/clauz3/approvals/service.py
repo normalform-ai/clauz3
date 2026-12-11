@@ -1,5 +1,6 @@
 """FastAPI approval service for clauz3 run."""
 
+import asyncio
 import hmac
 import json
 import secrets
@@ -69,6 +70,7 @@ from clauz3.approvals.profiles.store import ProfileStore
 from clauz3.approvals.profiles.verification import verify as verify_profile
 from clauz3.approvals.receipts import signing_key
 from clauz3.approvals.remote import (
+    REMOTE_ORIGIN_SCOPE,
     REMOTE_SCOPE,
     SESSION_PATH,
     RemoteControl,
@@ -327,7 +329,7 @@ def create_approval_app(
             # page from another server on the LAN address would pass a
             # hostname check. Compare the whole origin with the Host the
             # gate pinned.
-            if origin != f"http://{request.headers.get('host')}":
+            if origin != request.scope[REMOTE_ORIGIN_SCOPE]:
                 raise HTTPException(status_code=403, detail="origin not allowed")
             return
         if allowed_hosts is None:
@@ -1017,6 +1019,7 @@ def _install_remote_control(
     async def remote_lifecycle(
         action: str,
         request: Request,
+        via: str = "lan",
         authorization: str | None = Header(default=None),
         origin: str | None = Header(default=None),
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
@@ -1036,19 +1039,20 @@ def _install_remote_control(
         if action not in {"start", "stop"}:
             raise HTTPException(404, "unknown remote-control action")
         try:
-            await (remote.start() if action == "start" else remote.stop())
+            await (remote.start(via) if action == "start" else remote.stop())
         except RemoteControlError as exc:
             raise HTTPException(409, str(exc)) from exc
-        return JSONResponse(
-            remote.snapshot(manage=True), headers={"Cache-Control": "no-store"}
-        )
+        # The snapshot reads `tailscale status` when stopped: off the loop.
+        snapshot = await asyncio.to_thread(remote.snapshot, manage=True)
+        return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
 
     @app.post(SESSION_PATH)
     async def remote_session(request: Request) -> Response:
         lan = request.scope.get(REMOTE_SCOPE)
         if lan is None:
             raise HTTPException(404)
-        if request.headers.get("origin") != http_origin(lan, remote.port):
+        origin = request.scope[REMOTE_ORIGIN_SCOPE]
+        if request.headers.get("origin") != origin:
             raise HTTPException(403, "origin not allowed")
         body = b""
         async for chunk in request.stream():
@@ -1077,6 +1081,7 @@ def _install_remote_control(
             token,
             httponly=True,
             samesite="strict",
+            secure=origin.startswith("https://"),
             path="/",
         )
         return response
