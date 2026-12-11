@@ -559,7 +559,9 @@ def test_operator_library_changes_rebaseline_the_workspace(
     sessions = SessionManager(FastAPI(), config(project, server=True))
     before = sessions.protected_flag()
     assert before[0] == "--protected-snapshot"
-    (project / "Justfile").write_text("operator change\n")
+    # A library change (under .clauz3/) is adopted ...
+    (project / ".clauz3" / "cz3tools").mkdir(parents=True, exist_ok=True)
+    (project / ".clauz3" / "cz3tools" / "new.py").write_text("")
     sessions.rebaseline()
     after = sessions.protected_flag()
     assert after != before
@@ -704,3 +706,35 @@ def test_the_tutorial_is_refused_with_workspace_edit(
     monkeypatch.chdir(project)
     assert main(["ui", "--tutorial", "--workspace-edit", "--no-browser"]) == 2
     assert "restricted browser UI session" in capsys.readouterr().err
+
+
+def test_a_rebaseline_never_adopts_changes_outside_the_libraries(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+
+    from clauz3.sessions.chat import SessionManager
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    sessions = SessionManager(FastAPI(), config(project, server=True))
+    before = sessions.protected_flag()
+    (project / "Justfile").write_text("changed during the library change\n")
+    with pytest.raises(ValueError, match="changed: Justfile"):
+        sessions.rebaseline()
+    assert sessions.protected_flag() == before
+
+
+def test_a_legacy_tools_library_change_is_adopted(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import FastAPI
+
+    from clauz3.sessions.chat import SessionManager
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    (project / "tools" / "acme").mkdir(parents=True)
+    sessions = SessionManager(FastAPI(), config(project, server=True))
+    before = sessions.protected_flag()
+    (project / "tools" / "acme" / "effects.py").write_text("")
+    sessions.rebaseline()
+    assert sessions.protected_flag() != before

@@ -107,7 +107,14 @@ function readText(path, requested) {
   const info = fsQuietly(() => statSync(path), requested);
   if (!info.isFile()) throw new WorkspacePathError(`${requested} is not a file.`);
   if (info.size > MAX_BYTES) throw new WorkspacePathError(`${requested} is larger than 1 MiB.`);
-  return fsQuietly(() => readFileSync(path, "utf8"), requested);
+  const bytes = fsQuietly(() => readFileSync(path), requested);
+  // Refuse rather than replace bytes that are not UTF-8: an edit writes the
+  // whole text back and would corrupt them.
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new WorkspacePathError(`${requested} is not UTF-8 text.`);
+  }
 }
 
 function text(value) {

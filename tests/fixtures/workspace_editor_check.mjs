@@ -54,6 +54,14 @@ await refused(read, { path: "src/out/secret.txt" }, /outside the project through
 await refused(write, { path: "src/dangling", content: "x" }, /broken symlink/);
 await refused(write, { path: "src/dangling/x", content: "x" }, /broken symlink/);
 await refused(write, { path: "a\0b", content: "x" }, /file path/);
+// Non-UTF-8 files are refused rather than corrupted by an edit.
+writeFileSync(join(root, "latin1.txt"), Buffer.from([0x63, 0x61, 0x66, 0xe9]));
+await refused(edit, { path: "latin1.txt", old_text: "caf", new_text: "x" }, /not UTF-8/);
+assert.deepEqual([...readFileSync(join(root, "latin1.txt"))], [0x63, 0x61, 0x66, 0xe9]);
+// A UTF-8 byte-order mark survives an edit.
+writeFileSync(join(root, "bom.txt"), Buffer.from([0xef, 0xbb, 0xbf, 0x63, 0x61, 0x66, 0x0a]));
+await call(edit, { path: "bom.txt", old_text: "caf", new_text: "x" });
+assert.deepEqual([...readFileSync(join(root, "bom.txt"))], [0xef, 0xbb, 0xbf, 0x78, 0x0a]);
 // No folder at a protected file's name.
 // (An existing file refuses as ENOTDIR first; a missing one by its rule.)
 for (const path of ["Justfile/x", "AGENTS.md/x", "pkg/__init__.py/x", "Makefile/x"]) {

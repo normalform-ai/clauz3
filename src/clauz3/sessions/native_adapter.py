@@ -129,7 +129,10 @@ class NativeAdapter:
         meta = params.get("_meta", {}).get("clauz3", {})
         self.restricted = self.agent == "pi" and meta.get("unrestricted") is not True
         # Protected-path rules for the editor; None outside workspace edit.
-        workspace_edit = meta.get("workspace_edit") if self.restricted else None
+        workspace_edit = meta.get("workspace_edit")
+        if workspace_edit is not None and not self.restricted:
+            # The last trusted hop: never drop the editor and keep Pi's own.
+            raise ValueError("Workspace edit needs restricted Pi")
         self.workspace_edit = workspace_edit is not None
         path = session_path(self.session_id)
         if resume:

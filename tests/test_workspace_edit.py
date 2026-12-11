@@ -330,16 +330,20 @@ def test_deny_rules_refuse_extra_paths_with_glob_characters(tmp_path: Path) -> N
 def test_probe_that_chatters_without_reporting_fails_closed(tmp_path: Path) -> None:
     chatty = tmp_path / "chatty"
     chatty.write_text(
-        f"#!{sys.executable}\nimport time\n"
-        "while True:\n    print('{}', flush=True)\n    time.sleep(0.1)\n"
+        f"#!{sys.executable}\nwhile True:\n    print('{{}}', flush=True)\n"
     )
     chatty.chmod(0o700)
-    started = time.monotonic()
-    with pytest.raises(ValueError, match="did not report its tools in time"):
-        check_claude_tools(
-            [str(chatty)], cwd=tmp_path, env={}, expected=["Read"], timeout=1
-        )
-    assert time.monotonic() - started < 5
+    # In a subprocess with a timeout: a regression must fail, not hang the suite.
+    code = (
+        "from pathlib import Path\n"
+        "from clauz3.sessions.workspace_edit import check_claude_tools\n"
+        f"check_claude_tools([{str(chatty)!r}], cwd=Path({str(tmp_path)!r}), "
+        "env={}, expected=['Read'], timeout=1)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30
+    )
+    assert "did not report its tools in time" in result.stderr
 
 
 def test_programs_are_never_looked_up_inside_the_project(
