@@ -43,6 +43,10 @@ DEFAULT_PROOF_TIMEOUT = 30.0
 PROOF_WALL_TIMEOUT_ENV = "CLAUZ3_PROOF_WALL_TIMEOUT_SECONDS"
 WALL_TIMEOUT_FACTOR = 10.0
 STATUS_FILE_ENV = "CLAUZ3_RUN_STATUS_FILE"
+# The per-session bearer token of a bridge served over loopback HTTP
+# (clauz3 start --bridge-outside-agent). The bridge removes it from its own
+# environment on startup, so its workers and approved programs never see it.
+BRIDGE_TOKEN_ENV = "CLAUZ3_BRIDGE_TOKEN"
 _TERMINAL = {"completed", "refused", "failed", "cancelled", "approval_expired"}
 _WORKER_PHASES = {
     "checking",

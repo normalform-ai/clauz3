@@ -36,6 +36,9 @@ if "-p" in args:
     assert "--no-session-persistence" in args
     assert os.environ["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:")
     assert os.environ["ANTHROPIC_API_KEY"] == "clauz3-tool-probe"
+    if os.environ.get("PROBE_RECORD"):
+        with open(os.environ["PROBE_RECORD"], "w") as record:
+            json.dump({"args": args, "env": sorted(os.environ)}, record)
     sys.stdin.readline()
     tools = [t for t in args[args.index("--tools") + 1].split(",") if t]
     tools += ["mcp__clauz3__" + n for n in SIX]
@@ -739,3 +742,39 @@ def test_real_claude_denies_protected_and_outside_writes(
     }
     assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
     assert (project / "Justfile").read_text() == "test:\n"
+
+
+def test_workspace_edit_probes_the_bridge_outside_the_agent(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With --bridge-outside-agent the tool probe checks the HTTP bridge the
+    session uses, and neither it nor the agent gets the runner's credentials."""
+    record = tmp_path / "probe.json"
+    monkeypatch.setenv("PROBE_RECORD", str(record))
+    fake_claude(
+        tmp_path,
+        monkeypatch,
+        """
+import json, os
+from pathlib import Path
+assert not any(k.startswith("CLAUZ3_APPROVAL") for k in os.environ)
+config = json.loads(Path(args[args.index("--mcp-config") + 1]).read_text())
+assert config["mcpServers"]["clauz3"]["type"] == "http"
+""",
+    )
+    assert (
+        main(
+            [
+                "start",
+                "claude",
+                "--no-browser",
+                "--workspace-edit",
+                "--bridge-outside-agent",
+            ]
+        )
+        == 0
+    )
+    probe = json.loads(record.read_text())
+    assert not any(name.startswith("CLAUZ3_APPROVAL") for name in probe["env"])
+    config_path = Path(probe["args"][probe["args"].index("--mcp-config") + 1])
+    assert config_path.name == "mcp-config.json"  # a private file, not argv

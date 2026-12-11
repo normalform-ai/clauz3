@@ -27,7 +27,7 @@ import pytest
 
 from clauz3.cli import main
 from clauz3.libraries.discovery import installed_domains
-from clauz3.sessions import launcher
+from clauz3.sessions import launcher, tools
 
 EMAIL = Path(__file__).resolve().parents[1] / "examples/email"
 
@@ -256,6 +256,176 @@ sys.exit(7)
         ".gitignore",
         "cz3tools",
     ]
+
+
+def test_bridge_outside_agent_serves_the_tools_over_loopback_http(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bridge, and the workers that run approved programs, are clauz3's
+    children; the agent gets an HTTP entry with a bearer token, and none of
+    the runner's credentials, so a host may strip or sandbox the agent."""
+    monkeypatch.setenv("TEST_CASE", str(EMAIL / "cases/only_bob_pass.py"))
+    monkeypatch.setenv("CLAUZ3_PROOF_TIMEOUT_SECONDS", "20")
+    fake_agent(
+        tmp_path,
+        monkeypatch,
+        """
+import asyncio, json, os, sys
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+assert not any(k.startswith("CLAUZ3_APPROVAL") for k in os.environ), sorted(os.environ)
+assert "CLAUZ3_BRIDGE_TOKEN" not in os.environ
+import stat
+config_file = Path(sys.argv[sys.argv.index("--mcp-config") + 1])
+# The bearer token is in a file only this user can read, never in argv.
+assert stat.S_IMODE(config_file.stat().st_mode) == 0o600
+assert not any("Bearer" in arg for arg in sys.argv)
+config = json.loads(config_file.read_text())
+bridge = config["mcpServers"]["clauz3"]
+assert set(bridge) == {"type", "url", "headers"}, bridge
+assert bridge["type"] == "http" and bridge["url"].startswith("http://127.0.0.1:")
+try:
+    urlopen(Request(bridge["url"], data=b"{}",
+                    headers={"Content-Type": "application/json"}))
+except HTTPError as exc:
+    assert exc.code == 401
+else:
+    raise AssertionError("the bridge answered without its bearer token")
+
+async def session():
+    url, headers = bridge["url"], bridge["headers"]
+    async with streamablehttp_client(url, headers=headers) as (r, w, _):
+        async with ClientSession(r, w) as client:
+            await client.initialize()
+            names = {t.name for t in (await client.list_tools()).tools}
+            source = Path(os.environ["TEST_CASE"]).read_text()
+            result = await client.call_tool("run", {"source": source})
+            return names, result.content[0].text
+
+names, approved = asyncio.run(session())
+assert names == {"run", "tools", "libraries", "status", "list_skills", "read_skill"}
+assert "exit code: 0" in approved, approved
+assert "approval: auto_approved receipt=clz2." in approved, approved
+sys.exit(7)
+""",
+    )
+    assert (
+        main(
+            [
+                "start",
+                "claude",
+                "--no-browser",
+                "--bridge-outside-agent",
+                "--policy",
+                str(EMAIL / "approval-policy.json"),
+            ]
+        )
+        == 7
+    )
+
+
+def test_a_bridge_outside_agent_session_resumes_with_the_bridge_outside(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``clauz3 resume`` must not move the bridge, and the runner's
+    credentials, back into an agent the host stripped or sandboxed."""
+    # A stale token in the launching shell reaches no session process.
+    monkeypatch.setenv("CLAUZ3_BRIDGE_TOKEN", "stale")
+    fake_agent(
+        tmp_path,
+        monkeypatch,
+        """
+import json, os, sys
+from pathlib import Path
+args = sys.argv
+config = json.loads(Path(args[args.index('--mcp-config') + 1]).read_text())
+config = config['mcpServers']['clauz3']
+result = {
+ 'id': args[args.index('--resume' if '--resume' in args else '--session-id') + 1],
+ 'type': config.get('type'),
+ 'runner_env': sorted(k for k in os.environ if k.startswith('CLAUZ3_APPROVAL')),
+ 'stale_token': 'CLAUZ3_BRIDGE_TOKEN' in os.environ,
+}
+Path('launch-result.json').write_text(json.dumps(result))
+""",
+    )
+    assert main(["start", "claude", "--no-browser", "--bridge-outside-agent"]) == 0
+    initial = json.loads((project / "launch-result.json").read_text())
+    assert main(["resume", initial["id"], "--no-browser"]) == 0
+    resumed = json.loads((project / "launch-result.json").read_text())
+    for result in (initial, resumed):
+        assert result["type"] == "http"
+        assert result["runner_env"] == []
+        assert result["stale_token"] is False
+
+
+def test_a_stale_bridge_token_never_reaches_a_stdio_session(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLAUZ3_BRIDGE_TOKEN", "stale")
+    fake_agent(
+        tmp_path,
+        monkeypatch,
+        """
+import json, os, sys
+config = json.loads(sys.argv[sys.argv.index('--mcp-config') + 1])
+bridge = config['mcpServers']['clauz3']
+assert 'CLAUZ3_BRIDGE_TOKEN' not in os.environ
+assert 'CLAUZ3_BRIDGE_TOKEN' not in bridge['env']
+sys.exit(7)
+""",
+    )
+    assert main(["start", "claude", "--no-browser"]) == 7
+
+
+def test_the_session_stops_when_the_outside_bridge_exits(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A dead bridge leaves the agent with no tools; stop rather than carry on."""
+
+    def dead_bridge(
+        command: list[str], *, cwd: Path, env: dict[str, str], log: Path
+    ) -> tuple[subprocess.Popen[bytes], tuple[str, str]]:
+        bridge = subprocess.Popen([sys.executable, "-c", "pass"])
+        bridge.wait()
+        return bridge, ("http://127.0.0.1:9/mcp", "token")
+
+    monkeypatch.setattr(launcher, "_start_http_bridge", dead_bridge)
+    fake_agent(tmp_path, monkeypatch, "import time\ntime.sleep(30)\n")
+    started = time.monotonic()
+    assert main(["start", "claude", "--no-browser", "--bridge-outside-agent"]) == 2
+    assert time.monotonic() - started < 25
+    assert "MCP bridge exited; stopping the agent" in capsys.readouterr().err
+
+
+def test_a_bridge_that_cannot_serve_never_gets_an_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The launcher waits for the bridge to answer (401) before starting the
+    agent, and a bridge that dies first is reported with its last line."""
+    failing = [sys.executable, "-c", "raise OSError('bad fd')"]
+    with pytest.raises(launcher.StartError, match="bad fd"):
+        launcher._start_http_bridge(
+            failing, cwd=tmp_path, env=dict(os.environ), log=tmp_path / "bridge.log"
+        )
+
+
+def test_bridge_outside_agent_is_for_terminal_claude_only() -> None:
+    with pytest.raises(launcher.StartError, match="terminal claude session only"):
+        launcher.start_session(agent="codex", bridge_outside_agent=True)
 
 
 def test_missing_agent_and_tools(
@@ -1640,7 +1810,8 @@ def test_embedded_refuses_remote_control() -> None:
         )
 
 
-def test_launcher_doctests() -> None:
-    result = doctest.testmod(launcher, optionflags=doctest.ELLIPSIS)
+@pytest.mark.parametrize("module", [launcher, tools], ids=lambda m: m.__name__)
+def test_launcher_doctests(module: Any) -> None:
+    result = doctest.testmod(module, optionflags=doctest.ELLIPSIS)
     assert result.attempted > 0
     assert result.failed == 0
