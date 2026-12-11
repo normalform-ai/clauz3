@@ -266,6 +266,8 @@ def test_load_approval_policy_reads_rules_by_suffix() -> None:
 def test_rules_suffix_is_case_insensitive(tmp_path: Path) -> None:
     path = tmp_path / "policy.RULES"
     path.write_text((EMAIL / "approval.rules").read_text())
+    for name in ("blocked.csv", "colleagues.csv"):
+        (tmp_path / name).write_text((EMAIL / name).read_text())
     assert len(load_approval_policy(path).rules) == 2
 
 

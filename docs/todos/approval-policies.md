@@ -205,10 +205,11 @@ Those features are proposed, not part of the implementation described above.
   "avoid this set" contract, so each blocked address is one clause. Richer
   avoidance and set predicates are trusted-layer work, not policy-engine work.
 - **Policy provenance.** Only an explicit `--policy <file>` is supported,
-  loaded once at startup. A default location (e.g.
-  `.clauz3/approval-policy.json`), hot reload, and signing — the policy is what
-  auto-issues receipts without a human, so its integrity matters — are future
-  work.
+  loaded once at startup. If it, or a fact file a `.rules` policy loads,
+  changes afterwards, the service refuses requests (HTTP 503) until restarted.
+  A default location (e.g. `.clauz3/approval-policy.json`), deliberate hot
+  reload, and signing — the policy is what auto-issues receipts without a
+  human, so its integrity matters — are future work.
 - **Inherits the receipt-enforcement gap.** An auto-approval issues an `auto-…`
   receipt, but trusted functions do not yet verify receipts against bound
   arguments at execution time; auto-approval is exactly as strong as the proof,

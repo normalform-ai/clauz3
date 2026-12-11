@@ -4,6 +4,7 @@ prove := "uv run clauz3 prove --trusted-root " + trusted
 # Proves each case in one process: *_pass.py must prove, *_fail.py must not.
 prove-cases := "uv run python -m clauz3._prove_cases --trusted-root " + trusted
 policy-check := "uv run clauz3 policy-check --policy approval-policy.json --trusted-root " + trusted + " --import-root ."
+rules-check := "uv run clauz3 policy-check --policy approval.rules --trusted-root " + trusted + " --import-root ."
 
 test: lint cases policy
 
@@ -16,7 +17,15 @@ lint:
 cases: while-loop-skip aug-assign-fail aug-assign-rewritten-fail
     {{prove-cases}} cases/*_pass.py cases/*_fail.py
 
-policy: policy-auto-pass policy-auto-reject policy-ask
+policy: policy-auto-pass policy-auto-reject policy-ask policy-rules
+
+# approval.rules loads its address lists from colleagues.csv and blocked.csv,
+# and must decide every case as approval-policy.json does.
+policy-rules:
+    uv run clauz3 policy-compile approval.rules > /dev/null
+    {{rules-check}} --expect auto_approved cases/only_bob_pass.py
+    {{rules-check}} --expect auto_rejected cases/policy_reject.py
+    {{rules-check}} --expect ask cases/policy_ask.py
 
 policy-auto-pass:
     {{policy-check}} --expect auto_approved cases/only_bob_pass.py

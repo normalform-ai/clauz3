@@ -63,7 +63,9 @@ from clauz3.approvals.login_links import (
 )
 from clauz3.approvals.policy import (
     ApprovalPolicy,
+    ApprovalPolicyError,
     auto_approval_response,
+    check_policy_unchanged,
     evaluate_policy,
 )
 from clauz3.approvals.profiles.store import ProfileStore
@@ -671,6 +673,15 @@ def create_approval_app(
         _check_origin(origin, request)
         with condition:
             _check_auth(authorization)
+            if policy is not None:
+                # Never decide against a policy or fact file that changed on
+                # disk after it was loaded: refuse until the service restarts.
+                try:
+                    check_policy_unchanged(policy)
+                except ApprovalPolicyError as exc:
+                    raise HTTPException(
+                        status_code=503, detail=f"approval policy: {exc}"
+                    ) from exc
             generation = workspace_generation
             request_asker = current_asker
             request_asker_generation = asker_generation
@@ -896,6 +907,11 @@ def create_approval_app(
                     record["auto_decision"] = {
                         "rule": decision.rule,
                         "reason": decision.reason,
+                        # The files the policy was grounded against.
+                        "policy_sources": [
+                            {"path": str(path), "sha256": digest}
+                            for path, digest in policy.sources
+                        ],
                     }
             if profile is not None and basis is not None and "approval" not in record:
                 rule = profile.match(str(basis["signature"]))

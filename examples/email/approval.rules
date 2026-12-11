@@ -1,12 +1,11 @@
 % The rules of approval-policy.json, in the rule language
-% (docs/design/rule-language.md).
+% (docs/design/rule-language.md). The address lists live in CSV files beside
+% this one, so they can be edited without touching the rules.
 
 use pol = cz3tools.email.trusted.contracts.
 
-blocked("ceo@example.com").
-blocked("press@example.com").
-colleague("bob@example.com").
-colleague("ann@example.com").
+facts blocked(str) from "blocked.csv" with header.
+facts colleague(str) from "colleagues.csv" with header.
 
 deny deny_blocked_recipients "the program cannot prove it never emails a blocked address" :-
     blocked(A),

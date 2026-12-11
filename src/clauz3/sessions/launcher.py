@@ -899,9 +899,11 @@ def start_session(
             raise StartError(str(exc)) from exc
     if not 0 <= port <= 65535:
         raise StartError("--port must be between 0 and 65535")
+    # The policy file and every fact file it loads are approval authority.
+    policy_data: tuple[Path, ...] = ()
     if policy is not None:
         policy = policy.resolve()
-        load_approval_policy(policy)
+        policy_data = tuple(path for path, _ in load_approval_policy(policy).sources)
     cwd = Path.cwd().resolve()
     if workspace_edit:
         # This process and everything it starts look programs up outside the
@@ -960,7 +962,7 @@ def start_session(
                 "Warning: no SKILL.md documents found in the selected folders.",
                 file=sys.stderr,
             )
-    selection = selection_fingerprints(cwd, roots, policy, skills)
+    selection = selection_fingerprints(cwd, roots, policy, skills, policy_data[1:])
     if _resume is not None:
         changed = [
             name for name in selection if selection[name] != _resume.selection.get(name)
@@ -1016,9 +1018,7 @@ def start_session(
     # previously exported by the operator in this shell.
     base_env = {k: v for k, v in os.environ.items() if not scrubbed_env_name(k)}
     base_env["no_proxy"] = base_env["NO_PROXY"] = local_no_proxy(base_env)
-    protected_extra = relative_extras(
-        cwd, [*([policy] if policy is not None else []), *folders]
-    )
+    protected_extra = relative_extras(cwd, [*policy_data, *folders])
     deny = None
     if workspace_edit:
         # Proofs must not leave bytecode caches in protected folders.

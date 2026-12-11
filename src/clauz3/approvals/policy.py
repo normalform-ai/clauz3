@@ -29,10 +29,11 @@ The two decisions are duals over the same primitive:
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from clauz3.approvals.asker import ASKER_KINDS, asker_kind
@@ -84,6 +85,11 @@ class ApprovalPolicy:
     # (alias, dotted module) pairs the clause expressions resolve through
     imports: tuple[tuple[str, str], ...]
     rules: tuple[Rule, ...]
+    # (absolute path, sha256) of every file the policy was loaded from: the
+    # policy file itself first, then any fact files a ``.rules`` policy read.
+    # Paths are as given, not resolved, so a repointed symlink is a change.
+    # Empty for a policy built from data in memory.
+    sources: tuple[tuple[Path, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -112,12 +118,39 @@ def load_approval_policy(path: Path) -> ApprovalPolicy:
     if path.suffix.lower() == RULES_SUFFIX:
         return load_rule_policy(path)
     try:
-        raw = json.loads(path.read_text())
+        data = path.read_bytes()
+        raw = json.loads(data)
     except FileNotFoundError as exc:
         raise ApprovalPolicyError(f"approval policy not found: {path}") from exc
     except json.JSONDecodeError as exc:
         raise ApprovalPolicyError(f"invalid approval policy {path}: {exc}") from exc
-    return approval_policy_from_dict(raw)
+    return replace(
+        approval_policy_from_dict(raw),
+        sources=((path.absolute(), hashlib.sha256(data).hexdigest()),),
+    )
+
+
+def check_policy_unchanged(policy: ApprovalPolicy) -> None:
+    """Refuse a policy whose files changed after it was loaded.
+
+    A ``.rules`` policy is grounded against its fact files once, at load time.
+    A long-running service calls this before each decision, so it never
+    decides against a snapshot that no longer matches the files on disk. It
+    does not reload: the policy and its data are approval authority, and a
+    change takes effect only when the operator restarts the service, as it
+    would for a new session.
+    """
+    changed = [
+        str(path)
+        for path, digest in policy.sources
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest
+    ]
+    if changed:
+        raise ApprovalPolicyError(
+            "approval policy changed since it was loaded: "
+            + ", ".join(changed)
+            + "; restart the approval service to load it"
+        )
 
 
 def approval_policy_from_dict(data: object) -> ApprovalPolicy:

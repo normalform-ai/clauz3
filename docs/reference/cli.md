@@ -593,7 +593,7 @@ newer, the version its deny-rule matching is checked with in CI. Programs are
 looked up on a `PATH` without entries inside the project (`.` and relative
 entries included). The rules name the project by its absolute path, so a project
 whose path contains a glob character (`*?[]{}()!\`) is refused at startup,
-as is an extra protected path (`--policy`, `--skills-dir`, `core.hooksPath`)
+as is an extra protected path (`--policy` and any fact files a `.rules` policy loads, `--skills-dir`, `core.hooksPath`)
 containing one. Before the session starts, the launcher runs the same command
 once in print mode against an API address that refuses connections and reads
 the tools Claude reports in its `init` event. Unless they are exactly `Read`,
@@ -1056,9 +1056,13 @@ See [Approval policies](../todos/approval-policies.md).
 ## `clauz3 policy-compile`
 
 Check a `.rules` approval policy and print the ground JSON policy it compiles
-to. Rules are grounded against the facts in the file; nothing is proved and no
-trusted module is imported. Exits `2` if the file is missing or breaks a rule of
-the language.
+to. Rules are grounded against the facts in the file and the fact files it
+loads (`facts rel(str) from "file.csv" with header.`); nothing is proved and no
+trusted module is imported. The output's `fact_files` list names each fact file
+read, its row count and the SHA-256 of its contents. Warns on stderr about a
+fact file with no rows and a decision rule with no solutions. Exits `2` if the
+rules file or a fact file is missing, a fact file is malformed, or the rules
+break a rule of the language.
 
 ```
 clauz3 policy-compile RULES
