@@ -217,6 +217,28 @@ jobs:
       - name: Check confinement and signed approval without model credentials
         run: uv run pytest tests/test_pi_confinement.py tests/test_workspace.py
 
+  # The workspace-edit deny rules depend on Claude Code's permission matcher.
+  # Drive the pinned CLI against a scripted Messages API: no account, no model.
+  claude-workspace-edit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6.4.3
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Install the pinned Claude Code CLI
+        run: npm install -g @anthropic-ai/claude-code@2.1.325
+      - name: Install project
+        run: uv sync --dev
+      - name: Check the workspace-edit tool surface and deny rules
+        run: uv run pytest tests/test_workspace_edit.py
+
   # Runs alongside the test matrix rather than after it, on one Python
   # version: the sweep checks prover soundness over the corpus, which
   # is unlikely to depend on the interpreter version.
@@ -262,7 +284,7 @@ jobs:
   # failures until someone closes it.
   report-main-failure:
 
-    needs: [changes, test, pi-confinement, differential]
+    needs: [changes, test, pi-confinement, claude-workspace-edit, differential]
     if: failure() && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5

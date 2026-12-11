@@ -66,6 +66,7 @@ nav:
     - Write a chat bridge: how-to/chat-bridges.md
     - Integration testing: how-to/integration-testing.md
     - Use Pi as a harness: how-to/pi-harness.md
+    - Let the agent edit project files: how-to/workspace-edit.md
     - MCP integration: how-to/mcp.md
     - Extra runtime enforcement with deal: how-to/deal.md
   - Reference:

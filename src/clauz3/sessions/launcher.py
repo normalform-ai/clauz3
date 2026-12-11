@@ -49,9 +49,17 @@ from clauz3.libraries.setup import choose_libraries
 from clauz3.runner import discover_trusted_roots
 from clauz3.sessions import providers
 from clauz3.sessions.bridges import enabled_bridge_names
+from clauz3.sessions.protected import (
+    Snapshot,
+    changes,
+    relative_extras,
+    take_snapshot,
+)
 from clauz3.sessions.records import (
     SessionRecord,
+    load_protected_snapshot,
     load_session,
+    save_protected_snapshot,
     save_session,
     selection_fingerprints,
     session_lease,
@@ -67,10 +75,23 @@ from clauz3.sessions.terminal_bridge import (
     TERMINAL_ENV,
     read_input,
 )
+from clauz3.sessions.workspace_edit import (
+    CLAUDE_EDIT_TOOLS,
+    check_claude_tools,
+    claude_deny_rules,
+)
+from clauz3.sessions.workspace_edit import (
+    INSTRUCTIONS as WORKSPACE_EDIT_INSTRUCTIONS,
+)
 
 STARTUP_TIMEOUT = 15.0
+# Agents whose workspace-edit tier is implemented (docs/todos/workspace-edit.md).
+WORKSPACE_EDIT_AGENTS = ("claude",)
 # The native-command configuration below was verified with this CLI version.
 MIN_CLAUDE_VERSION = (2, 1, 283)
+# Workspace edit also relies on Claude's permission-rule matching (deny-rule
+# globs, gitignore folder semantics), verified with this version in CI.
+WORKSPACE_EDIT_MIN_CLAUDE_VERSION = (2, 1, 325)
 SESSION_INSTRUCTIONS = """You are running inside a clauz3 session.
 First read_skill(id="builtin:clauz3-authoring") for the supported Python subset
 and submission workflow. Use list_skills for previews of tested recipes and
@@ -288,8 +309,10 @@ class _Terminated(BaseException):
     pass
 
 
-def _check_claude_version(executable: str) -> None:
-    minimum = ".".join(map(str, MIN_CLAUDE_VERSION))
+def _check_claude_version(
+    executable: str, required: tuple[int, int, int] = MIN_CLAUDE_VERSION
+) -> None:
+    minimum = ".".join(map(str, required))
     try:
         result = subprocess.run(
             [executable, "--version"],
@@ -306,10 +329,11 @@ def _check_claude_version(executable: str) -> None:
         raise StartError(
             f"could not identify Claude Code version; {minimum} or newer is required"
         )
-    if tuple(map(int, match.groups())) < MIN_CLAUDE_VERSION:
+    if tuple(map(int, match.groups())) < required:
         raise StartError(
-            f"Claude Code {minimum} or newer is required for restricted native "
-            f"commands; found {match.group(0)}. Update Claude Code and retry."
+            f"Claude Code {minimum} or newer is required for this session's "
+            f"native-command and permission-rule handling; found "
+            f"{match.group(0)}. Update Claude Code and retry."
         )
 
 
@@ -488,11 +512,16 @@ def _bridge_command(cwd: Path, roots: list[Path]) -> list[str]:
 
 
 def _session_bridge_command(
-    cwd: Path, roots: list[Path], skills_snapshot: Path | None
+    cwd: Path,
+    roots: list[Path],
+    skills_snapshot: Path | None,
+    protected_snapshot: Path | None = None,
 ) -> list[str]:
     command = _bridge_command(cwd, roots)
     if skills_snapshot is not None:
         command += ["--skills-snapshot", str(skills_snapshot)]
+    if protected_snapshot is not None:
+        command += ["--protected-snapshot", str(protected_snapshot)]
     return command
 
 
@@ -501,12 +530,14 @@ def _check_bridge(
     roots: list[Path],
     env: dict[str, str],
     skills_snapshot: Path | None = None,
+    protected_snapshot: Path | None = None,
 ) -> None:
     # Probe in the exact interpreter and working directory Claude will use.
     # A development lockfile can hide incompatible dependencies in uvx/wheels.
+    bridge = _session_bridge_command(cwd, roots, skills_snapshot, protected_snapshot)
     try:
         result = subprocess.run(
-            [*_session_bridge_command(cwd, roots, skills_snapshot), "--check"],
+            [*bridge, "--check"],
             cwd=cwd,
             env=env,
             capture_output=True,
@@ -548,10 +579,18 @@ def _claude_command(
     skills_snapshot: Path | None = None,
     session_id: str | None = None,
     resume: bool = False,
+    protected_snapshot: Path | None = None,
+    workspace_edit_deny: list[str] | None = None,
 ) -> list[str]:
+    """The Claude command line; ``workspace_edit_deny`` selects workspace edit.
+
+    A workspace-edit session gets Read, Edit and Write besides the bridge, and
+    these ``Edit(...)`` deny rules for the protected paths.
+    """
     # Inline configuration is session-local: no project or user files to edit
     # or restore. The bridge accepts source, never a shell command or root flags.
-    bridge = _session_bridge_command(cwd, roots, skills_snapshot)
+    workspace_edit = workspace_edit_deny is not None
+    bridge = _session_bridge_command(cwd, roots, skills_snapshot, protected_snapshot)
     config = {
         "mcpServers": {
             "clauz3": {
@@ -561,6 +600,11 @@ def _claude_command(
             }
         }
     }
+    settings = dict(CLAUDE_SESSION_SETTINGS)
+    allowed = list(SESSION_TOOLS)
+    if workspace_edit:
+        settings["permissions"] = {"deny": workspace_edit_deny}
+        allowed += CLAUDE_EDIT_TOOLS
     command = [
         executable,
         *SESSION_CLI_FLAGS,
@@ -569,9 +613,9 @@ def _claude_command(
         "--setting-sources",
         "",
         "--settings",
-        json.dumps(CLAUDE_SESSION_SETTINGS),
+        json.dumps(settings),
         "--allowedTools",
-        ",".join(SESSION_TOOLS),
+        ",".join(allowed),
         "--append-system-prompt",
         SESSION_INSTRUCTIONS
         + CLI_SESSION_INSTRUCTIONS
@@ -579,13 +623,16 @@ def _claude_command(
             "Debug mode: you may also use native tools directly; they bypass "
             "clauz3 proofs and approval."
             if unrestricted
+            else WORKSPACE_EDIT_INSTRUCTIONS
+            if workspace_edit
             else "All file access and effects must go through installed tools "
             "and clauz3 run."
         ),
     ]
     if not unrestricted:
         command += RESTRICTED_ONLY_FLAGS
-        command += ["--tools", "", "--permission-mode", "dontAsk"]
+        tools = ",".join(CLAUDE_EDIT_TOOLS) if workspace_edit else ""
+        command += ["--tools", tools, "--permission-mode", "dontAsk"]
     else:
         command += ["--permission-mode", "default"]
     if session_id is not None:
@@ -618,6 +665,7 @@ def start_session(
     remote: bool = False,
     show_qr: bool = True,
     embedded: bool = False,
+    workspace_edit: bool = False,
     _resume: SessionRecord | None = None,
 ) -> int:
     """Start in the current directory, returning the agent's exit status.
@@ -629,6 +677,13 @@ def start_session(
     if remote and host != "127.0.0.1":
         raise StartError(
             "--remote adds its own LAN listener; it cannot be combined with --host"
+        )
+    if workspace_edit:
+        _check_workspace_edit(
+            agent=agent,
+            unrestricted=unrestricted,
+            browser_ui=browser_ui,
+            embedded=embedded,
         )
     host_stdin = -1
     if embedded:
@@ -690,6 +745,11 @@ def start_session(
         policy = policy.resolve()
         load_approval_policy(policy)
     cwd = Path.cwd().resolve()
+    if workspace_edit:
+        # This process and everything it starts look programs up outside the
+        # project only.
+        os.environ["PATH"] = outside_path(cwd, os.environ.get("PATH", ""))
+        _check_runtime_outside(cwd, [] if executable is None else [executable])
     if tutorial and (not browser_ui or unrestricted):
         raise StartError("The tutorial requires a restricted browser UI session")
     roots = (
@@ -741,13 +801,17 @@ def start_session(
                 + " changed; use clauz3 start to review a new session selection"
             )
     if not use_acp and not embedded:
-        _check_claude_version(executable)
+        _check_claude_version(
+            executable,
+            WORKSPACE_EDIT_MIN_CLAUDE_VERSION if workspace_edit else MIN_CLAUDE_VERSION,
+        )
     record = _resume or SessionRecord(
         session_id=str(uuid4()),
         cwd=str(cwd),
         agent=agent,
         model=model,
         unrestricted=unrestricted,
+        workspace_edit=workspace_edit,
         policy=str(policy) if policy else None,
         skills_dirs=list(map(str, folders)),
         selection=selection,
@@ -780,6 +844,18 @@ def start_session(
     # previously exported by the operator in this shell.
     base_env = {k: v for k, v in os.environ.items() if not scrubbed_env_name(k)}
     base_env["no_proxy"] = base_env["NO_PROXY"] = local_no_proxy(base_env)
+    protected_extra = relative_extras(
+        cwd, [*([policy] if policy is not None else []), *folders]
+    )
+    deny = None
+    if workspace_edit:
+        # Proofs must not leave bytecode caches in protected folders.
+        base_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        if agent == "claude":
+            try:
+                deny = claude_deny_rules(cwd, protected_extra)
+            except ValueError as exc:
+                raise StartError(str(exc)) from exc
     service: subprocess.Popen[bytes] | None = None
     harness: subprocess.Popen[bytes] | None = None
     saved_link: str | None = None
@@ -812,7 +888,34 @@ def start_session(
                 skills_snapshot.write_text(
                     json.dumps([skill.record() for skill in skills])
                 )
-            _check_bridge(cwd, roots, base_env, skills_snapshot)
+            protected_snapshot = None
+            snapshot = None
+            if workspace_edit:
+                if _resume is not None:
+                    # A resume continues the original session: protected
+                    # changes made since it started are not silently accepted.
+                    try:
+                        original = Snapshot.from_json(
+                            load_protected_snapshot(record.session_id)
+                        )
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        raise StartError(
+                            "cannot resume: this session's protected-path snapshot "
+                            "is missing or damaged; use clauz3 start for a new "
+                            "session"
+                        ) from exc
+                    if found := changes(original):
+                        raise StartError(
+                            "cannot resume: protected paths changed since this "
+                            "session started: "
+                            + ", ".join(found[:10])
+                            + "; review them and use clauz3 start for a new session"
+                        )
+                # Taken before any agent starts, outside the project.
+                snapshot = take_snapshot(cwd, protected_extra)
+                protected_snapshot = Path(session_directory) / "protected.json"
+                protected_snapshot.write_text(snapshot.to_json())
+            _check_bridge(cwd, roots, base_env, skills_snapshot, protected_snapshot)
             print(
                 "MCP bridge checked: run, tools, libraries, status, "
                 "list_skills, read_skill. "
@@ -840,7 +943,11 @@ def start_session(
                 APPROVAL_TOKEN_ENV: submission,
                 VERIFY_KEY_ENV: verifying,
             }
-            for name in (PROOF_TIMEOUT_ENV, PROOF_WALL_TIMEOUT_ENV):
+            for name in (
+                PROOF_TIMEOUT_ENV,
+                PROOF_WALL_TIMEOUT_ENV,
+                "PYTHONDONTWRITEBYTECODE",
+            ):
                 if name in base_env:
                     runner_env[name] = base_env[name]
             service_env = {
@@ -1017,8 +1124,40 @@ def start_session(
                         "Debug mode: native agent tools can bypass clauz3 approval.",
                         file=sys.stderr,
                     )
+                if workspace_edit and not use_acp:
+                    # Fail closed: the tools Claude itself reports must be
+                    # exactly its editor and the bridge's six.
+                    try:
+                        check_claude_tools(
+                            _claude_command(
+                                executable,
+                                cwd=cwd,
+                                roots=roots,
+                                env=runner_env,
+                                model=model,
+                                prompt=None,
+                                unrestricted=False,
+                                skills_snapshot=skills_snapshot,
+                                protected_snapshot=protected_snapshot,
+                                workspace_edit_deny=deny,
+                            ),
+                            cwd=cwd,
+                            env={**base_env, **runner_env, **AGENT_ENV},
+                            expected=[*CLAUDE_EDIT_TOOLS, *SESSION_TOOLS],
+                        )
+                    except ValueError as exc:
+                        raise StartError(str(exc)) from exc
+                if workspace_edit:
+                    print(
+                        "Workspace-edit session: the agent may edit project files "
+                        "natively; protected paths are denied and checked before "
+                        "every proof.",
+                        file=sys.stderr,
+                    )
                 if _resume is None:
                     save_session(record)
+                    if snapshot is not None:
+                        save_protected_snapshot(record.session_id, snapshot.to_json())
                 print(f"Clauz3 session: {record.session_id}", file=sys.stderr)
                 harness = subprocess.Popen(
                     (
@@ -1043,6 +1182,8 @@ def start_session(
                             skills_snapshot=skills_snapshot,
                             session_id=record.session_id,
                             resume=_resume is not None,
+                            protected_snapshot=protected_snapshot,
+                            workspace_edit_deny=deny,
                         )
                     ),
                     cwd=cwd,
@@ -1081,6 +1222,111 @@ def start_session(
             # Startup failed before the relay began.
             for fd in relay:
                 os.close(fd)
+
+
+def outside_path(project: Path, path: str) -> str:
+    """``path`` without the entries that resolve inside ``project``.
+
+    Programs found by name (git, node) must not be files the agent may edit;
+    ``.`` and relative entries resolve against the project.
+
+    >>> outside_path(Path("/p"), os.pathsep.join(["/usr/bin", ".", "/p/bin", "bin"]))
+    '/usr/bin'
+    """
+    kept = [
+        entry
+        for entry in path.split(os.pathsep)
+        if entry
+        and not (project / os.path.expanduser(entry)).resolve().is_relative_to(project)
+    ]
+    return os.pathsep.join(kept)
+
+
+def _check_runtime_outside(project: Path, executables: list[str]) -> None:
+    """Refuse workspace edit when the agent could edit what runs Clauz3.
+
+    The agent may edit anything unprotected inside the project, so Clauz3's
+    own Python environment, its package and the agent runtime must live
+    outside it (a project ``.venv`` would let a ``.pth`` file or a patched
+    prover run before any check).
+
+    >>> _check_runtime_outside(Path("/nonexistent-project"), ["/usr/bin/env"])
+    >>> _check_runtime_outside(Path(sys.prefix).resolve(), [])
+    Traceback (most recent call last):
+    ...
+    clauz3.sessions.launcher.StartError: --workspace-edit needs ...
+    """
+    import clauz3
+    from clauz3.libraries.discovery import global_library_root
+
+    home = Path.home()
+    claude_config = os.environ.get("CLAUDE_CONFIG_DIR")
+    candidates = [
+        Path(sys.prefix),
+        Path(sys.base_prefix),
+        Path(sys.executable),
+        Path(clauz3.__file__).parent,
+        *map(Path, executables),
+        # Everything Python may import from, here and in every subprocess.
+        *(Path(entry) for entry in sys.path if entry),
+        *(
+            project / entry
+            for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE")
+            for entry in os.environ.get(name, "").split(os.pathsep)
+            if entry
+        ),
+        # Temporary files (PATH is cleaned instead; see outside_path).
+        Path(tempfile.gettempdir()),
+        # Session records (their fingerprints guard resume) and Claude's own
+        # configuration.
+        global_library_root(),
+        Path(claude_config) if claude_config else home / ".claude",
+        home / ".claude.json",
+    ]
+    for candidate in candidates:
+        real = candidate.resolve()
+        if real.is_relative_to(project):
+            raise StartError(
+                "--workspace-edit needs Clauz3's Python environment, its import "
+                "path (PYTHONPATH), its session store and the agent runtime and "
+                f"configuration outside the project, but {real} is inside it: the "
+                "agent could edit what checks it. Install clauz3 with "
+                "`uv tool install clauz3` (or another environment outside the "
+                "project), unset PYTHONPATH, and install the agent CLI outside "
+                "the project."
+            )
+
+
+def _check_workspace_edit(
+    *, agent: str, unrestricted: bool, browser_ui: bool, embedded: bool
+) -> None:
+    """Refuse a workspace-edit start this agent or mode cannot confine.
+
+    >>> _check_workspace_edit(agent="claude", unrestricted=False,
+    ...     browser_ui=False, embedded=False)
+    >>> _check_workspace_edit(agent="claude", unrestricted=False,
+    ...     browser_ui=False, embedded=True)
+    Traceback (most recent call last):
+    ...
+    clauz3.sessions.launcher.StartError: --embedded sessions are always restricted
+    """
+    if agent not in WORKSPACE_EDIT_AGENTS:
+        raise StartError(
+            f"--workspace-edit supports {', '.join(WORKSPACE_EDIT_AGENTS)}; "
+            f"{agent} cannot be confined to the workspace yet. See "
+            "https://normalform-ai.github.io/clauz3/reference/cli/#workspace-edit"
+        )
+    if unrestricted:
+        raise StartError(
+            "--workspace-edit and --unrestricted are different tiers; choose one"
+        )
+    if embedded:
+        raise StartError("--embedded sessions are always restricted")
+    if browser_ui:
+        raise StartError(
+            "the browser workspace does not offer --workspace-edit yet; "
+            "use clauz3 start"
+        )
 
 
 def _check_embedded(
@@ -1139,6 +1385,7 @@ def resume_session(
             agent=record.agent,
             model=record.model,
             unrestricted=record.unrestricted,
+            workspace_edit=record.workspace_edit,
             policy=Path(record.policy) if record.policy else None,
             skills_dirs=[Path(folder) for folder in record.skills_dirs],
             open_browser=open_browser,

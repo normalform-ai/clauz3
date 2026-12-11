@@ -146,6 +146,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="debug: enable native agent tools with normal permissions",
     )
     start.add_argument(
+        "--workspace-edit",
+        action="store_true",
+        help=(
+            "let the agent edit files inside the project with its own editor; "
+            "protected paths stay off limits and everything else still needs "
+            "a clauz3 proof (claude only)"
+        ),
+    )
+    start.add_argument(
         "--skills-dir",
         type=Path,
         action="append",
@@ -734,6 +743,7 @@ def _start(args: argparse.Namespace) -> int:
             remote=getattr(args, "remote", False),
             show_qr=not getattr(args, "no_qr", False),
             embedded=getattr(args, "embedded", False),
+            workspace_edit=getattr(args, "workspace_edit", False),
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
