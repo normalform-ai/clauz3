@@ -39,6 +39,10 @@
     };
   };
 
+  // The switch after a server notice: the live conversation's tier, since a
+  // refused New changes nothing.
+  globalThis.clauz3WorkspaceEditAfterNotice = (state) => Boolean(state.workspaceEdit);
+
   // Whether a new conversation with ``agent`` may keep workspace edit on.
   globalThis.clauz3WorkspaceEditAllowed = (state, agent) =>
     Boolean((state.providers || []).find((p) => p.id === agent)?.workspaceEdit?.available);

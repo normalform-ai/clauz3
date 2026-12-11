@@ -349,7 +349,9 @@ class _Terminated(BaseException):
 
 
 def _check_claude_version(
-    executable: str, required: tuple[int, int, int] = MIN_CLAUDE_VERSION
+    executable: str,
+    required: tuple[int, int, int] = MIN_CLAUDE_VERSION,
+    env: Mapping[str, str] | None = None,
 ) -> None:
     minimum = ".".join(map(str, required))
     try:
@@ -358,6 +360,7 @@ def _check_claude_version(
             capture_output=True,
             text=True,
             timeout=STARTUP_TIMEOUT,
+            env=env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StartError(

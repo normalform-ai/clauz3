@@ -3,6 +3,8 @@
 import json
 import os
 import select
+import shutil
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -93,8 +95,12 @@ def test_browser_claude_gets_the_cli_tier(project: Path) -> None:
 PROBE = f"""#!{sys.executable}
 import json, os, sys
 args = sys.argv
+if "CLAUZ3_APPROVAL_SIGNING_KEY" in os.environ or (
+    "CLAUZ3_APPROVAL_DECISION_TOKEN" in os.environ
+):
+    raise SystemExit("the service's credentials reached the Claude binary")
 if args[1:] == ["--version"]:
-    print(os.environ.get("FAKE_VERSION", "2.1.293") + " (Claude Code)")
+    print(os.environ.get("FAKE_VERSION", "2.1.325") + " (Claude Code)")
     raise SystemExit(0)
 assert "-p" in args and os.environ["ANTHROPIC_API_KEY"] == "clauz3-tool-probe"
 sys.stdin.readline()
@@ -118,6 +124,10 @@ def test_browser_claude_runs_the_cli_probe_on_the_adapter_binary(
     binary.chmod(0o700)
     # The adapter's binary, as claude-agent-acp would resolve it.
     monkeypatch.setenv("CLAUDE_CODE_EXECUTABLE", str(binary))
+    # The approval service holds these; neither the version check nor the
+    # probe may pass them on.
+    monkeypatch.setenv("CLAUZ3_APPROVAL_SIGNING_KEY", "secret-signing-key")
+    monkeypatch.setenv("CLAUZ3_APPROVAL_DECISION_TOKEN", "secret-decision")
     if extra == "old":
         monkeypatch.setenv("FAKE_VERSION", "2.1.200")
     else:
@@ -133,7 +143,8 @@ def test_browser_claude_runs_the_cli_probe_on_the_adapter_binary(
     directory = tmp_path / "private"
     directory.mkdir()
     if extra == "old":
-        with pytest.raises(ValueError, match="2.1.293 or newer is required"):
+        # An operator's own binary needs the CLI's floor.
+        with pytest.raises(ValueError, match="2.1.325 or newer is required"):
             conversation.arm_workspace_edit(directory)
         return
     if extra:
@@ -389,3 +400,106 @@ def test_embedded_workspace_edit_instructions_have_one_file_access_rule() -> Non
         session_id="s", bridge=["py"], runner_env={}, no_proxy="lo"
     )
     assert "All file access and effects must go through" in str(plain["instructions"])
+
+
+def test_the_bundled_adapter_binary_has_its_own_checked_floor(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clauz3.sessions import workspace_edit
+
+    binary = tmp_path / "claude"
+    binary.write_text(PROBE)
+    binary.chmod(0o700)
+    monkeypatch.delenv("CLAUDE_CODE_EXECUTABLE", raising=False)
+    monkeypatch.setattr(workspace_edit, "adapter_claude_binary", lambda _a: binary)
+    monkeypatch.setenv("FAKE_VERSION", "2.1.293")
+    conversation = Conversation(
+        config(
+            project,
+            "claude",
+            command=[str(tmp_path / "claude-agent-acp")],
+            workspace_edit={},
+        )
+    )
+    directory = tmp_path / "private"
+    directory.mkdir()
+    assert conversation.arm_workspace_edit(directory) == binary
+
+
+RECORDER = f"""#!{sys.executable}
+import json, os, sys, time
+with open(os.environ["RECORD"], "a") as stream:
+    stream.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1:] == ["--version"]:
+    print("2.1.325 (Claude Code)")
+    raise SystemExit(0)
+time.sleep(3)
+"""
+
+
+@pytest.mark.skipif(
+    shutil.which("claude-agent-acp") is None, reason="needs claude-agent-acp"
+)
+def test_real_adapter_forwards_the_workspace_edit_flags(
+    project: Path, tmp_path: Path
+) -> None:
+    """The browser tier relies on the pinned adapter turning the session's
+    options into the CLI flags the probe checks; pin that with the real
+    adapter and a binary that records how it is started."""
+    recorder = tmp_path / "recorder"
+    recorder.write_text(RECORDER)
+    recorder.chmod(0o700)
+    record = tmp_path / "record.jsonl"
+    bridge = [sys.executable, "-m", "clauz3.sessions.tools", str(project)]
+    bridge += ["--protected-snapshot", str(tmp_path / "protected.json")]
+    parameters = session_parameters(
+        config(project, "claude", bridge=bridge, workspace_edit=editor_rules(project))
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    adapter = subprocess.Popen(
+        [shutil.which("claude-agent-acp") or "claude-agent-acp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        cwd=project,
+        text=True,
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "CLAUDE_CODE_EXECUTABLE": str(recorder),
+            "RECORD": str(record),
+        },
+    )
+    assert adapter.stdin is not None and adapter.stdout is not None
+
+    def send(message: dict[str, Any]) -> dict[str, Any]:
+        assert adapter.stdin is not None and adapter.stdout is not None
+        adapter.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        adapter.stdin.flush()
+        reply: dict[str, Any] = json.loads(adapter.stdout.readline())
+        return reply
+
+    try:
+        send({"id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
+        send({"id": 2, "method": "session/new", "params": parameters})
+    finally:
+        adapter.kill()
+        adapter.wait()
+    runs = [json.loads(line) for line in record.read_text().splitlines()]
+    [argv] = [args for args in runs if "--tools" in args]
+    assert "--restricted" in argv
+    assert argv[argv.index("--tools") + 1] == "Read,Edit,Write"
+    assert set(argv[argv.index("--allowedTools") + 1].split(",")) == {
+        "Read",
+        "Edit",
+        "Write",
+        *(f"mcp__clauz3__{n}" for n in SIX),
+    }
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["permissions"]["deny"] == claude_deny_rules(project)
+    assert settings["disableAllHooks"] is True
+    mcp = json.loads(argv[argv.index("--mcp-config") + 1])
+    assert set(mcp["mcpServers"]) == {"clauz3"}
+    assert "--protected-snapshot" in mcp["mcpServers"]["clauz3"]["args"]
+    assert "--strict-mcp-config" in argv

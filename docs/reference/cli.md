@@ -489,8 +489,12 @@ binary the `claude-agent-acp` adapter will run (pinned with
 turns the session's options (`tools`, the deny rules in `settings`,
 `--restricted`) into the same flags. That forwarding is the reviewed,
 pinned adapter release's (`claude-agent-acp` 0.89.1); the probe does not
-observe it. The adapter's Claude must be 2.1.293 or newer, the version it
-bundles; CI runs the deny-rule checks against that binary too. The first snapshot is saved with the
+observe it, so CI pins it instead: a test runs the real adapter against a
+binary that records how it is started and checks it receives `--restricted`,
+`--tools Read,Edit,Write`, the deny rules and the armed bridge. The adapter's
+bundled Claude must be 2.1.293 or newer, the version CI checks the deny rules
+against; a `CLAUDE_CODE_EXECUTABLE` you set yourself needs 2.1.325, as
+`clauz3 start` does. The first snapshot is saved with the
 conversation; resuming it refuses protected changes made since it started.
 A conversation keeps its tier; start a new one to change it.
 

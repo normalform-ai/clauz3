@@ -249,6 +249,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/adapter-claude"
           ln -s "$binary" "$RUNNER_TEMP/adapter-claude/claude"
           PATH="$RUNNER_TEMP/adapter-claude:$PATH" uv run pytest tests/test_workspace_edit.py -k real_claude
+      - name: Check that the adapter forwards the workspace-edit flags
+        run: uv run pytest tests/test_workspace_edit_ui.py -k real_adapter
 
   # Runs alongside the test matrix rather than after it, on one Python
   # version: the sweep checks prover soundness over the corpus, which

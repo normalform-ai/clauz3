@@ -65,3 +65,10 @@ test("switching agents keeps workspace edit only where it is supported", () => {
   assert.equal(allowed({ providers }, "codex"), false);
   assert.equal(allowed({ providers }, "unknown"), false);
 });
+
+test("a refused New puts the switch back to the conversation's tier", () => {
+  const after = globalThis.clauz3WorkspaceEditAfterNotice;
+  assert.equal(after({ workspaceEdit: false }), false);
+  assert.equal(after({ workspaceEdit: true }), true);
+  assert.equal(after({}), false);
+});

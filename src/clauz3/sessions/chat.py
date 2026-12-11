@@ -854,6 +854,7 @@ class Conversation:
         from clauz3.sessions.launcher import (
             AGENT_ENV,
             WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION,
+            WORKSPACE_EDIT_MIN_CLAUDE_VERSION,
             StartError,
             _check_claude_version,
             _check_runtime_outside,
@@ -883,7 +884,8 @@ class Conversation:
         providers.check_workspace_edit(agent, self.config.unrestricted)
         project = Path(self.config.cwd).resolve()
         # This service, the agent and its bridge look programs (git, node) up
-        # outside the project only.
+        # outside the project only. Intentionally process-wide: the service's
+        # own git lookups for snapshots need it too.
         os.environ["PATH"] = outside_path(project, os.environ.get("PATH", ""))
         extra = tuple(self.config.protected_extra)
         binary = (
@@ -906,9 +908,15 @@ class Conversation:
             )
         except StartError as exc:
             raise ValueError(str(exc)) from exc
-        if self.protected_snapshot is not None and (
-            found := changes(Snapshot.from_json(self.protected_snapshot))
-        ):
+        if self.protected_snapshot is not None:
+            try:
+                original = Snapshot.from_json(self.protected_snapshot)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ValueError(
+                    "This conversation's protected-path snapshot is damaged; "
+                    "start a new conversation."
+                ) from exc
+        if self.protected_snapshot is not None and (found := changes(original)):
             raise ValueError(
                 "Protected paths changed since this conversation started: "
                 + ", ".join(found[:10])
@@ -930,9 +938,18 @@ class Conversation:
             }
         )
         if binary is not None:
+            # The adapter's bundled binary is checked in CI at a lower floor;
+            # an operator's own CLAUDE_CODE_EXECUTABLE needs the CLI's.
+            required = (
+                WORKSPACE_EDIT_MIN_CLAUDE_VERSION
+                if os.environ.get("CLAUDE_CODE_EXECUTABLE")
+                else WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION
+            )
             try:
+                # Never with this service's own environment: it holds the
+                # signing key and the decision token.
                 _check_claude_version(
-                    str(binary), WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION
+                    str(binary), required, {**agent_environment(), **AGENT_ENV}
                 )
             except StartError as exc:
                 raise ValueError(str(exc)) from exc

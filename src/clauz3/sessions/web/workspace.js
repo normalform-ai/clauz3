@@ -192,6 +192,8 @@
     }
     if (message.method === "clauz3/notice") {
       submitting = false;
+      // A refused New leaves the conversation's tier as it was: show that.
+      $("workspace-edit").checked = clauz3WorkspaceEditAfterNotice(state);
       document.dispatchEvent(new CustomEvent("clauz3:workspace-notice", { detail: p.text }));
       notice(p.text);
       return;
