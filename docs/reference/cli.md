@@ -458,6 +458,83 @@ approval queue remains empty. Restart with the current code for the default
 30-second proof deadline; resubmitting to the old session can start another
 expensive proof without making an approval appear.
 
+### Workspace edit
+
+Status: the protected-path check below is implemented in the bridge
+(`--protected-snapshot`). The session flags that start agents in this tier
+follow per agent; see the [design](../todos/workspace-edit.md).
+
+A workspace-edit session is a tier between restricted and unrestricted. It
+promises:
+
+> The agent can create and edit files inside the project folder with its own
+> editor. It cannot run commands, read or write outside the project, or use any
+> tool besides that editor and the six Clauz3 tools. It cannot change Clauz3's
+> configuration, the trusted layers, git metadata, or anything else Clauz3 or
+> its trusted code reads as trusted. Everything else, and anything that leaves
+> this machine, still needs a proof and, where the policy says so, a signed
+> approval.
+
+It does not promise that the project's files stay as they were (use version
+control), that file contents are safe (the agent's edits are untrusted input),
+or protection from the build: a file the agent edits can run code later, when
+you, CI or a proved Clauz3 effect runs it.
+
+**Protected paths.** The agent's editor is denied these paths, and Clauz3 does
+not rely on that alone. Before the agent starts, the launcher snapshots them
+outside the project. The bridge compares the workspace against that snapshot
+three times per run: before the proof, before the approval request, and after
+the receipt is verified but before any effect executes (so edits made while
+the approver decides count too). It refuses the run if anything protected
+was added, removed or changed:
+
+| Path | Why |
+| --- | --- |
+| `.clauz3/`, `cz3tools/`, legacy `tools/` | installed libraries, policies, trusted layers |
+| every top-level `*.py` (and other module files), every top-level folder's `__init__` file, every top-level symlink | the project root is an import root of trusted code; a planted `requests.py` would shadow the real package |
+| `.git/config`, `.git/config.worktree`, `.git/hooks/`, `.git/info/`, a `.git` file, a `core.hooksPath` folder and every git configuration file (`[include]` target) inside the project, `.gitmodules` | git runs hooks and filters with your authority |
+| `--policy` files and `--skills-dir` folders inside the project | they control approval and the agent's instructions |
+| `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.pi/`, `.gemini/`, `.cursor/`, `.vscode/`, `.devcontainer/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` | agent runtimes and editors load hooks, MCP servers, tasks and instructions from them |
+| `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `uv.toml`, `setup.py`, `setup.cfg`, `tox.ini`, `noxfile.py`, `conftest.py`, `.pre-commit-config.yaml`, `.envrc` | run later by people or CI with more authority |
+
+Top-level names match case-insensitively: a `makefile` planted beside
+`Makefile` counts. A symlink under a protected path is followed wherever it points,
+and what it reaches is protected under the path through the link (for
+example `cz3tools -> /shared/layers` protects
+`cz3tools/email/trusted/effects.py`); a target inside the project is also
+protected at its real location. A top-level symlink is followed when it
+points at a package or a file. Git's object store,
+refs and index are not protected: they are data, and ordinary git commands
+rewrite them. Submodule git folders (`.git/modules/*/hooks`, `config`) are
+not covered yet.
+
+**Imports from the workspace.** Trusted code may import modules from the
+project, and the agent can edit any that is not protected. The run worker
+starts with an import guard: before any file inside the project is loaded,
+the guard checks it against the snapshot and refuses it if it is not
+protected (`refused to import myapp.db from myapp/db.py`) or if it changed
+since the session started, so none of its code runs. It asks every import
+finder, not only the path finder, and the modules loaded before it are
+checked when it is installed. The worker and the bridge refuse to run when
+their interpreter, environment or import path lies inside the project, and
+the bridge refuses a trusted root inside the project that the snapshot does
+not cover. If git cannot read the project's configuration, the snapshot
+fails rather than leaving out the hooks and include rows. This holds during execution too. As a second signal, the worker reports
+the project files it has imported at the approval and execution checks, and
+the bridge refuses any outside the snapshot. Move such code under
+`cz3tools/` (or install it as a library) to use it in a workspace-edit
+session. The worker runs with `-B` and a private `PYTHONPYCACHEPREFIX`, so proofs
+neither write bytecode into the project nor read a `.pyc` planted in a
+project `__pycache__/`; those caches are protected as well.
+
+The check also refuses a run after any new or changed symlink anywhere in the
+project, `.git` included, that resolves outside it, since an editor could write outside the
+project through it. Paths with `..` are caught by where they land.
+
+The snapshot is fixed for the session, so a change made by an approved Clauz3
+effect, or by you in another terminal, also stops further runs. Review or
+revert the change and start a new session.
+
 ### Selected skill documentation
 
 ```bash

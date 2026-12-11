@@ -25,16 +25,27 @@ from clauz3.libraries.discovery import (
 from clauz3.libraries.health import library_problems
 from clauz3.sessions.authoring import builtin_documents
 from clauz3.sessions.catalogue import snapshot_catalogue
+from clauz3.sessions.protected import Snapshot
 from clauz3.sessions.runs import STATUS_FILE_ENV, Runs
 from clauz3.sessions.skills import SkillDocument
 
 
 def create_session_tools(
-    cwd: Path, roots: list[Path], skills: tuple[SkillDocument, ...] | None = None
+    cwd: Path,
+    roots: list[Path],
+    skills: tuple[SkillDocument, ...] | None = None,
+    protected: Snapshot | None = None,
+    protected_file: Path | None = None,
 ) -> FastMCP:
     server = FastMCP("clauz3")
     status_file = os.environ.get(STATUS_FILE_ENV)
-    runs = Runs(cwd, roots, status_file=Path(status_file) if status_file else None)
+    runs = Runs(
+        cwd,
+        roots,
+        status_file=Path(status_file) if status_file else None,
+        protected=protected,
+        protected_file=protected_file,
+    )
     # Freeze documentation before serving agent requests. No code is imported.
     catalogue = snapshot_catalogue(cwd, roots)
 
@@ -154,6 +165,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--skills-snapshot", type=Path)
+    # A workspace-edit session's protected-path snapshot, taken by the launcher
+    # before the agent started; every run is checked against it.
+    parser.add_argument("--protected-snapshot", type=Path)
     parser.add_argument("cwd", type=Path)
     parser.add_argument("roots", nargs="*", type=Path)
     args = parser.parse_args()
@@ -163,7 +177,14 @@ if __name__ == "__main__":
             SkillDocument(**item)
             for item in json.loads(args.skills_snapshot.read_text())
         )
-    server = create_session_tools(args.cwd, args.roots, skills)
+    protected = None
+    if args.protected_snapshot is not None:
+        protected = Snapshot.from_json(args.protected_snapshot.read_text())
+        if protected.project != args.cwd.resolve():
+            parser.error("the protected-path snapshot is for another project")
+    server = create_session_tools(
+        args.cwd, args.roots, skills, protected, args.protected_snapshot
+    )
     if args.check:
         print(json.dumps([tool.name for tool in asyncio.run(server.list_tools())]))
     else:

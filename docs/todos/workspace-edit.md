@@ -1,6 +1,8 @@
 # Workspace-edit tier: design and per-agent status
 
-Status: **designed, not implemented.** Research snapshot: 2026-12-03, with
+Status: **in progress.** The agent-independent protected-path check is in
+`src/clauz3/sessions/protected.py` and documented under
+[Workspace edit](../reference/cli.md#workspace-edit). Research snapshot: 2026-12-03, with
 `codex-cli 0.172.0`, `agy 1.5.21` (it auto-updated from 1.5.18 during the work),
 Claude Code `2.1.325` and Pi `0.82.1`. See the
 [Codex investigation](codex-launcher.md) for the Codex evidence.
@@ -68,6 +70,11 @@ after a change.
 | explicit `--policy` files and `--skills-dir` documents inside the project | they control approval and the instructions the agent gets |
 | the runtime's own customization folders: `.agents/`, `.agent/`, `.codex/`, `.claude/`, `.pi/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md` | runtimes load hooks, MCP servers and instructions from them. Hooks run commands outside the tool surface |
 | `Justfile`, `Makefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `conftest.py`, `.envrc` | run later by people or CI with more authority. Protect them by default; a project can opt individual files out |
+
+Implemented: the static rows and every top-level module, `__init__` and
+symlink are snapshotted, and for the third row the run worker reports the
+project files it imported at the approval and execution gates; the bridge
+refuses any outside the snapshot. The original analysis:
 
 The third row can't be a fixed list. It has to come from the layer state:
 Clauz3 already records the resolved dependency sources of the selected layer

@@ -4,9 +4,12 @@ import asyncio
 import json
 import math
 import os
+import shutil
 import signal
 import sys
+import tempfile
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from hashlib import sha256
@@ -25,6 +28,13 @@ from clauz3.approvals.client import (
 )
 from clauz3.diagnostics.proof import DEADLINE_EXCEEDED, HEARTBEAT
 from clauz3.libraries.layout import expand_import_roots
+from clauz3.sessions.protected import (
+    SNAPSHOT_ENV,
+    ProtectedPathsChanged,
+    Snapshot,
+    environment_problem,
+    protected_findings,
+)
 
 #: The proof's CPU-time budget, in seconds of the worker's CPU time.
 PROOF_TIMEOUT_ENV = "CLAUZ3_PROOF_TIMEOUT_SECONDS"
@@ -135,12 +145,65 @@ def _load_average() -> float | None:
         return None
 
 
+def check_protected_session(protected: Snapshot, roots: list[Path]) -> None:
+    """Refuse a workspace-edit bridge the snapshot cannot back.
+
+    This interpreter must live outside the project, and every trusted root
+    inside the project must be covered by the snapshot (one outside
+    ``cz3tools/``, say ``src/layers/x/trusted``, would be editable).
+    """
+    if problem := environment_problem(protected.project):
+        raise ValueError(f"workspace edit: {problem}")
+    project = protected.project.resolve()
+    for root in roots:
+        # The path imports use, and the real one; either must be covered.
+        paths = [Path(os.path.normpath(root)), root.resolve()]
+        keys = [
+            p.relative_to(project).as_posix()
+            for p in paths
+            if p.is_relative_to(project)
+        ]
+        if keys and not any(key in protected.entries for key in keys):
+            raise ValueError(
+                f"workspace edit: the trusted root {keys[0]} is not a protected "
+                "path, so the agent could edit it. Install the library under "
+                ".clauz3/ (clauz3 install) or cz3tools/."
+            )
+
+
 class Runs:
     def __init__(
-        self, cwd: Path, roots: list[Path], *, status_file: Path | None = None
+        self,
+        cwd: Path,
+        roots: list[Path],
+        *,
+        status_file: Path | None = None,
+        protected: Snapshot | None = None,
+        protected_file: Path | None = None,
     ) -> None:
         self.cwd = cwd
         self.roots = roots
+        # A workspace-edit session's startup snapshot of its protected paths.
+        self.protected = protected
+        # The worker's import guard reads it from a private file: the bridge's
+        # own snapshot file, or a copy.
+        self.protected_file: str | None = None
+        # Bytecode goes to, and is read only from, a private folder: a .pyc
+        # planted in a project __pycache__ is never loaded.
+        self.pycache: str | None = None
+        if protected is not None:
+            check_protected_session(protected, roots)
+            if protected_file is not None:
+                self.protected_file = str(protected_file)
+            else:
+                descriptor, self.protected_file = tempfile.mkstemp(
+                    prefix="clauz3-protected-", suffix=".json"
+                )
+                with os.fdopen(descriptor, "w") as stream:
+                    stream.write(protected.to_json())
+                weakref.finalize(self, os.unlink, self.protected_file)
+            self.pycache = tempfile.mkdtemp(prefix="clauz3-pycache-")
+            weakref.finalize(self, shutil.rmtree, self.pycache, True)
         self.timeout = proof_timeout()
         self.wall_timeout = proof_wall_timeout()
         self.records: dict[str, dict[str, object]] = {}
@@ -157,6 +220,17 @@ class Runs:
                 )
             result.append(copy)
         return result
+
+    def _write_status(self) -> None:
+        if self.status_file is not None:
+            # The launcher owns this path in a private temporary directory.
+            # Atomic replacement lets the UI observe real worker progress
+            # independently of ACP's optional MCP progress forwarding.
+            # Display failures must not interrupt approved execution.
+            with suppress(OSError):
+                temporary = self.status_file.with_suffix(".tmp")
+                temporary.write_text(json.dumps(self.status()))
+                temporary.replace(self.status_file)
 
     async def run(
         self, source: str, notify: Callable[[dict[str, object]], Awaitable[None]]
@@ -188,6 +262,7 @@ class Runs:
         approval_requested_at = 0.0
         timed_out = False
         cpu_expired = False
+        protected_changes: list[str] = []
         execution_started = False
         process: asyncio.subprocess.Process | None = None
         tasks: list[asyncio.Task[None]] = []
@@ -213,15 +288,7 @@ class Runs:
                     record.pop(key, None)
             record.update(event)
             record["elapsed_seconds"] = round(time.monotonic() - started, 3)
-            if self.status_file is not None:
-                # The launcher owns this path in a private temporary directory.
-                # Atomic replacement lets the UI observe real worker progress
-                # independently of ACP's optional MCP progress forwarding.
-                # Display failures must not interrupt approved execution.
-                with suppress(OSError):
-                    temporary = self.status_file.with_suffix(".tmp")
-                    temporary.write_text(json.dumps(self.status()))
-                    temporary.replace(self.status_file)
+            self._write_status()
             # A slow/disconnected MCP consumer must not block supervision.
             if notifications.full():
                 notifications.get_nowait()
@@ -242,6 +309,8 @@ class Runs:
                         return  # SIGKILL may interrupt the worker's final write.
                     raise ValueError("truncated worker progress message")
                 event = json.loads(line)
+                # Checked here, never kept in the status record.
+                modules = event.pop("project_modules", [])
                 phase = event.get("phase")
                 if phase not in _WORKER_PHASES:
                     raise ValueError("invalid worker progress phase")
@@ -252,6 +321,19 @@ class Runs:
                     # Not lifecycle phases: keep the last real one.
                     update({k: v for k, v in event.items() if k != "phase"})
                     continue
+                if phase in {"submitting_approval", "executing"} and (
+                    self.protected is not None and process is not None
+                ):
+                    # Before approval (the agent may have edited while the
+                    # proof ran) and again before execution (and while the
+                    # approver decided). The worker waits at the gate.
+                    found = await asyncio.to_thread(
+                        protected_findings, self.protected, modules
+                    )
+                    if found:
+                        protected_changes.extend(found)
+                        _kill(process)
+                        return
                 if phase == "submitting_approval":
                     if timed_out or cpu_expired or time.monotonic() >= deadline:
                         continue
@@ -265,7 +347,22 @@ class Runs:
                     if not finished_proving.is_set():
                         raise ValueError("execution reported before proof completion")
                     execution_started = True
+                    # A worker that already exited has nothing to release.
+                    with suppress(BrokenPipeError):
+                        os.write(gate_write, b"1")
                 update(event)
+
+        def refuse(found: list[str]) -> str:
+            message = str(ProtectedPathsChanged(found))
+            update(
+                {
+                    "phase": "refused",
+                    "protected_paths_changed": found,
+                    "reason": message,
+                    "exit_code": 2,
+                }
+            )
+            return f"run id: {run_id}\nphase: refused\nexit code: 2\n{message}"
 
         def pending(request_id: str) -> bool:
             try:
@@ -310,6 +407,10 @@ class Runs:
                         _kill(process)
 
         try:
+            if self.protected is not None:
+                found = await asyncio.to_thread(protected_findings, self.protected, [])
+                if found:
+                    return refuse(found)
             reader = asyncio.StreamReader()
             protocol = asyncio.StreamReaderProtocol(reader)
             transport, _ = await asyncio.get_running_loop().connect_read_pipe(
@@ -319,6 +420,8 @@ class Runs:
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-P",
+                # Proofs must not write bytecode into protected folders.
+                *(["-B"] if self.protected is not None else []),
                 "-m",
                 "clauz3.sessions.worker",
                 str(write_fd),
@@ -336,6 +439,17 @@ class Runs:
                 ],
                 *[arg for root in self.roots for arg in ("--trusted-root", str(root))],
                 cwd=self.cwd,
+                env={
+                    **os.environ,
+                    **(
+                        {
+                            SNAPSHOT_ENV: self.protected_file,
+                            "PYTHONPYCACHEPREFIX": self.pycache,
+                        }
+                        if self.protected_file is not None and self.pycache
+                        else {}
+                    ),
+                },
                 pass_fds=(write_fd, gate_read, lifetime_read),
                 start_new_session=True,
                 stdin=asyncio.subprocess.PIPE,
@@ -369,6 +483,8 @@ class Runs:
                 output_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await output_task
+            if protected_changes:
+                return refuse(protected_changes)
             if timed_out or cpu_expired:
                 kind = "cpu" if cpu_expired else "wall"
                 message = deadline_message(
