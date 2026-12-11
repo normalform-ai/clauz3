@@ -43,6 +43,13 @@
   // refused New changes nothing.
   globalThis.clauz3WorkspaceEditAfterNotice = (state) => Boolean(state.workspaceEdit);
 
+  // The tier New asks for: the current one, where it is still offered, so a
+  // conversation stranded in an unavailable tier can always be replaced.
+  globalThis.clauz3WorkspaceEditForNew = (state) =>
+    Boolean(state.workspaceEdit)
+    && Boolean((state.providers || []).find((p) => p.id === (state.agent || "claude"))
+      ?.workspaceEdit?.available);
+
   // Whether a new conversation with ``agent`` may keep workspace edit on.
   globalThis.clauz3WorkspaceEditAllowed = (state, agent) =>
     Boolean((state.providers || []).find((p) => p.id === agent)?.workspaceEdit?.available);

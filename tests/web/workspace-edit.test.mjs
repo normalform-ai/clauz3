@@ -72,3 +72,12 @@ test("a refused New puts the switch back to the conversation's tier", () => {
   assert.equal(after({ workspaceEdit: true }), true);
   assert.equal(after({}), false);
 });
+
+test("New leaves an unavailable tier behind instead of dead-ending", () => {
+  const forNew = globalThis.clauz3WorkspaceEditForNew;
+  assert.equal(forNew({ agent: "claude", providers, workspaceEdit: true }), true);
+  assert.equal(forNew({ agent: "claude", providers, workspaceEdit: false }), false);
+  // A conversation stranded in the tier where it is not offered: New is plain.
+  assert.equal(forNew({ agent: "codex", providers, workspaceEdit: true }), false);
+  assert.equal(forNew({ agent: "claude", providers: [], workspaceEdit: true }), false);
+});

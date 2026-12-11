@@ -95,9 +95,15 @@ def test_browser_claude_gets_the_cli_tier(project: Path) -> None:
     assert options["settings"] == json.loads(cli[cli.index("--settings") + 1])
     assert "restricted" in options["extraArgs"]
     assert options["settingSources"] == [] and options["strictMcpConfig"] is True
-    assert "Workspace-edit session" in options["systemPrompt"]["append"]
+    prompt = options["systemPrompt"]["append"]
+    # One file-access rule: the tier's, not the restricted sentence too.
+    assert "Workspace-edit session" in prompt
+    assert "All effects go through clauz3 run." not in prompt
     plain = session_parameters(config(project, "claude"))["_meta"]["claudeCode"]
     assert plain["options"]["tools"] == []
+    assert plain["options"]["systemPrompt"]["append"].endswith(
+        "All effects go through clauz3 run."
+    )
     assert "restricted" not in plain["options"]["extraArgs"]
 
 
@@ -152,8 +158,6 @@ def test_browser_claude_runs_the_cli_probe_on_the_adapter_binary(
             workspace_edit={},
         )
     )
-    directory = tmp_path / "private"
-    directory.mkdir()
     if extra == "old":
         # An operator's own binary needs the CLI's floor.
         with pytest.raises(ValueError, match="2.1.325 or newer is required"):
@@ -441,8 +445,6 @@ def test_the_bundled_adapter_binary_has_its_own_checked_floor(
             workspace_edit={},
         )
     )
-    directory = tmp_path / "private"
-    directory.mkdir()
     assert conversation.arm_workspace_edit() == binary
 
 
@@ -564,6 +566,10 @@ def test_operator_library_changes_rebaseline_the_workspace(
     from clauz3.sessions.protected import Snapshot, changes
 
     assert changes(Snapshot.from_json(Path(after[1]).read_text())) == []
+    # Bridges handed to other sessions follow the new baseline.
+    sessions.shared = {"bridge": ["python", *before]}
+    sessions.rebaseline()
+    assert sessions.session_config("bridge").bridge[-1] == sessions.protected_flag()[1]
     # A server started without --workspace-edit arms nothing and offers nothing.
     plain = SessionManager(FastAPI(), config(project))
     assert plain.protected_flag() == [] and not plain.edit_available()

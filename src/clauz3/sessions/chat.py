@@ -209,7 +209,7 @@ def session_parameters(
             "append": SESSION_INSTRUCTIONS
             + "Agent slash commands are disabled in this browser workspace. "
             "If the bridge is unavailable, ask the user to exit and restart "
-            "clauz3 ui. All effects go through clauz3 run.",
+            "clauz3 ui. ",
         },
     }
     if config.workspace_edit is not None and (
@@ -233,7 +233,10 @@ def session_parameters(
             "permissions": {"deny": config.workspace_edit["claudeDeny"]},
         }
         options["extraArgs"] = {**options["extraArgs"], "restricted": None}
-        options["systemPrompt"]["append"] += " " + INSTRUCTIONS
+        # One file-access rule, as clauz3 start chooses it: the tier's own.
+        options["systemPrompt"]["append"] += INSTRUCTIONS
+    if config.workspace_edit is None:
+        options["systemPrompt"]["append"] += "All effects go through clauz3 run."
     if config.model:
         options["model"] = config.model
     parameters: dict[str, Any] = {
@@ -1598,6 +1601,12 @@ class SessionManager:
         path.write_text(snapshot.to_json())
         path.chmod(0o600)
         self.protected_file = str(path)
+        # Bridges handed to other sessions use the new baseline too.
+        bridge = self.shared.get("bridge")
+        if isinstance(bridge, list) and "--protected-snapshot" in bridge:
+            bridge = list(bridge)
+            bridge[bridge.index("--protected-snapshot") + 1] = self.protected_file
+            self.shared = {**self.shared, "bridge": bridge}
 
     async def adapter_check(self, agent: str) -> str | None:
         """Check the Claude adapter in a thread before switching to it."""

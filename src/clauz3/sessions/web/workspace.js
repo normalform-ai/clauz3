@@ -663,7 +663,7 @@
     navigate("/ui");
     send("clauz3/new", {
       agent: state.agent || "claude",
-      workspaceEdit: Boolean(state.workspaceEdit),
+      workspaceEdit: clauz3WorkspaceEditForNew(state),
     });
   });
   $("agent-select").addEventListener("change", () => {
@@ -691,7 +691,7 @@
     send("clauz3/new", {
       agent: state.agent || "claude",
       domains: state.libraries || [],
-      workspaceEdit: Boolean(state.workspaceEdit),
+      workspaceEdit: clauz3WorkspaceEditForNew(state),
     });
   });
   log.addEventListener("click", (event) => {

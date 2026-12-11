@@ -726,6 +726,8 @@ def start_session(
         )
     if workspace_edit:
         _check_workspace_edit(agent=agent, unrestricted=unrestricted)
+        if tutorial:
+            raise StartError("The tutorial requires a restricted browser UI session")
     host_stdin = -1
     if embedded:
         _check_embedded(
