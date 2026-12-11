@@ -1,0 +1,80 @@
+% Draft for the manuscript (sections/system.tex, after "The approval service
+% and entailment-based policy"). Uses the manuscript's macros: \clauz, \code,
+% \llbracket/\rrbracket, and Theorem~\ref{thm:sound}. Not yet in the
+% manuscript repository; see docs/design/rule-language.md for the full note.
+
+\subsubsection{A rule language for approval policies}
+\label{sec:rule-language}
+
+The JSON policy holds ground clauses: each is a contract with literal
+arguments. We generalise it to a small Datalog language in which a rule's head
+is a decision and its body joins relations the user supplies with one
+contract literal:
+\begin{quote}\small
+\begin{verbatim}
+weekend("saturday").  weekend("sunday").
+contact("pat@example.com").  blocked("ceo@example.com").
+deny  avoid :- blocked(A), not proves(never_email(A)).
+permit court :- proves(max_bookings(1), max_price(40),
+                       on_days({D | weekend(D)}),
+                       only_emails({A | contact(A)})).
+\end{verbatim}
+\end{quote}
+The trusted layer supplies the terminology: event classes ordered by told
+subsumption (\code{Delete} $\sqsubseteq$ \code{Write}), tools that perform
+them, and contracts, which are parameterised classes of finite traces. A trace
+is instance data, and so are the user's facts, which come from the policy
+admin and never from the agent. A guarantee states that the program's traces
+lie in a contract's class, $\mathit{Runs}(P)\sqsubseteq C$; a permit asks
+whether that subsumption is proved for some class the user's facts describe.
+We borrow only the TBox/ABox vocabulary: contracts are checked under
+closed-world reading over a finite trace, and counts and sums lie outside any
+decidable description logic.
+
+\paragraph{Semantics.}
+Let $M$ be the least model of the user's facts and positive derivation rules,
+and $\mathit{Sol}(B)$ the finitely many substitutions $\theta$ with
+$M\models B\theta$ for a body's user atoms $B$. Rules are range-restricted:
+every variable in a contract argument occurs in $B$. A set term
+$\{X\mid B'\}$ denotes the finite set of $X$ satisfying $B'$ in $M$ and becomes
+a list literal, so a set-valued contract reads it as a membership predicate.
+Write $\mathit{pr}_P(\varphi)$ when conjoining the ground conjunction
+$\varphi$ as extra guarantees and re-proving $P$ yields \textsf{OK} for every
+obligation. A permit rule $r$ fires if
+$\exists\theta\in\mathit{Sol}(B_r).\ \mathit{pr}_P(\varphi_r\theta)$; a deny
+rule fires if $\exists\theta\in\mathit{Sol}(B_r).\ \neg\mathit{pr}_P(\varphi_r\theta)$.
+The decision is \emph{Deny} if a deny rule fires; otherwise \emph{Ask} if a
+deny rule could not be evaluated; otherwise \emph{Permit} if a permit rule
+fires; otherwise \emph{Ask}.
+
+\paragraph{Reduction.}
+The rules compile, by grounding, to the existing policy. A permit rule
+becomes one \code{when\_proven} rule per instance. A deny rule has exactly one
+negated literal and becomes a single \code{unless\_proven} rule over the
+union of its instances, since each conjoined guarantee is its own obligation
+over the same givens and so
+$\exists\theta.\neg\mathit{pr}_P(\varphi\theta)\iff
+\neg\mathit{pr}_P(\bigwedge_\theta\varphi\theta)$.
+Grounding is finite and happens once per policy. The rule layer adds no
+quantifier or disjunction to any solver query: an existential variable becomes
+separate queries and a set term a finite literal, so every query lies in the
+fragment a hand-written clause would.
+
+\paragraph{Soundness.}
+\emph{If the policy permits $P$ by rule $r$, then for some
+$\theta\in\mathit{Sol}(B_r)$ every execution covered by
+Theorem~\ref{thm:sound} has a trace satisfying $\varphi_r\theta$.} Permit
+means every obligation was \textsf{OK} with each ground conjunct of
+$\varphi_r\theta$ conjoined; Theorem~\ref{thm:sound} applies to each conjunct
+unchanged, and $\theta$ is a solution by construction. Deny needs no theorem:
+it fires on any non-\textsf{OK} verdict, and a wrong denial is a safe false
+rejection. Since permits use $\mathit{pr}_P$ positively and denials
+negatively, a program that proves more can only lose denials and gain
+permits. The two ways to quantify differ: a variable gives
+$\exists A.\,P\vdash\code{only\_email}(A)$, which rejects a program that
+emails one of two contacts depending on data, whereas a set term gives
+$P\vdash\forall e.\,e.\mathit{to}\in\mathit{contacts}$, which accepts it.
+Rules quantify only over the user's finite facts; quantifying over a trace's
+events is the trusted layer's job, through contracts such as
+\code{only\_emails}. Authoring rules with an agent and inducing them from
+remembered decisions are future work.

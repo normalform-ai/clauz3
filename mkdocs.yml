@@ -103,6 +103,7 @@ nav:
 
 not_in_nav: |
   todos/
+  design/
   examples/*-all-cases.md
   stdlib/*-all-cases.md
 

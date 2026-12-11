@@ -251,6 +251,22 @@ def test_deny_beats_allow_and_catches_a_reachable_block() -> None:
     assert decision.decision == "auto_rejected"
 
 
+def test_undetermined_deny_blocks_auto_approval(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A deny rule that cannot be evaluated might have fired, so no permit may
+    override it: the request goes to a human, even though the permit holds."""
+    data = json.loads(json.dumps(_POLICY_DATA))
+    data["rules"][0]["unless_proven"] = ["pol.no_such_contract()"]
+    decision = evaluate_policy(
+        approval_policy_from_dict(data),
+        _request(_program('    send_email("bob@example.com", "hi")\n')),
+        authorized_layers=APPROVED_LAYERS,
+    )
+    assert decision is None
+    assert "could not evaluate" in capsys.readouterr().err
+
+
 def test_non_dict_request_returns_none() -> None:
     assert evaluate_policy(_policy(), None, authorized_layers=APPROVED_LAYERS) is None
     assert (

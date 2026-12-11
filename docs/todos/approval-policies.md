@@ -110,6 +110,11 @@ has no email-, bank-, or db-specific knowledge, matching the rest of clauz3.
 Clause expressions are syntax-checked at load time; their references are
 resolved when a request is proved.
 
+A policy can also be written in the Datalog-style [rule language](../design/rule-language.md)
+(a `.rules` file), whose rules have variables bound by user facts such as a
+contacts table. It compiles to this JSON form; `clauz3 policy-compile` prints
+the result. `examples/email/approval.rules` restates the policy above.
+
 ## Decision semantics
 
 The two decisions are duals over one primitive — "does the program entail every

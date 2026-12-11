@@ -37,6 +37,7 @@ from clauz3.approvals.receipts import (
     ReceiptError,
     generate_keypair,
 )
+from clauz3.approvals.rules import compile_rules
 from clauz3.approvals.service import serve_approval_service
 from clauz3.config import ConfigError, configure_repo
 from clauz3.credentials import (
@@ -389,7 +390,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--policy",
         type=Path,
         default=None,
-        help="JSON approval policy authored by the policy admin for auto-decisions",
+        help="approval policy (JSON or .rules) the policy admin authored",
     )
     _add_trusted_root_args(approval_service)
     _add_import_root_args(approval_service)
@@ -430,7 +431,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--policy",
         required=True,
         type=Path,
-        help="JSON approval policy to evaluate",
+        help="approval policy to evaluate (JSON, or .rules)",
     )
     _add_trusted_root_args(policy_check)
     _add_import_root_args(policy_check)
@@ -442,6 +443,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="exit non-zero unless the decision matches this value",
     )
     policy_check.set_defaults(handler=_policy_check)
+
+    policy_compile = subparsers.add_parser(
+        "policy-compile",
+        help="check a .rules approval policy and print its ground JSON form",
+        description=(
+            "Parse a rule-language approval policy, ground its rules against "
+            "the facts it states, and print the JSON policy it compiles to. "
+            "Nothing is proved and no trusted module is imported."
+        ),
+    )
+    policy_compile.add_argument("rules", type=Path, help="the .rules file")
+    policy_compile.set_defaults(handler=_policy_compile)
 
     install = subparsers.add_parser(
         "install",
@@ -1211,6 +1224,19 @@ def _policy_check(args: argparse.Namespace) -> int:
     if args.expect is not None and label != args.expect:
         print(f"error: expected {args.expect}, got {label}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _policy_compile(args: argparse.Namespace) -> int:
+    if not args.rules.is_file():
+        print(f"error: rules not found: {args.rules}", file=sys.stderr)
+        return 2
+    try:
+        compiled = compile_rules(args.rules.read_text())
+    except ApprovalPolicyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(compiled, indent=2))
     return 0
 
 
