@@ -116,12 +116,23 @@ class ApprovalPolicy:
         proves its clauses, whatever else the program does
         >>> ApprovalPolicy((), (replace(rule, within=("m.Email",)),)).warnings()
         []
+
+        A rule file's permit grounds to one rule per binding, named
+        ``mail[A='pat@x']``; it is warned about once, by its own name:
+
+        >>> pat, sam = (replace(rule, name=f"mail[A='{a}']") for a in "ps")
+        >>> len(ApprovalPolicy((), (pat, sam)).warnings())
+        1
         """
-        return [
-            f"permit rule {rule.name!r} has no 'within' kinds: it approves any "
-            "program that proves its clauses, whatever else the program does"
+        names = dict.fromkeys(
+            rule.name.split("[")[0]
             for rule in self.rules
             if rule.decision.approved and rule.within is None
+        )
+        return [
+            f"permit rule {name!r} has no 'within' kinds: it approves any "
+            "program that proves its clauses, whatever else the program does"
+            for name in names
         ]
 
 

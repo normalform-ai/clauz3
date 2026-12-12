@@ -454,6 +454,15 @@ class Complement(Relation):
                     f"a grant authorizes event classes and effect relations, "
                     f"not {kind!r}"
                 )
+        if any(
+            isinstance(kind, spec.EffectRelation) and not kind.names for kind in kinds
+        ):
+            # ``effect()`` covers every trusted call, so the grant would be
+            # unbounded; a permit without ``within`` says so, and warns.
+            raise RelationError(
+                "effect() covers every trusted call and cannot be a grant kind; "
+                "name the effects or event classes the grant authorizes"
+            )
         self.kinds = kinds
         self._effects = [
             kind for kind in kinds if isinstance(kind, spec.EffectRelation)

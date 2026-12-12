@@ -28,7 +28,7 @@ from clauz3.approvals.rules import RuleSyntaxError, compile_rules, parse_rules
 from clauz3.cli import main
 from clauz3.events import Event, outside
 from clauz3.prover import ProverConfigError, prove_text
-from clauz3.spec import RelationError
+from clauz3.spec import RelationError, effect
 
 EVENTS = """
 from clauz3.events import Event
@@ -179,6 +179,23 @@ def _decide(layer: tuple[Path, str], rules: str, body: str) -> str | None:
         ('post_message("#general", "hi")', None),
         # A trusted call that declares no events is outside K too.
         (f'lookup("pat")\nsend_email("{PAT}", "hi")', None),
+        # A call outside K made through a helper still counts...
+        (
+            "def errand() -> None:\n    book_court('monday')\n"
+            f'send_email("{PAT}", "hi")\nerrand()',
+            None,
+        ),
+        # ...unless the helper call cannot be reached.
+        (
+            "def errand() -> None:\n    book_court('monday')\n"
+            f'send_email("{PAT}", "hi")\nif len("x") > 5:\n    errand()',
+            "auto_approved",
+        ),
+        # A helper that makes only covered calls is fine.
+        (
+            f"def tell() -> None:\n    send_newsletter('{PAT}')\ntell()",
+            "auto_approved",
+        ),
         # A call outside K that cannot be reached does not count.
         (
             f'send_email("{PAT}", "hi")\nif len("x") > 5:\n    book_court("monday")',
@@ -310,6 +327,11 @@ def test_the_complement_is_also_an_ordinary_contract(layer: tuple[Path, str]) ->
         program, trusted_roots=[package], import_paths=[package.parent]
     )
     assert results[0].proof.conclusion == Conclusion.FAIL
+
+
+def test_outside_refuses_the_unbounded_effect_relation() -> None:
+    with pytest.raises(RelationError, match="cannot be a grant kind"):
+        outside(effect())
 
 
 def test_outside_refuses_a_filtered_relation() -> None:
