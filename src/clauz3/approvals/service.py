@@ -828,13 +828,15 @@ def create_approval_app(
             record.pop("auto_decision", None)
             record.pop("asker", None)
             # So is the timing of the wait and of what the approver saw. A
-            # resubmission of an undecided request is the same card, so when
-            # it was first shown carries over.
+            # second waiter for a request still waiting shares its card, so
+            # when it was first shown carries over; after an expiry the new
+            # wait must be shown afresh.
             for field in _WAIT_FIELDS:
                 record.pop(field, None)
             if (
                 previous is not None
                 and "approval" not in previous
+                and "expired_at" not in previous
                 and "first_shown_at" in previous
             ):
                 record["first_shown_at"] = previous["first_shown_at"]

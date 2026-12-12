@@ -511,7 +511,10 @@ result (`approval_shown` in its status). A Slack or Telegram bridge does not
 count as an approval page.
 
 While a request waits, its card shows the time left (`Waiting for a decision:
-4 min left`). The approval history keeps undecided requests too. The profile
+4 min left`). That is the service's wait, which starts once the service has
+re-checked the proof, so the client (`clauz3 run` or a session run) may give up
+a few seconds before the card's countdown ends. An approval in that gap
+decides the card, but nothing runs. The approval history keeps undecided requests too. The profile
 page labels one whose wait ran out as `Expired: never shown on an approval page`
 or `Expired: shown, but nobody decided in time`. The profile's
 `request_events` table records both times.

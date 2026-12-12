@@ -602,7 +602,7 @@ def test_only_requests_a_page_displays_count_as_shown(
     tmp_path: Path, layer: ApprovedLayer
 ) -> None:
     store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
-    api = waiting_client(store, layer, 4.0)
+    api = waiting_client(store, layer, 8.0)
     seen = request(layer)
     unseen = request(layer, SOURCE.replace('"hello"', '"another message"'))
     # Timing fields belong to the service; a submission cannot preset them.
@@ -655,7 +655,7 @@ def test_a_resubmitted_request_is_waiting_again_not_expired(
 ) -> None:
     """The expiry message says to resubmit; the history must then agree."""
     store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
-    api = waiting_client(store, layer, 3.0)
+    api = waiting_client(store, layer, 8.0)
     payload = request(layer)
 
     def expired() -> object:
@@ -665,12 +665,19 @@ def test_a_resubmitted_request_is_waiting_again_not_expired(
     def expires_at() -> object:
         return await_record(api, payload["request_id"]).get("expires_at")
 
-    assert api.post("/requests", json=payload, headers=AGENT).status_code == 503
+    # Shown, then expired with nobody deciding.
+    with ThreadPoolExecutor(1) as pool:
+        expiring = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
+        await_record(api, payload["request_id"])
+        api.get("/ui/login", params={"key": "operator"}, follow_redirects=False)
+        api.get("/ui/rows", params={"shown": str(payload["request_id"])})
+        assert expiring.result(timeout=60).json()["detail"]["shown_at"] is not None
     assert expired() is not None
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
         eventually(lambda: expired() is None)  # pending again
-        api.get("/ui/login", params={"key": "operator"}, follow_redirects=False)
+        # Shown before it expired, but not during this new wait.
+        assert "first_shown_at" not in await_record(api, payload["request_id"])
         api.get("/ui/rows", params={"shown": str(payload["request_id"])})
         shown_at = await_record(api, payload["request_id"])["first_shown_at"]
         first_expiry = expires_at()
