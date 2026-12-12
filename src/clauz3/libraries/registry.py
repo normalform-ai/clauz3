@@ -355,7 +355,7 @@ def registry_entries(
     failed = cache_dir / f"registry-{key}.failed"
     now = time.time()
 
-    def cached() -> list[RegistryEntry] | None:
+    def cached(*, refresh_failed: bool = False) -> list[RegistryEntry] | None:
         # The cache is always UTF-8, whatever the locale (cp1252 on Windows).
         if not cache.is_file():
             return None
@@ -373,7 +373,11 @@ def registry_entries(
         age = time.time() - written
         if entries is None or age < MAX_AGE:
             return entries
-        refresh_failed = failed.is_file() and failed.stat().st_mtime >= written
+        # The marker may be unwritable (a read-only store), so a fetch that
+        # just failed says so itself.
+        refresh_failed = refresh_failed or (
+            failed.is_file() and failed.stat().st_mtime >= written
+        )
         note = stale_note(age, refresh_failed=refresh_failed)
         return [
             replace(entry, accreditation=f"{entry.accreditation} ({note})")
@@ -393,7 +397,7 @@ def registry_entries(
     entries = None if text is None else _parsed_or_none(text, url)
     if text is None or entries is None:
         _write_cache(cache_dir, failed.touch)
-        return cached()
+        return cached(refresh_failed=True)
 
     def store() -> None:
         failed.unlink(missing_ok=True)

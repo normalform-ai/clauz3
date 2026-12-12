@@ -44,12 +44,10 @@ class Monitor:
         >>> monitor = Monitor(cpu_deadline=30.0, emit=print)
         >>> monitor.cpu_share()
         1.0
-        >>> monitor.cpu_started, monitor.wall_started = 0.0, 0.0
-        >>> import unittest.mock
-        >>> with unittest.mock.patch.multiple(
-        ...     time, process_time=lambda: 1.0, monotonic=lambda: 20.0
-        ... ):
-        ...     monitor.cpu_share()
+        >>> # One CPU second in the last 20 wall seconds:
+        >>> monitor.wall_started = time.monotonic() - 20
+        >>> monitor.cpu_started = time.process_time() - 1
+        >>> round(monitor.cpu_share(), 2)
         0.05
         """
         wall = time.monotonic() - self.wall_started

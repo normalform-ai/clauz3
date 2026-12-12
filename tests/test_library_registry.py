@@ -698,3 +698,16 @@ def test_download_retries_a_network_failure_once(
     monkeypatch.setattr(registry, "_fetch", offline)
     assert registry._download("https://example.invalid/registry.yaml") is None
     assert len(calls) == registry.ATTEMPTS
+
+
+def test_a_failed_refresh_says_so_even_when_the_marker_cannot_be_written(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    age_cache(isolated_store, 3 * 3600)
+    monkeypatch.setattr(registry, "_download", lambda url: None)
+    monkeypatch.setattr(registry, "_write_cache", lambda cache_dir, write: None)
+    accreditation = repository_sources()["gh:normalform-ai/clauz3-tools-home"][1]
+    assert "3 hours old; refreshing it failed" in accreditation
