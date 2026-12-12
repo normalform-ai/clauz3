@@ -19,7 +19,7 @@ from ._eval_expr import eval_expr
 from ._eval_stmt import eval_func
 from ._exceptions import ProveError, UnsupportedError
 from ._model import Model, query_lengths
-from ._context._layer import RAISE, REFUSAL, REFUSAL_PREFIX
+from ._context._layer import PRECONDITION, RAISE, REFUSAL
 from ._proxies import BoolSort, and_expr, or_expr
 
 
@@ -29,32 +29,6 @@ DEFAULT_TIMEOUT = 5.0
 LAZY_DOMAIN_TIMEOUT_MS = 2_000
 MAX_ASSUMPTION_CHECK_TIMEOUT = 1.0
 MAX_QUANTIFIER_SCAN_NODES = 100_000
-
-
-def _without_refusals(expr: z3.BoolRef) -> z3.BoolRef:
-    """``expr`` with every trusted-call refusal flag fixed to false."""
-    decls: dict[int, z3.FuncDeclRef] = {}
-    pending = [expr]
-    seen: set[int] = set()
-    while pending:
-        current = pending.pop()
-        node_id = current.get_id()
-        if node_id in seen:
-            continue
-        seen.add(node_id)
-        if z3.is_quantifier(current):
-            pending.append(current.body())
-            continue
-        if z3.is_app(current):
-            decl = current.decl()
-            if (decl.kind() == z3.Z3_OP_UNINTERPRETED
-                    and decl.name().startswith(REFUSAL_PREFIX)):
-                decls[decl.get_id()] = decl
-            pending.extend(current.children())
-    if not decls:
-        return expr
-    false = z3.BoolVal(False, ctx=expr.ctx)
-    return z3.substitute_funs(expr, *[(decl, false) for decl in decls.values()])
 
 
 def _has_quantifier(expr: z3.ExprRef) -> bool:
@@ -324,10 +298,32 @@ class Theorem:
 
     @cached_property
     def _completed(self) -> BoolSort:
-        """The run reaches normal completion: no path ending was taken."""
-        return or_expr(
-            *[exc.cond for exc in self._context.exceptions], ctx=self._context,
-        ).m_not(ctx=self._context)
+        """No trusted call stopped the run: none was refused or refused to run.
+
+        A ``raise`` is not counted. An undeclared one is an obligation, and a
+        path through one the entry declares (``@deal.raises``) is checked for
+        every guarantee, as before trusted calls could end a path.
+        """
+        return or_expr(*[
+            exc.cond for exc in self._context.exceptions
+            if exc.kind in (REFUSAL, PRECONDITION)
+        ], ctx=self._context).m_not(ctx=self._context)
+
+    @cached_property
+    def _refusal_flags(self) -> list[z3.FuncDeclRef]:
+        """The fresh flag of every trusted call that may refuse."""
+        return [
+            exc.flag for exc in self._context.exceptions
+            if exc.kind == REFUSAL and exc.flag is not None
+        ]
+
+    def _without_refusals(self, expr: z3.BoolRef) -> z3.BoolRef:
+        """``expr`` with every trusted-call refusal flag fixed to false."""
+        flags = self._refusal_flags
+        if not flags:
+            return expr
+        false = z3.BoolVal(False, ctx=expr.ctx)
+        return z3.substitute_funs(expr, *[(flag, false) for flag in flags])
 
     @cached_property
     def no_refusal(self) -> BoolSort:
@@ -536,7 +532,7 @@ class Theorem:
         # call returning: an unsatisfiable postcondition on a reachable call
         # still makes the proof vacuous for every completing run. Fixing each
         # refusal flag to false states that without adding a quantifier.
-        terms = [_without_refusals(term) for term in terms]
+        terms = [self._without_refusals(term) for term in terms]
         # Plain pre/postconditions can contradict generated domains. Their
         # presence requires the full check even without user quantifiers.
         quantified = [_has_quantifier(term) for term in terms]

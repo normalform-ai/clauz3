@@ -65,17 +65,28 @@ Obligations are then:
   The obligation is discharged under the path condition and the givens of
   strictly earlier calls, which is what the review asks for. The same holds
   for `assert` and for a helper function's `requires`, which is now evaluated
-  on entry, before the helper body.
-- **Raises**, unchanged: a reachable `raise` fails the proof.
+  once, on entry, against the arguments as passed (a body that rebinds a
+  parameter no longer changes what the precondition reads).
+- **Raises**, unchanged: a reachable `raise` fails the proof, unless the
+  target declares it with `@deal.raises` (possible through `prove_text`, not
+  for agent code, which `validate_untrusted_source` refuses). A declared raise
+  is a way the program really ends, so every guarantee, prefix-closed or not,
+  is checked on its path, as before this change.
 - **Refusals** are not obligations. $r_k$ is free.
-- **Guarantees.** Write $\mathit{done}$ for "no end point was taken", the
-  negation of the disjunction of all abort and raise conditions. For a
+- **Guarantees.** Write $\mathit{done}$ for "no trusted call stopped the
+  run", the negation of the disjunction of the abort terms $a_k$. Raise
+  conditions are not in it (see above). For a
   contract $C$ with prefix-closed part $C_\mathrm{pc}$ (below), the obligation
   is that
   $$G \wedge \neg\bigl(\llbracket C_\mathrm{pc}\rrbracket \wedge (\mathit{done} \Rightarrow \llbracket C\rrbracket)\bigr)$$
   is unsatisfiable. When $C$ is prefix-closed this is just
   $G \wedge \neg\llbracket C\rrbracket$, now over all paths, including those
   that stop early with the effects so far.
+
+`AgentTheorem.evaluate_guarantee` finds $C$ by capturing the one contract the
+guarantee solves; the guarantee grammar makes it exactly one. If evaluation
+ever solved none or several, the proof is refused (`SKIP`) rather than
+falling back to the completion-only reading.
 
 ### Which contracts are checked on failure paths
 
@@ -127,7 +138,9 @@ Refusals make $G$ satisfiable by construction: refuse the first call and
 nothing is assumed. The vacuity check therefore asks whether $G$ is
 satisfiable with every refusal flag fixed to false, which means some run gets
 every call to return. Substituting `false` for the flags (rather than
-conjoining their negation) keeps the check free of a new quantifier. A call whose postcondition no result can
+conjoining their negation) keeps the check free of a new quantifier. Each
+refusal records its flag's declaration, so the substitution names exactly
+those symbols; a program variable cannot be mistaken for one. A call whose postcondition no result can
 satisfy is still reported `VACUOUS` (`test_an_unsatisfiable_postcondition_is_still_vacuous`).
 Differential testing samples inputs from the same no-refusal models, because a
 concrete replay runs every trusted call to completion.
@@ -179,9 +192,10 @@ $E_\sigma(F) \models C$, and $E_\sigma(F)$ is the run's trace. For the sum
 case the encoded part is the implication from non-negative contributions; the
 hypothesis discharges its antecedent. $\square$
 
-Non-prefix-closed contracts keep Theorem 1 exactly: the obligation conjoins
-$\mathit{done} \Rightarrow \llbracket C\rrbracket$, and a completing run makes
-$\mathit{done}$ true.
+Non-prefix-closed contracts keep their previous reading exactly: the
+obligation conjoins $\mathit{done} \Rightarrow \llbracket C\rrbracket$, a
+completing run makes $\mathit{done}$ true, and so does a run ending at a
+declared `raise`.
 
 ## Behaviour change
 
@@ -189,7 +203,11 @@ Every bundled example and library case keeps its pinned conclusion (the
 exact-conclusion tables in `tests/`). New proofs that now fail are those that
 relied on a later call to justify an earlier precondition, assertion or
 effect. `tests/test_failure_paths.py` has one case of each, with controls
-that put the same calls in the safe order.
+that put the same calls in the safe order. It also pins what did not change:
+a declared `raise` path is checked for a lower bound and for a final-state
+fluent (the door left unlocked), as on `main`. Undeclared raises fail as
+obligations; a declared one with an `only` violation before it fails on the
+guarantee, on `main` and here.
 
 ## What the Lean development would need
 

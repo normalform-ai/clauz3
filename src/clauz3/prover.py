@@ -120,7 +120,12 @@ class AgentTheorem(deal_solver.Theorem):
         with spec.capture_contracts() as captured:
             value, _ = super().evaluate_guarantee(guarantee)
         if len(captured) != 1:
-            return value, False
+            # Not reachable through the grammar. Refuse rather than fall back
+            # to the weaker, completion-only reading of the guarantee.
+            raise deal_solver.UnsupportedError(
+                f"guarantee solved {len(captured)} contracts, not exactly one; "
+                "cannot tell which part must hold on paths that stop early"
+            )
         part = captured[0].prefix_closed_part()
         if part is None:
             return value, False

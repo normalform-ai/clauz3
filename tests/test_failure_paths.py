@@ -23,12 +23,19 @@ justified something that happens *earlier* on it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+import z3
 
+from clauz3 import spec
 from clauz3._vendor.deal_solver import Conclusion
 from clauz3.prover import ProofResult, prove_text
+
+ROOT = Path(__file__).resolve().parents[1]
+HOME_ROOT = ROOT / "examples/home-automation"
 
 CONTRACTS = '''
 """Contracts over the effects below, one per shape the tests need."""
@@ -130,7 +137,10 @@ NAMES = (
 )
 
 
-def _prove(tmp_path: Path, body: str, guarantee: str = "anything()") -> ProofResult:
+def _prove(
+    tmp_path: Path, body: str, guarantee: str = "anything()", raises: str = ""
+) -> ProofResult:
+    """Prove ``main`` with ``body``; ``raises`` names exceptions it declares."""
     pkg = tmp_path.name.replace("-", "_")
     package = tmp_path / pkg
     package.mkdir()
@@ -138,10 +148,13 @@ def _prove(tmp_path: Path, body: str, guarantee: str = "anything()") -> ProofRes
     (package / "contracts.py").write_text(CONTRACTS.format(pkg=pkg))
     (package / "effects.py").write_text(EFFECTS)
     lines = "\n".join("    " + line for line in body.strip().splitlines())
+    declared = f"@deal.raises({raises})\n" if raises else ""
     program = (
         "import clauz3\n"
+        "import deal\n"
         f"from {pkg} import contracts\n"
         f"from {pkg}.effects import ({NAMES})\n\n\n"
+        f"{declared}"
         f"@clauz3.guarantee(contracts.{guarantee})\n"
         "def main() -> None:\n"
         f"{lines}\n"
@@ -272,8 +285,15 @@ send_verified(addr, "second")
     assert result.proof.description == "guarantee"
 
 
-def test_an_email_sent_before_a_raise_is_rejected(tmp_path: Path) -> None:
-    """The raising path sends the first email to someone not on the list."""
+def test_an_email_sent_before_a_declared_raise_is_rejected(tmp_path: Path) -> None:
+    """The raising path sends the first email to someone not on the list.
+
+    ``main`` declares the ``ValueError``, so the raise is not an obligation
+    and the guarantee itself must reject the path. ``main`` before this change
+    did the same (a declared raise path was a model of the givens); this pins
+    that the prefix-closed check keeps it. The test that needs the new
+    obligation is the refusing second send above.
+    """
 
     body = """
 addr = lookup_address()
@@ -282,8 +302,42 @@ if addr != "bob@example.com":
     raise ValueError("second email would go astray")
 send_email(addr, "second")
 """
+    result = _prove(tmp_path, body, 'only(["bob@example.com"])', raises="ValueError")
+    assert result.proof.conclusion == Conclusion.FAIL
+    assert result.proof.description == "guarantee"
+
+
+def test_an_undeclared_raise_fails_as_an_obligation(tmp_path: Path) -> None:
+    """Without the declaration the reachable raise is the failed obligation."""
+
+    body = """
+addr = lookup_address()
+send_email(addr, "first")
+if addr != "bob@example.com":
+    raise ValueError("second email would go astray")
+"""
     result = _prove(tmp_path, body, 'only(["bob@example.com"])')
     assert result.proof.conclusion == Conclusion.FAIL
+    assert result.proof.description == "ValueError"
+
+
+def test_a_lower_bound_is_checked_on_a_declared_raise_path(tmp_path: Path) -> None:
+    """A declared raise is not a refusal: every guarantee holds on its path.
+
+    ``at_least(1)`` is not prefix-closed, so a refusing call is excused from
+    it, but a path through a declared ``raise`` is checked as before: here
+    it sends nothing.
+    """
+
+    body = """
+addr = lookup_address()
+if addr != "bob@example.com":
+    raise ValueError("no email")
+send_email(addr, "hello")
+"""
+    result = _prove(tmp_path, body, "at_least(1)", raises="ValueError")
+    assert result.proof.conclusion == Conclusion.FAIL
+    assert result.proof.description == "guarantee"
 
 
 def test_a_send_after_the_check_proves(tmp_path: Path) -> None:
@@ -467,3 +521,188 @@ def main() -> None:
         source_name="<program>",
     )
     assert results[0].proof.conclusion == Conclusion.OK
+
+
+@pytest.mark.parametrize(
+    ("raises", "conclusion"),
+    [("", Conclusion.OK), ("@deal.raises(ValueError)\n", Conclusion.FAIL)],
+    ids=["no-raise", "declared-raise"],
+)
+def test_a_fluent_is_checked_on_a_declared_raise_path(
+    raises: str, conclusion: Conclusion
+) -> None:
+    """The review's reproducer: the door stays unlocked when ``main`` raises.
+
+    A final-state fluent is not prefix-closed, but a declared raise is a way
+    the program really ends, so the fluent must hold there (as it did before
+    refusals were modelled). The control shows ``lock_door`` refusing is not
+    what decides it: without the raise the same program proves.
+    """
+
+    body = "" if not raises else '    if flag:\n        raise ValueError("abort")\n'
+    program = (
+        "import clauz3\n"
+        "import deal\n"
+        "from tools.home.trusted import contracts as home\n"
+        "from tools.home.trusted.effects import lock_door, unlock_door\n\n\n"
+        f"{raises}"
+        "@clauz3.guarantee(home.all_doors_locked_at_end())\n"
+        "def main(flag: bool) -> None:\n"
+        '    unlock_door("front")\n'
+        f"{body}"
+        '    lock_door("front")\n'
+    )
+    results = prove_text(
+        program,
+        import_paths=[HOME_ROOT],
+        trusted_roots=[HOME_ROOT / "tools/home/trusted"],
+    )
+    assert results[0].proof.conclusion is conclusion
+    if conclusion is Conclusion.FAIL:
+        assert results[0].proof.description == "guarantee"
+
+
+def _package(tmp_path: Path, extra_effects: str = "") -> str:
+    pkg = tmp_path.name.replace("-", "_")
+    package = tmp_path / pkg
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "contracts.py").write_text(CONTRACTS.format(pkg=pkg))
+    (package / "effects.py").write_text(EFFECTS + extra_effects)
+    return pkg
+
+
+def _prove_program(
+    tmp_path: Path, pkg: str, program: str, *, observe: bool = False
+) -> ProofResult:
+    results = prove_text(
+        program,
+        capture_observations=observe,
+        trusted_roots=[tmp_path / pkg],
+        import_paths=[tmp_path],
+        source_name="<program>",
+    )
+    assert len(results) == 1
+    return results[0]
+
+
+@pytest.mark.parametrize(
+    ("argument", "rebound", "conclusion"),
+    [("5", "-1", Conclusion.OK), ("-1", "5", Conclusion.FAIL)],
+    ids=["entry-ok", "entry-bad"],
+)
+def test_a_helper_precondition_reads_the_arguments_on_entry(
+    tmp_path: Path, argument: str, rebound: str, conclusion: Conclusion
+) -> None:
+    """Python checks ``requires`` before the body, against the passed value."""
+
+    pkg = _package(tmp_path)
+    program = f"""
+import clauz3
+from {pkg} import contracts
+
+
+@clauz3.requires(lambda x: x >= 0)
+def helper(x: int) -> None:
+    x = {rebound}
+
+
+@clauz3.guarantee(contracts.anything())
+def main() -> None:
+    helper({argument})
+"""
+    assert _prove_program(tmp_path, pkg, program).proof.conclusion is conclusion
+
+
+ROWS = '''
+
+class Person(clauz3.Row):
+    email: str
+
+
+@clauz3.ensures(lambda result: len(result) >= 1)
+@clauz3.trusted
+def some_people() -> list[Person]:
+    """At least one row."""
+    return []
+'''
+
+
+@pytest.mark.parametrize(
+    ("call", "conclusion"),
+    [
+        ("assert_non_negative(-1)", Conclusion.VACUOUS),
+        ("assert_non_negative(1)", Conclusion.OK),
+    ],
+    ids=["only-refusals", "returns"],
+)
+def test_the_canary_fixes_loop_refusal_flags_to_false(
+    tmp_path: Path, call: str, conclusion: Conclusion
+) -> None:
+    """Inside a loop a refusal flag is a predicate of the index.
+
+    With at least one row, ``assert_non_negative(-1)`` can only refuse, so no
+    run completes: the canary must see past the per-iteration flags.
+    """
+
+    pkg = _package(tmp_path, ROWS)
+    program = f"""
+import clauz3
+from {pkg} import contracts
+from {pkg}.effects import assert_non_negative, some_people
+
+
+@clauz3.guarantee(contracts.at_least(0))
+def main() -> None:
+    for person in some_people():
+        {call}
+"""
+    assert _prove_program(tmp_path, pkg, program).proof.conclusion is conclusion
+
+
+def test_differential_samples_exclude_refusals(tmp_path: Path) -> None:
+    """A concrete replay runs every call, so its inputs come from no-refusal models.
+
+    The send's condition is ``not refused``; the observation's assumptions
+    must rule out every model in which it is false.
+    """
+
+    pkg = _package(tmp_path)
+    program = f"""
+import clauz3
+from {pkg} import contracts
+from {pkg}.effects import send_email
+
+
+@clauz3.guarantee(contracts.only(["bob@example.com"]))
+def main() -> None:
+    send_email("bob@example.com", "hello")
+"""
+    observation = _prove_program(tmp_path, pkg, program, observe=True).observation
+    assert observation is not None
+    (effect,) = observation.effects
+    solver = z3.Solver()
+    solver.add(observation.assumptions, z3.Not(effect.cond.expr))
+    assert solver.check() == z3.unsat
+
+
+def test_a_guarantee_that_solves_no_contract_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No silent fallback to the completion-only reading.
+
+    The grammar makes every guarantee one ``@contract`` call, so this cannot
+    happen through a program; capture is disabled to stand in for a helper
+    that never reaches the contract solver.
+    """
+
+    @contextmanager
+    def capture_nothing() -> Iterator[list[spec.ContractSpec]]:
+        yield []
+
+    monkeypatch.setattr(spec, "capture_contracts", capture_nothing)
+    result = _prove(
+        tmp_path, 'send_email("bob@example.com", "x")', 'only(["bob@example.com"])'
+    )
+    assert result.proof.conclusion is Conclusion.SKIP
+    assert "not exactly one" in str(result.proof.error)

@@ -307,7 +307,9 @@ class FuncSort(ProxySort):
 
         # we ask pre-conditions to be true
         # and promise post-condition to be true
-        contracts = eval_contracts(func=node, ctx=func_ctx, completed=True)
+        # The precondition was evaluated on entry; this pass reads only the
+        # postcondition, over the returns the body produced.
+        contracts = eval_contracts(func=node, ctx=func_ctx, completed=True, pre=False)
         ctx.expected.add(
             or_expr(entry_interrupted, and_expr(*pre, ctx=ctx), ctx=ctx)
         )
@@ -368,6 +370,7 @@ def _add_call_aborts(node: astroid.FunctionDef, pre, quantifiers: tuple, ctx: Co
         cond=and_expr(ctx.interrupted.m_not(ctx=ctx), types.bool(flag), ctx=ctx),
         message=node.name + ' refused',
         kind=REFUSAL,
+        flag=flag.decl(),
     ))
 
 

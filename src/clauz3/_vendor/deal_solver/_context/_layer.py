@@ -43,6 +43,7 @@ PRECONDITION = 'precondition'
 #: far, so later facts and givens are conditional on it not happening.
 REFUSAL = 'refusal'
 #: Name prefix of the fresh flag that says whether a trusted call refuses.
+#: Only a readable name: the flag itself is kept on its ExceptionInfo.
 REFUSAL_PREFIX = 'refuses_'
 
 
@@ -52,6 +53,9 @@ class ExceptionInfo(typing.NamedTuple):
     cond: BoolSort        # indicates if the exception is raised
     message: str = ''
     kind: str = RAISE      # RAISE, PRECONDITION or REFUSAL
+    # For a REFUSAL, the declaration of its fresh flag (a constant, or a
+    # predicate of the loop indices), so the canary can fix it to false.
+    flag: z3.FuncDeclRef | None = None
 
     @property
     def is_impossible(self) -> bool:

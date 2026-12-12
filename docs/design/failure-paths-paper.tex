@@ -24,8 +24,10 @@ the obligation is discharged under the path condition and the givens of
 strictly earlier calls only. With \code{requires(lambda x: x >= 0)} and
 \code{ensures(lambda x, result: result == x and result >= 0)}, the call
 \code{f(-1)} now fails its obligation. Refusals are not obligations. Write
-$\textit{done}$ for the negation of the disjunction of every abort and raise
-condition.
+$\textit{done}$ for $\neg\bigvee_k a_k$: no trusted call stopped the run. A
+\code{raise} the target declares with \code{@deal.raises} is not included, so
+every guarantee is still checked on its path; an undeclared one remains an
+obligation.
 
 Call a contract \emph{prefix-closed} when deleting a suffix of a trace that
 satisfies it cannot falsify it. The contracts \code{all(p)}, \code{empty()},
@@ -96,5 +98,6 @@ refuse or not, so the effects it counts are every iteration's
 effects up to that iteration's own end point: a superset of a real prefix's.
 For the prefix-closed contracts checked there this costs only completeness.
 Existential joins, lower bounds, sums that rely on cancellation, and
-final-state fluent claims are not prefix-closed; they keep the
-normal-completion reading of Theorem~\ref{thm:sound}.
+final-state fluent claims are not prefix-closed; they are checked, as
+before, on runs that complete and on paths through a declared \code{raise},
+but not where a trusted call refuses.
