@@ -19,6 +19,7 @@ from clauz3.libraries.discovery import (
     Library,
     catalog,
     global_catalog,
+    global_library_root,
     installed_domains,
     installed_libraries,
     reconcile_registry,
@@ -33,6 +34,7 @@ from clauz3.libraries.layout import (
     trusted_dirs,
 )
 from clauz3.libraries.mock_metadata import MockDeclarations, mock_declarations
+from clauz3.libraries.registry import refresh_in_background
 from clauz3.sessions.catalogue import snapshot_catalogue
 
 
@@ -138,6 +140,9 @@ class WorkspaceLibraries:
         return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
     def snapshot(self) -> dict[str, Any]:
+        # The page reads the cached registry and never waits on the network;
+        # a stale copy is refreshed for the next look, clearing its label.
+        refresh_in_background(global_library_root() / "catalog")
         installed = self.installed()
         declarations: dict[str, MockDeclarations] = {}
         for domain in installed:

@@ -6,9 +6,10 @@ when it accredited that ref: the library's own proof cases and tests passed
 (or not) against a stated clauz3. Descriptions stay in each library's
 manifests, never in the registry.
 
-Reading it fetches one YAML file over HTTPS (within :data:`DEADLINE` seconds,
-retried once after a network failure, and with a size cap) and never clones or
-executes library code. A fetched copy is cached under the user-wide store for
+Reading it fetches one YAML file over HTTPS (each network step bounded by
+:data:`TIMEOUT`, no new step or read started after :data:`DEADLINE`, one retry
+after a network failure, and a size cap) and never clones or executes library
+code. A fetched copy is cached under the user-wide store for
 :data:`MAX_AGE` seconds, and a failed fetch is not retried for
 :data:`RETRY_AFTER` seconds. When the registry cannot be fetched (offline, or
 not reachable) or is malformed, the last good cached copy is used, and failing
@@ -18,7 +19,8 @@ malformed registry also warns.
 A copy older than :data:`MAX_AGE` is never presented as current: each of its
 accreditation lines says how old the copy is, and whether refreshing it
 failed. Accreditation is only displayed; nothing is installed or trusted on
-its strength.
+its strength. Readers that never wait on the network (the UI) start
+:func:`refresh_in_background`, so the label clears once a refresh succeeds.
 
 ``CLAUZ3_REGISTRY_URL`` overrides the URL (an ``https://`` or ``file://`` URL
 or a local path, which must exist); ``CLAUZ3_REGISTRY_URL=off`` disables the
@@ -29,6 +31,7 @@ import datetime
 import http.client
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -56,7 +59,8 @@ RETRY_AFTER = 300
 #: Seconds each socket operation (connect, TLS handshake, read) may take. A
 #: busy laptop can need several seconds for a handshake that is instant idle.
 TIMEOUT = 10.0
-#: Seconds the whole download may take, the retry included.
+#: Seconds after which no new try, connection or read starts. A step already
+#: under way may still run for up to TIMEOUT.
 DEADLINE = 20.0
 #: Tries per fetch: a network failure (not an HTTP error) is retried once.
 ATTEMPTS = 2
@@ -407,6 +411,34 @@ def registry_entries(
 
     _write_cache(cache_dir, store)
     return entries
+
+
+_REFRESHING = threading.Lock()
+
+
+def refresh_in_background(cache_dir: Path) -> threading.Thread | None:
+    """Refresh a stale remote copy on a daemon thread; the caller never waits.
+
+    It fetches only when :func:`registry_entries` would (the copy is older than
+    :data:`MAX_AGE` and no fetch failed in the last :data:`RETRY_AFTER`
+    seconds). Returns the thread, or ``None`` for a local or disabled
+    registry, or while another refresh runs.
+    """
+    url = registry_url()
+    if url is None or urlparse(url).scheme != "https":
+        return None
+    if not _REFRESHING.acquire(blocking=False):
+        return None
+
+    def refresh() -> None:
+        try:
+            registry_entries(cache_dir, fetch=True)
+        finally:
+            _REFRESHING.release()
+
+    thread = threading.Thread(target=refresh, name="registry-refresh", daemon=True)
+    thread.start()
+    return thread
 
 
 def _write_cache(cache_dir: Path, write: Callable[[], None]) -> None:

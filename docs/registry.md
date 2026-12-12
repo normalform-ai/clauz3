@@ -41,9 +41,9 @@ The suggested install command pins the accredited ref. Once a copy is installed
 that way, the listing shows one record for it, labelled `unverified:` with the
 entry's record: its origin file names the accredited commit, but clauz3 does not
 check the files against it, and a branch or tag ref never matches. The registry repository
-is public, so the fetch is a plain HTTPS request with no token, given 10
-seconds per network step and 20 seconds in all, with one retry after a network
-failure. When the
+is public, so the fetch is a plain HTTPS request with no token. Each network
+step (connect, handshake, read) may take 10 seconds, nothing new starts after
+20 seconds, and a network failure is retried once. When the
 registry cannot be fetched (offline) or is malformed, the last good cached copy
 is used, and failing that the built-in `src/clauz3/library_registry.yaml`; a
 failed fetch is not retried for five minutes, and a malformed one also warns.
@@ -52,6 +52,9 @@ agent's `libraries` tool and the UI's Libraries page add its age to every
 accreditation line, and say when refreshing it failed, for example
 `Registry: accredited against clauz3 0.3.1 on 2026-12-10 (from a cached registry
 copy 19 hours old; refreshing it failed, so this may be out of date)`.
+`clauz3 libraries` and the agent's tool refresh a stale copy before listing;
+the Libraries page never waits, but starts a refresh in the background, so the
+label clears the next time the page loads.
 Accreditation is only displayed: nothing is installed or trusted because of it.
 `CLAUZ3_REGISTRY_URL` points at another copy (an `https://` or `file://` URL,
 or a path), and `CLAUZ3_REGISTRY_URL=off` uses only the built-in list.

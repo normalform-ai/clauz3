@@ -205,7 +205,11 @@ def test_pending_requires_service_confirmation(
     asyncio.run(inspect())
 
 
-def test_solver_budget_is_clamped_and_monitor_is_scoped() -> None:
+def test_solver_budget_is_clamped_and_monitor_is_scoped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A whole core, so a busy test host does not stretch the timeout.
+    monkeypatch.setattr(proof.Monitor, "cpu_share", lambda self: 1.0)
     assert proof.solver_timeout_ms(5000) == 5000
     with proof.monitoring(proof.Monitor(time.process_time() + 0.1, lambda _: None)):
         assert 0 < proof.solver_timeout_ms(5000) <= 100

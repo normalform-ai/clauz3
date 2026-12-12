@@ -7,7 +7,8 @@ on every core while the session worker proves a trivial program.
 import os
 import subprocess
 import sys
-import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -32,12 +33,30 @@ def main():
 """
 
 
-def starved(share: float, budget: float = 30.0) -> proof.Monitor:
-    """A monitor whose proof has had ``share`` of a core for the last 10 s."""
-    monitor = proof.Monitor(time.process_time() + budget, lambda _: None)
-    monitor.wall_started = time.monotonic() - 10
-    monitor.cpu_started = time.process_time() - 10 * share
-    return monitor
+class Clock:
+    """Both clocks, fixed: CPU time ``cpu`` after ``wall`` seconds."""
+
+    def __init__(self, wall: float, cpu: float) -> None:
+        self.wall, self.cpu = wall, cpu
+
+    def monotonic(self) -> float:
+        return self.wall
+
+    def process_time(self) -> float:
+        return self.cpu
+
+
+@contextmanager
+def starved(
+    monkeypatch: pytest.MonkeyPatch, share: float, budget: float = 30.0
+) -> Iterator[None]:
+    """Monitor a proof that has had ``share`` of a core for 10 s, ``budget`` left."""
+    clock = Clock(wall=10.0, cpu=10 * share)
+    monkeypatch.setattr(proof, "time", clock)
+    monitor = proof.Monitor(clock.cpu + budget, lambda _: None)
+    monitor.cpu_started = monitor.wall_started = 0.0
+    with proof.monitoring(monitor):
+        yield
 
 
 def test_proof_doctests() -> None:
@@ -47,23 +66,27 @@ def test_proof_doctests() -> None:
     assert result.attempted and not result.failed
 
 
-def test_solver_timeouts_stretch_with_the_cpu_share() -> None:
+def test_solver_timeouts_stretch_with_the_cpu_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Z3 times out in wall time; a starved proof keeps an idle core's CPU time."""
-    with proof.monitoring(starved(0.1)):
-        assert 9_000 < proof.solver_timeout_ms(1000) <= 10_100
-    with proof.monitoring(starved(1.0)):
-        assert 900 < proof.solver_timeout_ms(1000) <= 1_100
-    # Never past the CPU budget left: 0.5 s of CPU is about 5 s of wall here.
-    with proof.monitoring(starved(0.1, budget=0.5)):
-        assert proof.solver_timeout_ms(5000) <= 5_100
+    with starved(monkeypatch, 0.1):
+        assert proof.solver_timeout_ms(1000) == 10_000
+    with starved(monkeypatch, 1.0):
+        assert proof.solver_timeout_ms(1000) == 1000
+    # Never past the CPU budget left: 0.5 s of CPU is 5 s of wall here.
+    with starved(monkeypatch, 0.1, budget=0.5):
+        assert proof.solver_timeout_ms(5000) == 5000
     # A stalled proof stretches no further than MIN_CPU_SHARE allows.
-    with proof.monitoring(starved(0.0)):
-        assert proof.solver_timeout_ms(100) <= 100 / proof.MIN_CPU_SHARE + 1
+    with starved(monkeypatch, 0.0):
+        assert proof.solver_timeout_ms(100) == 100 / proof.MIN_CPU_SHARE
 
 
-def test_spent_budget_still_refuses_however_starved() -> None:
+def test_spent_budget_still_refuses_however_starved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     with (
-        proof.monitoring(starved(0.01, budget=-1)),
+        starved(monkeypatch, 0.01, budget=-1),
         pytest.raises(proof.ProofDeadlineExceeded),
     ):
         proof.solver_timeout_ms(5000)

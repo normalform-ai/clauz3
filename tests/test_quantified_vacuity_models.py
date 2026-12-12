@@ -58,6 +58,8 @@ def test_undecided_quantified_pass_does_not_claim_vacuity(
     monkeypatch: pytest.MonkeyPatch,
     monitored: bool,
 ) -> None:
+    # A whole core, so a busy test host does not stretch the timeouts.
+    monkeypatch.setattr(proof.Monitor, "cpu_share", lambda self: 1.0)
     theorem = next(
         AgentTheorem.from_text(
             "import deal\n@deal.pre(lambda value: len(value) == 1)\n"

@@ -711,3 +711,44 @@ def test_a_failed_refresh_says_so_even_when_the_marker_cannot_be_written(
     monkeypatch.setattr(registry, "_write_cache", lambda cache_dir, write: None)
     accreditation = repository_sources()["gh:normalform-ai/clauz3-tools-home"][1]
     assert "3 hours old; refreshing it failed" in accreditation
+
+
+def test_the_ui_refreshes_a_stale_copy_without_waiting(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    age_cache(isolated_store, 2 * 86400)
+    started: list[threading.Thread] = []
+    refresh = registry.refresh_in_background
+
+    def spy(cache_dir: Path) -> threading.Thread | None:
+        thread = refresh(cache_dir)
+        if thread is not None:
+            started.append(thread)
+        return thread
+
+    monkeypatch.setattr("clauz3.libraries.workspace.refresh_in_background", spy)
+    workspace = WorkspaceLibraries(isolated_store, isolated_store / "ui", [])
+
+    def home() -> str:
+        [entry] = [
+            lib
+            for lib in workspace.snapshot()["catalog"]
+            if lib["source"] == "gh:normalform-ai/clauz3-tools-home"
+        ]
+        return str(entry["accreditation"])
+
+    assert "2 days old" in home()  # this look reads the stale copy
+    [thread] = started
+    thread.join(5)
+    assert "cached" not in home()  # the next look reads the refreshed one
+
+
+def test_background_refresh_skips_local_and_disabled_registries(
+    shared_file: Path, isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert registry.refresh_in_background(isolated_store) is None
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "off")
+    assert registry.refresh_in_background(isolated_store) is None
