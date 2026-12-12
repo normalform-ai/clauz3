@@ -20,7 +20,7 @@ from clauz3 import decorators as decorators_mod
 from clauz3 import interp, spec
 from clauz3._vendor import deal_solver
 from clauz3._vendor.deal_solver._context import FactInfo
-from clauz3._vendor.deal_solver._proxies import ProxySort
+from clauz3._vendor.deal_solver._proxies import BoolSort, ProxySort
 from clauz3._vendor.deal_solver._proxies._row import row_schema_from_class_def
 from clauz3._vendor.deal_solver._theorem import Constraint
 from clauz3._vendor.deal_solver._types import AstNode
@@ -113,7 +113,9 @@ class AgentTheorem(deal_solver.Theorem):
     def observation(self, *, source: str, source_name: str) -> ProofObservation:
         """Snapshot a successful theorem while its trusted layer is selected."""
         return ProofObservation(
-            assumptions=self.assumptions.expr,
+            # A concrete replay runs every trusted call to completion, so its
+            # inputs come from models where none refuses.
+            assumptions=z3.And(self.assumptions.expr, self.no_refusal.expr),
             arguments=dict(self.arguments),
             effects=tuple(self._context.facts),
             contracts=_concrete_contracts(
@@ -123,6 +125,32 @@ class AgentTheorem(deal_solver.Theorem):
                 node.as_string() for node in self.get_guarantees(self._func)
             ),
         )
+
+    def evaluate_guarantee(
+        self, guarantee: astroid.NodeNG
+    ) -> tuple[Any, BoolSort | bool]:
+        """Check a guarantee's prefix-closed part on every path, too.
+
+        The grammar (:mod:`clauz3.guarantees`) makes every guarantee a single
+        call to a ``@contract`` helper, so evaluation solves exactly one
+        contract, whose structure says which part must also hold where the
+        run ends early. Anything else must hold on every path.
+        """
+        with spec.capture_contracts() as captured:
+            value, _ = super().evaluate_guarantee(guarantee)
+        if len(captured) != 1:
+            # Not reachable through the grammar, only by driving the theorem
+            # directly. Without one contract there is no structure to split,
+            # so require all of it on every path: the strongest reading, which
+            # can only fail spuriously, never prove what a weaker one would not.
+            return value, True
+        part = captured[0].prefix_closed_part()
+        if part is None:
+            return value, False
+        if part is captured[0]:
+            return value, True
+        helper = f"{type(part).__name__} (part checked on every path)"
+        return value, spec.solve_contract(part, ctx=self._context, helper=helper)
 
     @staticmethod
     def get_contracts(func: astroid.FunctionDef) -> Iterator[deal_solver.Contract]:

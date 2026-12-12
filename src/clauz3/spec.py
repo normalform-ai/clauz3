@@ -7,6 +7,7 @@ import inspect
 import itertools
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
@@ -302,18 +303,30 @@ class _ContractSolver:
             ) from exc
         if not isinstance(result, ContractSpec):
             raise UnsupportedError("contract helper must return ContractSpec")
-        try:
-            return result.solve(ctx=ctx)
-        except (UnsupportedError, z3.Z3Exception):
-            raise
-        except Exception as exc:
-            # Encoding faults (row fields, lambda compilation, substitution)
-            # arise here rather than in the helper body; contain them the
-            # same way so no proof ends in a traceback (#133).
-            raise UnsupportedError(
-                f"contract helper {func.__module__}.{func.__qualname__} could "
-                f"not be encoded: {type(exc).__name__}: {exc}"
-            ) from exc
+        captured = _CAPTURED.get()
+        if captured is not None:
+            captured.append(result)
+        return solve_contract(
+            result, ctx=ctx, helper=f"{func.__module__}.{func.__qualname__}"
+        )
+
+
+def solve_contract(contract: ContractSpec, *, ctx: Any, helper: str) -> BoolSort:
+    """Encode ``contract``, turning an encoding fault into a refusal.
+
+    Encoding faults (row fields, lambda compilation, substitution) are
+    ordinary Python exceptions; contain them so no proof ends in a traceback
+    (#133). ``helper`` names the contract helper in the message.
+    """
+    try:
+        return contract.solve(ctx=ctx)
+    except (UnsupportedError, z3.Z3Exception):
+        raise
+    except Exception as exc:
+        raise UnsupportedError(
+            f"contract helper {helper} could not be encoded: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def _unwrap_proxy_arg(value: Any) -> Any:
@@ -333,6 +346,35 @@ class ContractSpec:
     def solve(self, *, ctx: Any) -> BoolSort:
         raise NotImplementedError
 
+    def prefix_closed_part(self) -> ContractSpec | None:
+        """The part of this contract checked on every path, or None.
+
+        A safety contract can be asked of the effects performed so far at any
+        point of a run, so it is checked on every path, including one that ends
+        in an exception or a refused trusted call. ``all``, ``empty``,
+        ``distinct`` and count bounds are also prefix-closed; a sum bound is a
+        running-total bound, whatever the signs of the contributions. The rest
+        is checked on runs that complete normally. ``self`` means the whole
+        contract is checked on every path; the default, for contracts not
+        known to be safety contracts, is None. See
+        ``docs/design/failure-paths.md``.
+        """
+        return None
+
+
+_CAPTURED: ContextVar[list[ContractSpec] | None] = ContextVar("_CAPTURED", default=None)
+
+
+@contextmanager
+def capture_contracts() -> Iterator[list[ContractSpec]]:
+    """Collect the contracts that guarantee evaluation solves, in order."""
+    captured: list[ContractSpec] = []
+    token = _CAPTURED.set(captured)
+    try:
+        yield captured
+    finally:
+        _CAPTURED.reset(token)
+
 
 @dataclass(frozen=True)
 class ConjunctionSpec(ContractSpec):
@@ -343,11 +385,21 @@ class ConjunctionSpec(ContractSpec):
     def solve(self, *, ctx: Any) -> BoolSort:
         return and_expr(*(spec.solve(ctx=ctx) for spec in self.specs), ctx=ctx)
 
+    def prefix_closed_part(self) -> ContractSpec | None:
+        parts = [spec.prefix_closed_part() for spec in self.specs]
+        if all(part is spec for part, spec in zip(parts, self.specs, strict=True)):
+            return self
+        kept = tuple(part for part in parts if part is not None)
+        return ConjunctionSpec(kept) if kept else None
+
 
 @dataclass(frozen=True)
 class NoGuaranteesSpec(ContractSpec):
     def solve(self, *, ctx: Any) -> BoolSort:
         return types.bool.val(True, ctx=ctx)
+
+    def prefix_closed_part(self) -> ContractSpec | None:
+        return self
 
 
 class Relation:
@@ -513,6 +565,9 @@ class AllSpec(ContractSpec):
     predicate: LambdaSpec
     fact_filter: LambdaSpec | None = None
 
+    def prefix_closed_part(self) -> ContractSpec | None:
+        return self
+
     def solve(self, *, ctx: Any) -> BoolSort:
         clauses = []
         for fact in self.relation.facts(ctx):
@@ -532,6 +587,9 @@ class EmptySpec(ContractSpec):
     relation: Relation
     fact_filter: LambdaSpec | None = None
 
+    def prefix_closed_part(self) -> ContractSpec | None:
+        return self
+
     def solve(self, *, ctx: Any) -> BoolSort:
         clauses = []
         for fact in self.relation.facts(ctx):
@@ -547,6 +605,9 @@ class DistinctSpec(ContractSpec):
     relation: Relation
     key: LambdaSpec
     fact_filter: LambdaSpec | None = None
+
+    def prefix_closed_part(self) -> ContractSpec | None:
+        return self
 
     def solve(self, *, ctx: Any) -> BoolSort:
         clauses = []
@@ -1129,6 +1190,15 @@ class ComparisonSpec(ContractSpec):
         # with them is sound in either polarity (the fresh symbols are
         # universally quantified by the validity check).
         return types.bool(expr=z3.Implies(z3.And(*axioms), result.expr))
+
+    def prefix_closed_part(self) -> ContractSpec | None:
+        # An upper bound is required of the effects performed so far on every
+        # path, whatever the signs of the contributions: a run that stops
+        # after a charge and before its refund has spent the charge. A count
+        # only grows, so for it this is the same as the bound at the end.
+        if self.op not in ("<=", "<"):
+            return None
+        return self
 
     def _compare(self, left: ProxySort, right: Any, *, ctx: Any) -> BoolSort:
         if self.op == "<=":
