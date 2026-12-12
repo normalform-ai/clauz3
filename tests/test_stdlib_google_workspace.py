@@ -39,8 +39,9 @@ def test_email_is_bundled_with_setup_and_documentation(tmp_path: Path) -> None:
     assert {step["id"] for step in requirements["setup"]} >= {
         "google-account",
         "gmail-oauth",
-        "email-backend",
     }
+    backend = email.manifests[0]["settings"][0]
+    assert (backend["name"], backend["default"]) == ("CLAUZ3_EMAIL_BACKEND", "gog")
     results = install_library(
         "stdlib:google_workspace", into=tmp_path, generate_skills=True
     )
@@ -52,6 +53,7 @@ def test_email_is_bundled_with_setup_and_documentation(tmp_path: Path) -> None:
     assert "*, dry_run: bool=True" in api
     skill = (tmp_path / ".clauz3/skills/google_workspace/gmail/SKILL.md").read_text()
     assert "gog" in skill and "Gmail" in skill
+    assert "`CLAUZ3_EMAIL_BACKEND` (optional)" in skill
     assert "Save an unsent email" in skill
 
 

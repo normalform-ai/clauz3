@@ -69,6 +69,11 @@ classes:
         range: AuthDeclaration
         inlined: true
         description: How the library connects to its service. The host runs the consent flow and keeps the token; trusted code asks the host for a token at call time.
+      settings:
+        range: LibrarySetting
+        multivalued: true
+        inlined_as_list: true
+        description: Values the library reads at run time, set by the user on the Libraries page, with clauz3 settings set, or in the environment. Never values themselves.
   AuthDeclaration:
     description: A library's connection to one external service, granted by the user through the connect effect or the Libraries page. Never contains tokens or client secrets.
     attributes:
@@ -169,6 +174,34 @@ classes:
       scope:
         required: true
         pattern: '^[a-z][a-z0-9_-]*$'
+  LibrarySetting:
+    description: One named value a library's trusted code reads at call time through clauz3.settings. The host stores it outside every workspace; agent programs never see it.
+    attributes:
+      name:
+        required: true
+        pattern: '^[A-Z][A-Z0-9_]*$'
+        description: Uppercase name, also the environment variable that overrides the stored value (such as CLAUZ3_SEARCH_URL).
+      description:
+        required: true
+        pattern: '\S'
+        description: One line saying what the value is and what it is used for.
+      documentation:
+        pattern: '^https?://[^\s]+$'
+        description: Where to learn how to obtain or choose a value.
+      secret:
+        range: boolean
+        description: Masked and write-only once saved; never shown in listings, errors or to the agent. Defaults to false.
+      required:
+        range: boolean
+        description: The library's effects cannot run without it, so the library shows as needing setup until it is set. Defaults to false.
+      default:
+        description: Value used when neither the environment nor the store sets one. Not allowed for secrets.
+      format:
+        range: SettingFormat
+        description: How values are validated. Defaults to text.
+      choices:
+        multivalued: true
+        description: The only accepted values, if given.
   Requirements:
     attributes:
       python:
@@ -232,6 +265,12 @@ enums:
         description: OAuth 2.0 authorization code with PKCE, optionally with dynamic client registration.
       token:
         description: A personal access token the user pastes into the host's form.
+  SettingFormat:
+    permissible_values:
+      text:
+        description: Any single-line value.
+      url:
+        description: An http:// or https:// URL.
   SetupKind:
     permissible_values:
       authentication:

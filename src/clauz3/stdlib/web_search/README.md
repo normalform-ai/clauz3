@@ -15,19 +15,71 @@ The body runs only under `clauz3 run`, after a program is proved and approved.
 clauz3 install stdlib:web_search
 ```
 
-## Configuring the backend
+## Choosing a backend
 
-Set two environment variables before running a proved program that calls
-`web_search`:
+`web_search` needs a search endpoint, which you set as the library's
+**settings**: on the Libraries page of `clauz3 ui` (the web_search card shows
+*Needs setup* until it is set), with `clauz3 settings set web_search <NAME>`,
+or as environment variables. The environment wins over the stored value, and
+the stored value over the manifest default.
 
-- `CLAUZ3_SEARCH_URL` — JSON endpoint that accepts `{"query": str, "key": str}`
-  via POST and returns a JSON array of result URL strings.
-- `CLAUZ3_SEARCH_API_KEY` — optional API key forwarded in the JSON body
-  (empty if unset).
+| Setting | Required | Meaning |
+| --- | --- | --- |
+| `CLAUZ3_SEARCH_URL` | yes | The endpoint, an `http://` or `https://` URL. |
+| `CLAUZ3_SEARCH_BACKEND` | no (default `adapter`) | `searxng` or `adapter`: how the endpoint is called. |
+| `CLAUZ3_SEARCH_API_KEY` | no, secret | Forwarded to an adapter as `key`; never shown once saved. |
 
-If `CLAUZ3_SEARCH_URL` is unset, the body raises `RuntimeError`. This means
-test cases (which exercise only the prover, not the body) work without any
-backend configured.
+Until `CLAUZ3_SEARCH_URL` is set, the agent's `libraries` and `tools` calls
+report the library as unavailable, and a call fails saying how to set it.
+
+### A SearXNG instance you run
+
+[SearXNG](https://docs.searxng.org/) is a self-hostable metasearch engine
+with a JSON [search API](https://docs.searxng.org/dev/search_api.html). JSON
+output is off by default: add `json` to `search.formats` in its
+`settings.yml` (keep `html`) and restart it. Then set:
+
+```bash
+clauz3 settings set web_search CLAUZ3_SEARCH_URL      # http://localhost:8888/search
+clauz3 settings set web_search CLAUZ3_SEARCH_BACKEND  # searxng
+```
+
+The library sends `GET <url>?q=<query>&format=json` and returns each result's
+`url`. Most public instances disable JSON output; use one you run.
+
+### A hosted search API through an adapter
+
+With `CLAUZ3_SEARCH_BACKEND` left at `adapter`, the library POSTs
+`{"query": str, "key": str}` as JSON to `CLAUZ3_SEARCH_URL` and expects a JSON
+array of result URL strings back. `key` is `CLAUZ3_SEARCH_API_KEY`, or empty.
+A hosted API such as the [Brave Search API](https://brave.com/search/api/)
+needs a few lines of glue to speak this, for example:
+
+```python
+# adapter.py: serve with `uv run --with fastapi --with uvicorn --with httpx uvicorn adapter:app`
+import httpx
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.post("/")
+def search(body: dict[str, str]) -> list[str]:
+    response = httpx.get(
+        "https://api.search.brave.com/res/v1/web/search",
+        params={"q": body["query"]},
+        headers={"X-Subscription-Token": body["key"]},
+    )
+    response.raise_for_status()
+    return [result["url"] for result in response.json()["web"]["results"]]
+```
+
+Set `CLAUZ3_SEARCH_URL` to `http://127.0.0.1:8000/` and
+`CLAUZ3_SEARCH_API_KEY` to your Brave key (secret input is read from a prompt
+or stdin, never the command line).
+
+The test cases (which exercise only the prover, not the body) work without
+any backend configured.
 
 ## Effects
 
