@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import deal
+
 from clauz3.contract_metadata import describe_call
 
 HERE = Path(__file__).resolve().parent
@@ -94,8 +96,12 @@ class CreateTests(FakeGogTestCase):
         self.assertEqual(doc.url, "")
 
     def test_surrounding_whitespace_is_refused_before_gog_runs(self) -> None:
-        with self.assertRaisesRegex(ValueError, "whitespace"):
+        with self.assertRaisesRegex(deal.PreContractError, "space, tab or newline"):
             effects.create_doc(" Notes")
+        # Rarer whitespace the precondition does not name is refused at run
+        # time, still before gog runs.
+        with self.assertRaisesRegex(ValueError, "whitespace"):
+            effects.create_doc("Notes\u00a0")
         self.assertEqual(self.argvs(), [])
 
     def test_a_title_gog_changed_is_an_error(self) -> None:
@@ -195,7 +201,7 @@ class NeverSharesTests(FakeGogTestCase):
 
     def test_never_shares_names_the_promise(self) -> None:
         doc = contracts.never_shares.__doc__ or ""
-        self.assertIn("no tool invokes gog's sharing", doc)
+        self.assertIn("not a proof obligation", doc)
 
 
 class DescriptionTests(unittest.TestCase):
@@ -211,7 +217,7 @@ class DescriptionTests(unittest.TestCase):
             "docs_created_at_most": [1],
             "only_titles": [["Meeting notes"]],
             "titles_start_with": ["Meeting notes "],
-            "no_appended_text_contains": ["secret"],
+            "no_text_contains": ["secret"],
             "never_shares": [],
         }
         public = {
@@ -228,7 +234,7 @@ class DescriptionTests(unittest.TestCase):
     def test_never_shares_says_so_on_the_approval_card(self) -> None:
         result = describe_call(contracts.never_shares, args=[], kwargs={})
         assert result is not None
-        self.assertIn("never share", str(result["text"]))
+        self.assertIn("no way to share", str(result["text"]))
 
 
 if __name__ == "__main__":

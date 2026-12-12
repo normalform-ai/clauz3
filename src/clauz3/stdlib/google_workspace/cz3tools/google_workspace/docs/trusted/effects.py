@@ -76,6 +76,19 @@ def _file_fields(payload: dict[str, object]) -> tuple[str, str, str]:
 
 
 @clauz3.requires(lambda title: len(title) > 0, message="title must be non-empty")
+@clauz3.requires(
+    lambda title: (
+        not (
+            title.startswith(" ")
+            or title.endswith(" ")
+            or title.startswith("\n")
+            or title.endswith("\n")
+            or title.startswith("\t")
+            or title.endswith("\t")
+        )
+    ),
+    message="title must not start or end with a space, tab or newline",
+)
 @clauz3.ensures(lambda title, result: result.origin == "created")
 @clauz3.ensures(lambda title, result: result.title == title)
 @deal.has("network", "io", "syscall")
@@ -89,8 +102,9 @@ def create_doc(title: str) -> Doc:
     overwrites or renames an existing document, even one with the same title.
     The result is a ``Doc`` with ``origin == "created"``; pass it to
     ``append_text`` or ``replace_text`` to add content. ``title`` must be
-    nonempty; gog trims surrounding whitespace, so a title that has any is
-    refused before gog runs, keeping the created title equal to ``title``.
+    nonempty and must not start or end with a space, tab or newline: gog
+    trims surrounding whitespace, and the created title must equal ``title``.
+    Rarer whitespace is refused at run time, before gog runs.
     Pair with ``docs_created_at_most(1)`` and ``only_titles([...])`` or
     ``titles_start_with(prefix)``. CLI failures propagate to the run.
     """

@@ -5,8 +5,9 @@ forbids every ``Write`` (creating and editing), leaving reads. Edit policies
 read the edited document's sealed ``Doc`` row: ``only_new_docs()`` admits
 only documents ``create_doc`` made in this run, and ``only_edit_docs(ids)``
 also admits the existing documents the guarantee names. Title and count
-policies cover ``create_doc``. ``never_shares()`` states what holds of every
-program: no tool here can share a document or change its permissions. Each
+policies cover ``create_doc``. ``never_shares()`` records a property of the
+library, true of every program: no tool here can share a document or change
+its permissions. Each
 policy covers only this Docs library.
 """
 
@@ -15,10 +16,11 @@ from cz3tools.google_workspace.docs.trusted.events import (
     Create,
     Edit,
     Read,
+    Replace,
     Write,
 )
 
-from clauz3.spec import ContractSpec, contract
+from clauz3.spec import ConjunctionSpec, ContractSpec, contract
 from clauz3.spec import no_guarantees as core_no_guarantees
 
 
@@ -147,28 +149,40 @@ def titles_start_with(prefix: str) -> ContractSpec:
     return Create.all(lambda e: e.title.startswith(prefix))
 
 
-@contract(description="No text appended by Google Docs tools contains {substring}.")
-def no_appended_text_contains(substring: str) -> ContractSpec:
-    """Forbid the literal ``substring`` in text added by ``append_text``.
+@contract(
+    description="No text Google Docs tools write into a document contains {substring}."
+)
+def no_text_contains(substring: str) -> ContractSpec:
+    """Forbid the literal ``substring`` in any text written into a document.
 
-    Matching is case-sensitive on the original argument. ``replace_text``
-    replacements are not covered; use ``no_edits()`` or ``only_new_docs()``
-    to restrict them.
+    Covers the ``text`` of every ``append_text`` call and the ``replacement``
+    of every ``replace_text`` call, so a replacement cannot introduce what an
+    append may not. Matching is case-sensitive on the original arguments and
+    excludes only this literal, not encoded variants. Titles are covered by
+    the title contracts, not this one.
     """
-    return Append.all(lambda e: substring not in e.text)
+    return ConjunctionSpec(
+        (
+            Append.all(lambda e: substring not in e.text),
+            Replace.all(lambda e: substring not in e.replacement),
+        )
+    )
 
 
 @contract(
     description=(
-        "Google Docs tools never share a document or change who can access it."
+        "The Google Docs tools have no way to share a document or change who "
+        "can access it (a property of the library, not a check of this program)."
     )
 )
 def never_shares() -> ContractSpec:
-    """Guarantee no document is shared and no permission changes.
+    """Record that this library cannot share a document or change permissions.
 
-    This holds for every program using this library, because none of its
-    tools can share: ``create_doc`` makes a document private to the account,
-    and no tool invokes gog's sharing, permission or Drive commands. Stating
+    This is a property of the library, not a proof obligation: it holds for
+    every program, so it constrains nothing and must not be used alone as a
+    permit rule's condition. It holds because none of the tools can share:
+    ``create_doc`` makes a document private to the account, and no tool
+    invokes gog's sharing, permission or Drive commands. Stating
     it records the promise in the approval, and the library's tests pin the
     tool set and the exact gog commands it runs. It covers this Docs library
     only: a Drive or other library could still share files.

@@ -239,8 +239,8 @@ def main() -> None:
 | `docs_created_at_most(count)` | Cap `create_doc` calls |
 | `only_titles(titles)` | Every created title is one of `titles`, exactly |
 | `titles_start_with(prefix)` | Every created title starts with `prefix` |
-| `no_appended_text_contains(text)` | Forbid a literal substring in appended text |
-| `never_shares()` | No sharing or permission change: true of every program here |
+| `no_text_contains(text)` | Forbid a literal substring in appended text and replacements |
+| `never_shares()` | Records that no tool can share or change permissions (a library property; constrains nothing) |
 | `no_guarantees()` | Impose no Docs restriction |
 
 `examples/meeting-notes/` is a worked, proved example.

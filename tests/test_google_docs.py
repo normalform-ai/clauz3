@@ -9,6 +9,7 @@ auto-approval, because reads are their own event class.
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -31,7 +32,7 @@ DOCS = LIBRARY / "cz3tools/google_workspace/docs/trusted"
 CASES = {
     "meeting_notes_pass": (
         Conclusion.OK,
-        "assertion, assertion, guarantee, guarantee, guarantee, guarantee",
+        "assertion, assertion, assertion, guarantee, guarantee, guarantee, guarantee",
     ),
     "edit_existing_fail": (Conclusion.FAIL, "guarantee"),
     "one_per_attendee_fail": (Conclusion.FAIL, "guarantee"),
@@ -69,7 +70,9 @@ def test_example_creates_one_doc_and_appends_the_agenda(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_gog: ModuleType
 ) -> None:
     log = fake_gog.install(tmp_path)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{Path(sys.executable).parent}")
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join([str(tmp_path), str(Path(sys.executable).parent)])
+    )
     monkeypatch.setenv("FAKE_GOG_LOG", str(log))
     monkeypatch.setenv(
         "FAKE_GOG_REPLIES",

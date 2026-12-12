@@ -162,14 +162,18 @@ FAILS_BY: dict[str, dict[str, str]] = {
         "docs_empty_append_fail": "assertion",  # nothing to append
         "docs_empty_find_fail": "assertion",  # nothing to find
         "docs_empty_title_fail": "assertion",  # empty title
-        "docs_no_appended_text_contains_fail": "guarantee",
+        "docs_no_text_contains_fail": "guarantee",
+        "docs_no_text_contains_replace_fail": "guarantee",
         "docs_no_edits_fail": "guarantee",
         "docs_only_edit_docs_fail": "guarantee",
+        "docs_only_new_docs_branch_fail": "guarantee",
         "docs_only_new_docs_fail": "guarantee",
+        "docs_only_new_docs_helper_fail": "guarantee",
         "docs_only_new_docs_replace_fail": "guarantee",
         "docs_only_read_docs_fail": "guarantee",
         "docs_only_titles_fail": "guarantee",
         "docs_option_doc_id_fail": "assertion",  # document ID starts with '-'
+        "docs_padded_title_fail": "assertion",  # gog would trim the title
         "docs_read_only_append_fail": "guarantee",
         "docs_read_only_create_fail": "guarantee",
         "docs_reads_at_most_fail": "guarantee",

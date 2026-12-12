@@ -130,8 +130,8 @@ docs.no_edits()                      # no append_text or replace_text
 docs.docs_created_at_most(count)     # cap create_doc calls
 docs.only_titles(titles)             # exact created titles
 docs.titles_start_with(prefix)       # created titles start with prefix
-docs.no_appended_text_contains(text) # banned literal in appended text
-docs.never_shares()                  # no sharing or permission change (always true)
+docs.no_text_contains(text)          # banned literal in appended or replaced text
+docs.never_shares()                  # library has no sharing tool (always true)
 docs.no_guarantees()                 # explicit null contract
 ```
 
