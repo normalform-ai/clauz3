@@ -451,6 +451,10 @@
       ),
       text("p", library.description, "library-description"),
     );
+    // The server appends the copy's age when the registry could not be
+    // refreshed, so stale accreditation never reads as current.
+    if (library.accreditation)
+      card.append(text("p", `Registry: ${library.accreditation}`, "library-meta"));
     const tags = text("div", "", "library-tags");
     if (library.domains.some((d) => active.includes(d)))
       tags.append(text("span", "In use", "profile-badge"));

@@ -205,7 +205,11 @@ def test_pending_requires_service_confirmation(
     asyncio.run(inspect())
 
 
-def test_solver_budget_is_clamped_and_monitor_is_scoped() -> None:
+def test_solver_budget_is_clamped_and_monitor_is_scoped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A whole core, so a busy test host does not stretch the timeout.
+    monkeypatch.setattr(proof.Monitor, "cpu_share", lambda self: 1.0)
     assert proof.solver_timeout_ms(5000) == 5000
     with proof.monitoring(proof.Monitor(time.process_time() + 0.1, lambda _: None)):
         assert 0 < proof.solver_timeout_ms(5000) <= 100
@@ -258,7 +262,9 @@ def test_interactive_proof_stops_at_first_unknown_and_labels_call(
     monkeypatch.setattr(Theorem, "_prove", staticmethod(unresolved))
     # This tests early stopping and metadata, not construction speed. Keep the
     # monitor's clock fixed without changing the clock used by other modules.
-    monkeypatch.setattr(proof, "time", SimpleNamespace(process_time=lambda: 0.0))
+    monkeypatch.setattr(
+        proof, "time", SimpleNamespace(process_time=lambda: 0.0, monotonic=lambda: 0.0)
+    )
     events: list[dict[str, object]] = []
     with proof.monitoring(proof.Monitor(10.0, events.append)):
         results = prove_text(source, trusted_roots=[package], import_paths=[tmp_path])

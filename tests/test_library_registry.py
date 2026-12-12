@@ -1,10 +1,14 @@
 """The shared registry: read without cloning, with a built-in fallback."""
 
+import doctest
 import http.server
 import json
 import os
+import ssl
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
@@ -47,6 +51,12 @@ def isolated_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CLAUZ3_HOME", str(store))
     monkeypatch.chdir(tmp_path)
     return store
+
+
+@pytest.fixture(autouse=True)
+def no_recent_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts as if this process had never refreshed in the background."""
+    monkeypatch.setattr(registry, "_LAST_REFRESH", None)
 
 
 @pytest.fixture
@@ -605,3 +615,237 @@ def test_gh_dependency_on_a_pinned_install_still_resolves(
     assert "lamp" in workspace.dependencies(["lamp"])
     workspace.prepare("remove", f"gh:normalform-ai/clauz3-tools-home@{HOME_REF}", "hue")
     workspace.discard()
+
+
+def test_registry_doctests() -> None:
+    result = doctest.testmod(registry)
+    assert result.attempted and not result.failed
+
+
+def age_cache(store: Path, seconds: float) -> Path:
+    [cache] = (store / "catalog").glob("registry-*.yaml")
+    old = time.time() - seconds
+    os.utime(cache, (old, old))
+    return cache
+
+
+def test_cache_used_after_a_failed_fetch_is_labelled_stale(
+    isolated_store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The case reported: a timed-out refresh silently served yesterday's copy."""
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    current = "accredited against clauz3 0.3.1 on 2026-12-09"
+    assert repository_sources()["gh:normalform-ai/clauz3-tools-home"][1] == current
+    age_cache(isolated_store, 19 * 3600)
+    monkeypatch.setattr(registry, "_download", lambda url: None)
+    stale = (
+        f"{current} (from a cached registry copy 19 hours old; refreshing it "
+        "failed, so this may be out of date)"
+    )
+    assert repository_sources()["gh:normalform-ai/clauz3-tools-home"][1] == stale
+    # The CLI and the agent's libraries() tool share this formatting.
+    assert main(["libraries", "home"]) == 0
+    assert f"Registry: {stale}" in capsys.readouterr().out
+    # The UI reads the cached copy without fetching, and says the same.
+    # (Its background refresh has its own test; here it would race the rest.)
+    monkeypatch.setattr(
+        "clauz3.libraries.workspace.refresh_in_background", lambda cache_dir: None
+    )
+    workspace = WorkspaceLibraries(isolated_store, isolated_store / "ui", [])
+    [entry] = [
+        lib
+        for lib in workspace.snapshot()["catalog"]
+        if lib["source"] == "gh:normalform-ai/clauz3-tools-home"
+    ]
+    assert entry["accreditation"] == stale
+    # A later successful refresh drops the label.
+    for marker in (isolated_store / "catalog").glob("registry-*.failed"):
+        marker.unlink()
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    assert repository_sources()["gh:normalform-ai/clauz3-tools-home"][1] == current
+
+
+def test_an_old_copy_read_without_fetching_says_its_age(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    assert (
+        "cached"
+        not in {lib.source: lib for lib in catalog()}[
+            "gh:normalform-ai/clauz3-tools-home"
+        ].accreditation
+    )
+    age_cache(isolated_store, 2 * 86400)
+    by_source = {lib.source: lib for lib in catalog()}
+    assert by_source["gh:normalform-ai/clauz3-tools-slack"].accreditation == (
+        "not yet accredited (from a cached registry copy 2 days old, "
+        "so this may be out of date)"
+    )
+
+
+def test_download_retries_a_network_failure_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[float] = []
+
+    def flaky(url: str, deadline: float) -> bytes:
+        calls.append(deadline)
+        if len(calls) == 1:
+            raise TimeoutError("handshake timed out")
+        return SHARED.encode()
+
+    monkeypatch.setattr(registry, "_fetch", flaky)
+    assert registry._download("https://example.invalid/registry.yaml") == SHARED
+    assert len(calls) == 2 and calls[0] == calls[1], "one budget covers both tries"
+
+    def offline(url: str, deadline: float) -> bytes:
+        calls.append(deadline)
+        raise OSError("offline")
+
+    calls.clear()
+    monkeypatch.setattr(registry, "_fetch", offline)
+    assert registry._download("https://example.invalid/registry.yaml") is None
+    assert len(calls) == registry.ATTEMPTS
+
+
+def test_a_failed_refresh_says_so_even_when_the_marker_cannot_be_written(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    age_cache(isolated_store, 3 * 3600)
+    monkeypatch.setattr(registry, "_download", lambda url: None)
+    monkeypatch.setattr(registry, "_write_cache", lambda cache_dir, write: None)
+    accreditation = repository_sources()["gh:normalform-ai/clauz3-tools-home"][1]
+    assert "3 hours old; refreshing it failed" in accreditation
+
+
+def test_the_ui_refreshes_a_stale_copy_without_waiting(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    age_cache(isolated_store, 2 * 86400)
+    # The refresh may only download once the first look has read the cache.
+    looked = threading.Event()
+
+    def download(url: str) -> str:
+        assert looked.wait(5)
+        return SHARED
+
+    monkeypatch.setattr(registry, "_download", download)
+    started: list[threading.Thread] = []
+    refresh = registry.refresh_in_background
+
+    def spy(cache_dir: Path) -> threading.Thread | None:
+        thread = refresh(cache_dir)
+        if thread is not None:
+            started.append(thread)
+        return thread
+
+    monkeypatch.setattr("clauz3.libraries.workspace.refresh_in_background", spy)
+    workspace = WorkspaceLibraries(isolated_store, isolated_store / "ui", [])
+
+    def home() -> str:
+        [entry] = [
+            lib
+            for lib in workspace.snapshot()["catalog"]
+            if lib["source"] == "gh:normalform-ai/clauz3-tools-home"
+        ]
+        return str(entry["accreditation"])
+
+    assert "2 days old" in home()  # this look reads the stale copy
+    looked.set()
+    [thread] = started
+    thread.join(5)
+    assert "cached" not in home()  # the next look reads the refreshed one
+
+
+def test_background_refresh_skips_local_and_disabled_registries(
+    shared_file: Path, isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert registry.refresh_in_background(isolated_store) is None
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "off")
+    assert registry.refresh_in_background(isolated_store) is None
+
+
+def test_a_refresh_that_cannot_start_a_thread_can_be_retried(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+
+    def exhausted(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", exhausted)
+        assert registry.refresh_in_background(isolated_store) is None
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    thread = registry.refresh_in_background(isolated_store)
+    assert thread is not None
+    thread.join(5)
+
+
+def test_background_refresh_starts_no_thread_for_a_fresh_copy(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    assert registry.refresh_in_background(isolated_store / "catalog") is None
+    age_cache(isolated_store, registry.MAX_AGE + 1)
+    thread = registry.refresh_in_background(isolated_store / "catalog")
+    assert thread is not None
+    thread.join(5)
+
+
+def test_background_refresh_waits_even_when_no_marker_can_be_written(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Offline with a read-only store: one fetch per RETRY_AFTER, not per look."""
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_write_cache", lambda cache_dir, write: None)
+    fetched: list[str] = []
+    monkeypatch.setattr(registry, "_download", lambda url: fetched.append(url))
+    thread = registry.refresh_in_background(isolated_store)
+    assert thread is not None
+    thread.join(5)
+    assert registry.refresh_in_background(isolated_store) is None
+    assert len(fetched) == 1
+
+
+def test_a_marker_removed_by_a_concurrent_refresh_reads_as_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = tmp_path / "registry-x.failed"
+    marker.touch()
+    real_stat = Path.stat
+
+    def vanished(self: Path, **kwargs: Any) -> os.stat_result:
+        if self == marker:
+            raise FileNotFoundError(self)
+        return real_stat(self, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", vanished)
+    assert registry._mtime(marker) is None
+    assert not registry._younger_than(marker, registry.RETRY_AFTER)
+
+
+def test_a_certificate_failure_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+
+    class Opener:
+        def open(self, url: str, timeout: float) -> None:
+            opened.append(url)
+            raise urllib.error.URLError(ssl.SSLCertVerificationError("bad cert"))
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+    assert registry._download("https://example.invalid/registry.yaml") is None
+    assert len(opened) == 1

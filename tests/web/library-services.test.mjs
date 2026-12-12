@@ -156,3 +156,38 @@ test("setup requirements render write-only credential inputs and save/remove act
   await findByLabel("Remove SLACK_BOT_TOKEN").listeners.click();
   assert.deepEqual(requests[1], { name: "SLACK_BOT_TOKEN", unset: true });
 });
+
+test("a library card shows its registry accreditation, staleness included", async () => {
+  const nodes = new Map();
+  const document = new Element("document");
+  document.getElementById = id => {
+    if (!nodes.has(id)) nodes.set(id, new Element("div"));
+    return nodes.get(id);
+  };
+  document.createElement = tag => new Element(tag);
+  const accreditation =
+    "accredited against clauz3 0.3.1 on 2026-12-10 (from a cached registry copy " +
+    "19 hours old; refreshing it failed, so this may be out of date)";
+  const context = vm.createContext({
+    document,
+    fetch: async () => ({ ok: true, json: async () => ({
+      catalog: [{
+        source: "gh:o/web", title: "Web", domains: [], dependencies: [],
+        requirements: [], manifests: [], description: "Browse",
+        visibility: "repository", installed: false, accreditation,
+      }, {
+        source: "stdlib:git", title: "Git", domains: [], dependencies: [],
+        requirements: [], manifests: [], description: "Git",
+        visibility: "bundled", installed: false, accreditation: "",
+      }],
+      installed: [], active: [], selected: [],
+    }) }),
+  });
+  vm.runInContext(readFileSync(new URL("../../src/clauz3/sessions/web/libraries.js", import.meta.url), "utf8"), context);
+  await document.listeners["clauz3:libraries"]();
+  const descendants = node => [node, ...node.children.flatMap(descendants)];
+  const lines = descendants(nodes.get("library-list"))
+    .map(node => node.textContent)
+    .filter(line => typeof line === "string" && line.startsWith("Registry: "));
+  assert.deepEqual(lines, [`Registry: ${accreditation}`]);
+});
