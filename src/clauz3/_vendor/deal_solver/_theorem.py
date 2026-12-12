@@ -19,7 +19,8 @@ from ._eval_expr import eval_expr
 from ._eval_stmt import eval_func
 from ._exceptions import ProveError, UnsupportedError
 from ._model import Model, query_lengths
-from ._proxies import BoolSort
+from ._context._layer import RAISE, REFUSAL, REFUSAL_PREFIX
+from ._proxies import BoolSort, and_expr, or_expr
 
 
 DEFAULT_TIMEOUT = 5.0
@@ -28,6 +29,32 @@ DEFAULT_TIMEOUT = 5.0
 LAZY_DOMAIN_TIMEOUT_MS = 2_000
 MAX_ASSUMPTION_CHECK_TIMEOUT = 1.0
 MAX_QUANTIFIER_SCAN_NODES = 100_000
+
+
+def _without_refusals(expr: z3.BoolRef) -> z3.BoolRef:
+    """``expr`` with every trusted-call refusal flag fixed to false."""
+    decls: dict[int, z3.FuncDeclRef] = {}
+    pending = [expr]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        node_id = current.get_id()
+        if node_id in seen:
+            continue
+        seen.add(node_id)
+        if z3.is_quantifier(current):
+            pending.append(current.body())
+            continue
+        if z3.is_app(current):
+            decl = current.decl()
+            if (decl.kind() == z3.Z3_OP_UNINTERPRETED
+                    and decl.name().startswith(REFUSAL_PREFIX)):
+                decls[decl.get_id()] = decl
+            pending.extend(current.children())
+    if not decls:
+        return expr
+    false = z3.BoolVal(False, ctx=expr.ctx)
+    return z3.substitute_funs(expr, *[(decl, false) for decl in decls.values()])
 
 
 def _has_quantifier(expr: z3.ExprRef) -> bool:
@@ -223,6 +250,11 @@ class Theorem:
         contracts = self._contracts
         assumptions = self.assumptions
         for exc in self._context.exceptions:
+            # A failed precondition is checked as its ``expected`` entry, and a
+            # trusted call's refusal is not an obligation at all (any call may
+            # fail at run time). Both only end the path.
+            if exc.kind != RAISE:
+                continue
             if exc.names & contracts.raises:
                 continue
             descr = exc.name
@@ -244,7 +276,7 @@ class Theorem:
             )
         try:
             for guarantee in self.get_guarantees(self._func):
-                value = eval_expr(node=guarantee, ctx=self._context)
+                value, prefix = self.evaluate_guarantee(guarantee)
                 # Do NOT fall back to `m_bool`. `ProxySort.m_bool` defaults to
                 # true, so a guarantee that evaluates to a function, a string or
                 # an integer would discharge itself and report `proved!`. Only a
@@ -258,7 +290,7 @@ class Theorem:
                 yield self._constraint(
                     'guarantee',
                     given=assumptions,
-                    expected=constraint.m_not(ctx=self._context),
+                    expected=self._guarantee_obligation(constraint, prefix).m_not(ctx=self._context),
                     details=(
                         {**proof_monitor.location(guarantee), 'predicate': guarantee.as_string()[:300]}
                         if proof_monitor.active() else None
@@ -267,6 +299,42 @@ class Theorem:
         except UnsupportedError as exc:
             exc.phase = 'guarantee expression'
             raise
+
+    def evaluate_guarantee(
+        self, guarantee: astroid.NodeNG,
+    ) -> tuple[typing.Any, BoolSort | bool]:
+        """The guarantee's value, and the part of it every path must satisfy.
+
+        A path may end early: a ``raise``, a failed precondition, or a trusted
+        call that refuses. The second value is what must hold of the effects
+        on every path, including those: True when all of it must, False when
+        nothing must. A plain theorem knows nothing of the guarantee's
+        structure, so it checks the guarantee on completing runs only.
+        """
+        return eval_expr(node=guarantee, ctx=self._context), False
+
+    def _guarantee_obligation(self, constraint: BoolSort, prefix: BoolSort | bool) -> BoolSort:
+        """Require ``prefix`` on every path and ``constraint`` where the run completes."""
+        if prefix is True:
+            return constraint
+        completes = or_expr(self._completed.m_not(ctx=self._context), constraint, ctx=self._context)
+        if prefix is False:
+            return completes
+        return and_expr(prefix, completes, ctx=self._context)
+
+    @cached_property
+    def _completed(self) -> BoolSort:
+        """The run reaches normal completion: no path ending was taken."""
+        return or_expr(
+            *[exc.cond for exc in self._context.exceptions], ctx=self._context,
+        ).m_not(ctx=self._context)
+
+    @cached_property
+    def no_refusal(self) -> BoolSort:
+        """No trusted call refused, the case the trusted postconditions describe."""
+        return or_expr(*[
+            exc.cond for exc in self._context.exceptions if exc.kind == REFUSAL
+        ], ctx=self._context).m_not(ctx=self._context)
 
     def _constraint(
         self,
@@ -462,6 +530,13 @@ class Theorem:
         domain_ids = {term.expr.get_id() for term in self._context.pure_domains}
         if all(z3.is_true(term) or term.get_id() in domain_ids for term in terms):
             return None
+        # Every trusted call may refuse, and a refused call's postcondition is
+        # not assumed, so the givens alone are always satisfiable by refusing
+        # early. The canary asks instead whether the givens can hold with every
+        # call returning: an unsatisfiable postcondition on a reachable call
+        # still makes the proof vacuous for every completing run. Fixing each
+        # refusal flag to false states that without adding a quantifier.
+        terms = [_without_refusals(term) for term in terms]
         # Plain pre/postconditions can contradict generated domains. Their
         # presence requires the full check even without user quantifiers.
         quantified = [_has_quantifier(term) for term in terms]

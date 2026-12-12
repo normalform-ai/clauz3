@@ -1,0 +1,100 @@
+% Failure paths: drop-in text for sections/prover.tex of the manuscript.
+% It replaces the paragraph after the proof of Theorem~\ref{thm:sound} that
+% begins "Statically, the prover discharges a precondition obligation under
+% all of $G$" and Corollary~\ref{cor:prefix}. Source and rationale:
+% docs/design/failure-paths.md in the clauz3 repository.
+
+\paragraph{End points.} A path can stop before normal completion: at a
+\code{raise}, at a trusted call whose \code{requires} fails when it runs, or at
+a trusted call that refuses, which any trusted call may do at run time. None
+of these performs the call's effect or returns a result. The prover treats
+every trusted call as such an end point. Call $k$, with reachability condition
+$c_k$, carries the abort term
+\[
+  a_k \;=\; c_k \wedge (\neg\textit{pre}_k \vee r_k),
+\]
+where $r_k$ is a fresh proposition (inside a loop frame, a fresh predicate of
+the frame indices, so that each iteration may refuse on its own). The call's
+fact, its guarded postcondition $c_k\wedge\neg a_k \Rightarrow
+\textit{post}_k$, and the reachability of every later statement are
+conditional on $\neg a_k$. A precondition obligation asks whether
+$G\wedge c_k\wedge\neg\textit{pre}_k$ is satisfiable. In a model of it $a_k$
+holds, so the postconditions of $k$ and of every later call are vacuous, and
+the obligation is discharged under the path condition and the givens of
+strictly earlier calls only. With \code{requires(lambda x: x >= 0)} and
+\code{ensures(lambda x, result: result == x and result >= 0)}, the call
+\code{f(-1)} now fails its obligation. Refusals are not obligations. Write
+$\textit{done}$ for the negation of the disjunction of every abort and raise
+condition.
+
+Call a contract \emph{prefix-closed} when deleting a suffix of a trace that
+satisfies it cannot falsify it. The contracts \code{all(p)}, \code{empty()},
+\code{distinct(k)}, and \code{count() <= n} are prefix-closed, and so is
+\code{sum(s) <= n} on a trace whose contributions are non-negative. For a
+contract $C$ with prefix-closed part $C_{\mathrm{pc}}$ (a conjunction keeps
+its prefix-closed conjuncts; \code{sum(s) <= n} contributes
+$\bigwedge_f (c_f\Rightarrow s_f\ge 0)\Rightarrow\sum\le n$), the obligation
+becomes
+\[
+  G\wedge\neg\bigl(\llbracket C_{\mathrm{pc}}\rrbracket \wedge
+  (\textit{done}\Rightarrow\llbracket C\rrbracket)\bigr)
+  \ \text{ unsatisfiable,}
+\]
+which is $G\wedge\neg\llbracket C\rrbracket$ for a prefix-closed $C$, now over
+every path. Since refusals make $G$ satisfiable by construction, the canary
+checks $G$ with every $r_k$ fixed to false instead. Theorem~\ref{thm:sound}
+is unaffected: a completing run makes $\textit{done}$ true.
+
+\begin{proposition}[Preconditions hold when reached]\label{prop:pre}
+Assume \textnormal{(A1)--(A4)}, that the target is accepted, and that every
+precondition obligation is \textsf{OK}. In every execution from bundle $B$
+that satisfies the target's preconditions, whether or not it completes, each
+reached trusted call is reached with arguments its \code{requires} permits.
+\end{proposition}
+\begin{proof}[Proof sketch]
+Take the first occurrence of a call $k$ reached with
+$\neg\textit{pre}_k$. Build a valuation from the run: its inputs; the
+results of the calls that returned before $k$, with $r$ false for each; any
+value of $r_k$; and, for each iteration of a loop frame the run never reached,
+$r$ true at that iteration's first trusted call. Every guarded postcondition is
+true, by (A1) for a call that returned and vacuously otherwise, since its guard
+contains a false $\neg a_j$. The stop-index givens hold at the run's stop
+indices and the background axioms hold of any valuation, so the valuation
+models $G$, and by (A3) it satisfies $c_k\wedge\neg\textit{pre}_k$. This
+contradicts the \texttt{unsat} verdict, which (A4) makes reliable. No
+postcondition of $k$ or of a later call is used.
+\end{proof}
+
+\begin{corollary}[Effects before a failure]\label{cor:prefix}
+Let $C$ be a prefix-closed value-level contract whose obligation is
+\textsf{OK}, where a \code{sum(s) <= n} counts as prefix-closed only for runs
+whose reachable contributions are non-negative. Assume \textnormal{(A1)--(A4)}
+and that a refusing call performs no effect (no partially applied trusted
+boundary). Then every execution that satisfies the target's preconditions and
+either completes normally or stops at a \code{raise}, a failed
+\code{requires}, or a refusing trusted call has a trace satisfying $C$. No
+normally completing extension of the trace is required.
+\end{corollary}
+\begin{proof}[Proof sketch]
+Build the valuation of Proposition~\ref{prop:pre} from the whole run, with $r$
+true at the refusing call, if any. It models $G$. A fact's condition is true
+in it exactly when its call returned in the run, because every fact after the
+end point is guarded by the abort that ended the path; so
+Lemma~\ref{lem:rep} holds of the interrupted trace, with (A3) read for
+executions that stop at an end point. By the \texttt{unsat} verdict the
+valuation satisfies $\llbracket C_{\mathrm{pc}}\rrbracket$, which is
+$\llbracket C\rrbracket$, and Lemma~\ref{lem:encoding} gives
+$M_\sigma\models C$ for the interrupted trace. For a sum the encoded part is
+the implication from non-negative contributions, whose antecedent is the
+hypothesis.
+\end{proof}
+
+\noindent In a loop frame that can \code{break}, the stop Skolem is the first
+iteration that breaks or aborts, so later iterations are out of bounds. In a
+frame without one the solver may let iterations other than the aborting one
+refuse or not, so the effects it counts are every iteration's
+effects up to that iteration's own end point: a superset of a real prefix's.
+For the prefix-closed contracts checked there this costs only completeness.
+Existential joins, lower bounds, sums that rely on cancellation, and
+final-state fluent claims are not prefix-closed; they keep the
+normal-completion reading of Theorem~\ref{thm:sound}.

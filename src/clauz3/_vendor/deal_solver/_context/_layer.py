@@ -33,11 +33,25 @@ def _is_small(expr: z3.ExprRef) -> bool:
     return True
 
 
+#: An exception the program raises. Reaching it is a proof obligation.
+RAISE = 'raise'
+#: A call whose precondition fails, and so never runs. The obligation is the
+#: precondition itself, recorded on ``Context.expected`` where it is reported.
+PRECONDITION = 'precondition'
+#: A trusted call that refuses at run time (it raises instead of returning).
+#: Not an obligation: any call may fail. It ends the path with the effects so
+#: far, so later facts and givens are conditional on it not happening.
+REFUSAL = 'refusal'
+#: Name prefix of the fresh flag that says whether a trusted call refuses.
+REFUSAL_PREFIX = 'refuses_'
+
+
 class ExceptionInfo(typing.NamedTuple):
     name: str               # exception name
     names: set[str]  # exception name and names of all its bases
     cond: BoolSort        # indicates if the exception is raised
     message: str = ''
+    kind: str = RAISE      # RAISE, PRECONDITION or REFUSAL
 
     @property
     def is_impossible(self) -> bool:
