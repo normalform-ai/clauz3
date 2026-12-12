@@ -50,6 +50,7 @@ from clauz3.approvals.descriptions import (
     coverage_detail,
     coverage_severity,
     notice_lines,
+    scope_note,
 )
 from clauz3.sessions.bridges import BridgeHost, DecisionRefused
 
@@ -64,6 +65,7 @@ SHOWN_FIELDS = (
     "contract_descriptions",
     "contract_documentation",
     "contract_identities",
+    "contract_scopes",
     "coverage",
     "library_mock_declarations",
     "approvals_paused",
@@ -146,6 +148,7 @@ def _guarantee_lines(record: Mapping[str, Any]) -> list[str]:
     descriptions = record.get("contract_descriptions")
     documentation = record.get("contract_documentation")
     identities = record.get("contract_identities")
+    scopes = record.get("contract_scopes")
     lines = []
     for expression in guarantees:
         details = (
@@ -167,6 +170,8 @@ def _guarantee_lines(record: Mapping[str, Any]) -> list[str]:
         lines.append(f"  - {plain(expression)}")
         if sentence:
             lines.append(f"    {plain(sentence)}")
+        if (note := scope_note(scopes, expression)) is not None:
+            lines.append(f"    {note}")
         lines.append(f"    {_identity_line(identity)}")
     return lines
 

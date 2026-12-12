@@ -93,22 +93,29 @@ whole guarantee must hold on every path, the strongest reading and the one
 
 A contract is checked on every path when it is a *safety* contract: one that
 says "nothing bad has happened yet" of the effects so far, and so can be
-asked of a run at any point. `ContractSpec.prefix_closed_part()` says which
-part of a contract is (the name is historical: all of them except the sum
-bound are also prefix-closed, meaning that deleting a suffix of a trace that
-satisfies them cannot falsify them):
+asked of a run at any point. `ContractSpec.safety_part()` says which part of
+a contract is. What decides it is whether a run that stops early can violate
+the contract through an effect it performed, not the comparison operator.
+All of them except the sum bounds are also prefix-closed: deleting a suffix
+of a trace that satisfies them cannot falsify them.
 
 | contract | on failure paths |
 |---|---|
 | `all(p)`, `empty()`, `distinct(k)` (with or without `where`) | checked |
 | `count() <= n`, `count() < n` | checked |
 | `sum(s) <= n`, `sum(s) < n` | checked, against the effects performed so far, whatever their signs |
+| `sum(s) >= n`, `sum(s) > n` | checked once an effect performed so far contributed a negative amount |
 | a conjunction | its checked conjuncts are checked |
-| `count() >= n`, `sum(s) >= n`, `shares_value`, fluents, anything else | normal completion only |
+| `count() >= n`, `count() > n`, `shares_value`, fluents, anything else | normal completion only |
 
-A lower bound is the clearest non-example: `count() >= 1` cannot hold of a
-run that stops before its first email. Those contracts keep the
-normal-completion reading of Theorem 1.
+A lower bound on a count is the clearest non-example: `count() >= 1` cannot
+hold of a run that stops before its first email, and nothing the run did
+caused that. Those contracts keep the normal-completion reading of Theorem 1,
+and the approval card says so: under such a guarantee it shows "Holds if the
+run completes", and "Part of this holds only if the run completes" under a
+conjunction with both kinds of part. The proof records which guarantees these
+are (`ProofResult.scopes`), and independent verification copies them to the
+card as `contract_scopes`.
 
 A sum bound is a running-total bound. With refunds it is not prefix-closed:
 `charge(-10); charge(100); charge(-60)` ends at 30 but passes through 90.
@@ -120,6 +127,33 @@ proved that program against `spend_at_most(50)`
 (`test_a_spend_with_a_refund_after_a_failure_is_checked`). A program whose
 total dips above the bound before a refund now fails, even when every run
 that completes would satisfy it.
+
+A consequence: `sum(s) <= n` with `n < 0` cannot be proved at all. A run that
+refuses at its first trusted call has performed nothing, a total of 0, which
+is above the bound. `charge(-60)` against `spend_at_most(-10)` proved before
+trusted calls could stop a run and fails now
+(`test_a_negative_upper_bound_cannot_be_proved`).
+
+A sum lower bound over contributions that can be negative is the same kind
+of cap. `Charge.sum(lambda c: 0 - c.amount) >= -50` is `spend_at_most(50)`
+written the other way round, and the refund program above would prove
+against it if lower bounds were left to completion
+(`test_a_spend_cap_written_as_a_lower_bound_is_checked_before_a_refusal`).
+On a path that stops early, a sum lower bound is therefore required as soon
+as one of the effects performed so far contributed a negative amount,
+$\bigwedge_f (c_f \Rightarrow s_f \ge 0) \vee \sum \ge n$. While every
+contribution so far is non-negative, a total below the bound can only come
+from stopping before the rest, which a lower bound excuses: `earn_at_least(50)`
+is not failed by a run that stops after 30.
+
+The encoding does not track the running total, so it over-approximates "a
+negative contribution took the total below the bound". A goal still short of
+the bound when a negative contribution arrives is held to the bound from then
+on: `charge(30); charge(-20)`, then a refusal, fails `earn_at_least(50)`,
+although the total was never at 50 (it proved before this rule). The same
+calls in the order `charge(30); charge(50); charge(-20)` prove. This costs
+completeness only; encoding the crossing for straight-line effects would
+remove it.
 
 ### Loops
 
@@ -183,13 +217,17 @@ models $G$, and by (A3) it makes $c_k \wedge \neg\mathit{pre}_k$ true. That
 contradicts the `unsat` verdict, which (A4) makes reliable. The argument never
 uses a postcondition of $k$ or of a later call.
 
-**Corollary (Effects before a failure).** Let $C$ be a safety value-level
-contract (`all(p)`, `empty()`, `distinct(k)`, `count() <= n`, or
-`sum(s) <= n`, with contributions of either sign) whose obligation is `OK`. Assume (A1)–(A4) and that a refusing call performs no
-effect. Then every execution that satisfies the target's preconditions and
-either completes normally or stops at a `raise`, a failed `requires`, or a
-refusing trusted call has a trace satisfying $C$. No normally completing
-extension is required.
+**Corollary (Effects before a failure).** Let $C$ be a value-level contract
+whose obligation is `OK`, and $C_\mathrm{pc}$ its safety part: $C$ itself
+for `all(p)`, `empty()`, `distinct(k)`, `count() <= n` and `sum(s) <= n`
+(contributions of either sign); "$\sum \ge n$, or no contribution so far was
+negative" for `sum(s) >= n`; nothing for the rest. Assume (A1)–(A4) and that
+a refusing call performs no effect. Then every execution that satisfies the
+target's preconditions and either completes normally or stops at a `raise`,
+a failed `requires`, or a refusing trusted call has a trace satisfying
+$C_\mathrm{pc}$. No normally completing extension is required. In
+particular a run that stops early has spent within an upper sum bound, and
+within a lower one as soon as it has performed a negative contribution.
 
 *Proof sketch.* Build the valuation as above, now from the whole run: calls
 that returned have $r$ false and satisfy their postconditions by (A1); the
@@ -198,15 +236,17 @@ first call. This models $G$. A fact's condition is true in it exactly when the
 call returned in the run, since every later fact is guarded by the abort that
 ended it. So Lemma 1 (representation) holds of the interrupted trace, with
 (A3) extended to executions that stop at an end point. The obligation is
-`unsat`, so the valuation satisfies $\llbracket C_\mathrm{pc}\rrbracket =
-\llbracket C\rrbracket$. Lemma 2 (contract-compiler soundness) gives
-$E_\sigma(F) \models C$, and $E_\sigma(F)$ is the run's trace. $\square$
+`unsat`, so the valuation satisfies $\llbracket C_\mathrm{pc}\rrbracket$.
+Lemma 2 (contract-compiler soundness), applied to $C_\mathrm{pc}$, gives
+$E_\sigma(F) \models C_\mathrm{pc}$, and $E_\sigma(F)$ is the run's trace. For
+`sum(s) >= n` the encoded disjunction reads off the same trace. $\square$
 
 The argument never uses prefix-closedness: it checks the stopped run's own
 trace, because that trace is the fact set of a model of $G$. Prefix-closedness
 only explains which contracts can sensibly be asked of every path. A lower
-bound cannot, since a run that stops early falsifies it however good the
-program.
+bound on a count cannot, since a run that stops early falsifies it however
+good the program; a sum lower bound can, from the first negative
+contribution on.
 
 The other contracts keep their previous reading exactly: the
 obligation conjoins $\mathit{done} \Rightarrow \llbracket C\rrbracket$, a
