@@ -614,11 +614,36 @@ def _render_skill(domain: str, trusted_root: Path, location: str) -> str:
                     creds = ", ".join(f"`{c}`" for c in step["credentials"])
                     lines.append(
                         f"Credentials: {creds} (set with "
-                        "`clauz3 credentials set <NAME>` or on the Libraries page)"
+                        f"`clauz3 settings set {domain} <NAME>` or on the "
+                        "Libraries page)"
                     )
             lines.append("")
         if auth := manifest.get("auth"):
             lines.extend(_auth_lines(auth))
+        if settings := manifest.get("settings"):
+            lines.extend(
+                [
+                    "## Settings",
+                    "",
+                    "The user sets these on the Libraries page or with "
+                    f"`clauz3 settings set {domain} <NAME>`. Programs cannot read "
+                    "them; never ask the user to paste a value into chat. If a "
+                    "required one is missing, `tools` reports the library as "
+                    "unavailable.",
+                    "",
+                ]
+            )
+            for setting in settings:
+                kind = ", ".join(
+                    [
+                        *(["secret"] if setting.get("secret") else []),
+                        "required" if setting.get("required") else "optional",
+                    ]
+                )
+                lines.append(
+                    f"- `{setting['name']}` ({kind}): {setting['description']}"
+                )
+            lines.append("")
     return "\n".join(lines)
 
 

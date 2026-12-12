@@ -9,10 +9,11 @@
     active = [],
     mockDeclarations = {},
     problems = {},
-    credentials = {},
     connections = {},
     focusConnect = null,
     connectPoll = null,
+    settings = {},
+    setup = {},
     state = {},
     busy = false,
     filter = "all",
@@ -74,74 +75,116 @@
     $("libraries-continue").hidden = !state.librariesChanged;
     $("libraries-continue").disabled = busy || running();
   }
-  function credentialRow(name) {
-    const info = credentials[name] || { configured: false, source: "none" };
+  // Settings a library's manifest declares (see clauz3.settings). Secrets are
+  // write-only: the server never returns their values, so a saved secret can
+  // only be replaced or cleared.
+  const settingId = (domain, name) =>
+    `setting-${domain.replace(/[^\w-]/g, "-")}-${name}`;
+  const sourceText = {
+    environment: "Set in environment (takes precedence)",
+    store: "Saved",
+    default: "Using default",
+  };
+  async function saveSetting(domain, name, payload, done) {
+    if (busy) return;
+    busy = true;
+    controls();
+    try {
+      await post("setting", { domain, name, ...payload });
+      // Reload: the server decides which libraries still need setup.
+      await load();
+      $("libraries-status").textContent = done;
+    } catch (error) {
+      $("libraries-status").textContent = error.message;
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+  const blocking = (s) =>
+    ["invalid", "error"].includes(s.state) || (s.required && s.state === "missing");
+  function settingRow(domain, status) {
+    const { name } = status;
     const row = text("div", "", "library-credential");
+    row.id = settingId(domain, name);
     const header = text("div", "", "library-credential-header");
     header.append(text("code", name));
-    const statusText = info.configured
-      ? info.source === "environment"
-        ? "Configured in environment"
-        : "Saved in Clauz3 store"
-      : info.source === "error"
-        ? `Credential store unreadable: ${info.error}`
-        : "Not configured";
+    const label =
+      status.state === "set"
+        ? sourceText[status.source]
+        : status.state === "missing"
+          ? "Missing (required)"
+          : status.state === "invalid"
+            ? "Invalid"
+            : status.state === "error"
+              ? "Store unreadable"
+              : "Not set (optional)";
     header.append(
       text(
         "span",
-        statusText,
-        info.configured ? "profile-badge" : "library-meta",
+        label,
+        status.state === "set"
+          ? "profile-badge"
+          : blocking(status)
+            ? "library-problem"
+            : "library-meta",
       ),
     );
-    row.append(header);
+    row.append(header, text("p", status.description, "library-meta"));
+    if (status.problem && status.state !== "missing")
+      row.append(text("p", status.problem, "library-problem"));
     const controlsRow = text("div", "", "library-credential-controls");
-    const input = document.createElement("input");
-    input.type = "password";
-    input.placeholder = info.configured ? "Replace secret value…" : "Paste secret value…";
-    input.setAttribute("aria-label", `Value for ${name}`);
-    input.setAttribute("autocomplete", "off");
-    const save = text("button", info.configured ? "Update" : "Save");
-    save.setAttribute("aria-label", `Save ${name}`);
-    save.addEventListener("click", async () => {
-      if (busy || !input.value.trim()) return;
-      busy = true;
-      controls();
-      try {
-        const result = await post("credential", { name, value: input.value });
-        credentials[name] = result.status;
-        input.value = "";
-        $("libraries-status").textContent = `Saved credential ${name}.`;
-        render();
-      } catch (error) {
-        $("libraries-status").textContent = error.message;
-      } finally {
-        busy = false;
-        controls();
+    let input;
+    if (status.choices?.length) {
+      input = document.createElement("select");
+      for (const choice of status.choices) {
+        const option = text("option", choice);
+        option.value = choice;
+        input.append(option);
       }
+      input.value = status.value || status.default || status.choices[0];
+    } else {
+      input = document.createElement("input");
+      input.type = status.secret ? "password" : status.format === "url" ? "url" : "text";
+      input.setAttribute("autocomplete", "off");
+      if (status.secret)
+        input.placeholder =
+          status.state === "set" ? "Replace secret value…" : "Paste secret value…";
+      else {
+        input.placeholder = status.default
+          ? `Default: ${status.default}`
+          : status.format === "url"
+            ? "https://…"
+            : "Value…";
+        if (status.source === "store") input.value = status.value || "";
+      }
+    }
+    input.setAttribute("aria-label", `Value for ${name}`);
+    const save = text("button", status.source === "store" ? "Update" : "Save");
+    save.setAttribute("aria-label", `Save ${name}`);
+    save.addEventListener("click", () => {
+      if (!input.value.trim()) return undefined;
+      const saving = saveSetting(domain, name, { value: input.value }, `Saved ${name}.`);
+      if (status.secret) input.value = "";
+      return saving;
     });
     controlsRow.append(input, save);
-    if (info.source === "store") {
-      const clear = text("button", "Remove");
-      clear.setAttribute("aria-label", `Remove ${name}`);
-      clear.addEventListener("click", async () => {
-        if (busy) return;
-        busy = true;
-        controls();
-        try {
-          const result = await post("credential", { name, unset: true });
-          credentials[name] = result.status;
-          $("libraries-status").textContent = `Removed credential ${name}.`;
-          render();
-        } catch (error) {
-          $("libraries-status").textContent = error.message;
-        } finally {
-          busy = false;
-          controls();
-        }
-      });
+    if (status.source === "store") {
+      const clear = text("button", "Clear");
+      clear.setAttribute("aria-label", `Clear ${name}`);
+      clear.addEventListener("click", () =>
+        saveSetting(domain, name, { unset: true }, `Cleared ${name}.`),
+      );
       controlsRow.append(clear);
     }
     row.append(controlsRow);
+    if (status.documentation && /^https?:\/\//.test(status.documentation)) {
+      const link = text("a", "How to choose a value ↗");
+      link.href = status.documentation;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      row.append(link);
+    }
     return row;
   }
   const docsLink = (url, label) => {
@@ -319,6 +362,52 @@
     if (focus) setTimeout(() => section.scrollIntoView({ block: "center" }), 0);
     return section;
   }
+  function settingsSection(library) {
+    const domains = library.domains.filter((d) => settings[d]?.length);
+    if (!domains.length) return null;
+    const section = text("section", "", "library-settings");
+    section.append(text("h3", "Settings"));
+    section.append(
+      text(
+        "p",
+        "Stored by Clauz3 on this computer, outside the workspace, and read only by this library's trusted code. Agents never see them. An environment variable of the same name takes precedence.",
+        "library-meta",
+      ),
+    );
+    for (const domain of domains) {
+      if (domains.length > 1 || library.domains.length > 1)
+        section.append(
+          text("h4", library.manifests?.find((m) => m.name === domain)?.title || domain),
+        );
+      for (const status of settings[domain]) section.append(settingRow(domain, status));
+    }
+    return section;
+  }
+  // A greyed card says why and links to the first setting to fix.
+  function setupNotice(library) {
+    const domains = library.domains.filter((d) => setup[d]);
+    if (!library.installed || !domains.length) return null;
+    const notice = text("div", "", "library-setup-needed");
+    notice.setAttribute("role", "status");
+    notice.append(text("strong", "Needs setup. "));
+    notice.append(
+      text("span", "Its tools fail until these settings are set, and agents are told it is unavailable. "),
+    );
+    for (const domain of domains) {
+      for (const status of (settings[domain] || []).filter(blocking)) {
+        const link = text("a", `Set ${status.name}`);
+        link.href = `#${settingId(domain, status.name)}`;
+        link.addEventListener("click", (event) => {
+          event.preventDefault?.();
+          const target = document.getElementById(settingId(domain, status.name));
+          target.scrollIntoView?.({ block: "center" });
+          target.querySelector?.("input, select")?.focus();
+        });
+        notice.append(link);
+      }
+    }
+    return notice;
+  }
   function requirements(container, values, manifests = []) {
     const structured = manifests.filter(m => m.requirements);
     if (!values.length && !structured.length) return;
@@ -331,7 +420,8 @@
       if (instructions) section.append(text("p", instructions, "library-setup-instructions"));
       if (appliesTo.length) section.append(text("p", `Used by: ${appliesTo.join(", ")}`));
       if (permissions.length) section.append(text("p", `Permissions: ${permissions.join("; ")}`));
-      for (const cred of creds) section.append(credentialRow(cred));
+      if (creds.length)
+        section.append(text("p", `Settings: ${creds.join(", ")}`));
       if (url && /^https?:\/\//.test(url)) {
         const link = text("a", "Setup documentation ↗");
         link.href = url;
@@ -403,10 +493,15 @@
   }
   function libraryCard(library) {
     const isInstalled = library.installed;
+    const needsSetup = isInstalled && library.domains.some((d) => setup[d]);
     const card = text(
       "article",
       "",
-      isInstalled ? "library-card" : "library-card not-installed",
+      isInstalled
+        ? needsSetup
+          ? "library-card needs-setup"
+          : "library-card"
+        : "library-card not-installed",
     );
     const heading = text("div", "", "library-card-heading");
     heading.append(text("h2", libraryName(library)));
@@ -458,7 +553,10 @@
       const badge = isInstalled && mockBadge(mockDeclarations[domain]);
       if (badge) tags.append(badge);
     }
+    if (needsSetup) tags.append(text("span", "Needs setup", "profile-badge setup-badge"));
     if (tags.children.length) card.append(tags);
+    const notice = setupNotice(library);
+    if (notice) card.append(notice);
     // A library that cannot be loaded refuses every program while selected.
     for (const message of [
       ...(library.warnings || []),
@@ -475,6 +573,8 @@
     }
     for (const manifest of library.manifests || [])
       if (manifest.auth) card.append(connectionSection(manifest));
+    const section = settingsSection(library);
+    if (section) card.append(section);
     requirements(card, library.requirements, library.manifests);
     const actions = text("div", "", "library-actions");
     if (isInstalled) {
@@ -520,6 +620,9 @@
         })),
     ]
       .filter((lib) => filter === "all" || lib.installed)
+      .filter(
+        (lib) => filter !== "settings" || lib.domains.some((d) => settings[d]?.length),
+      )
       .filter((lib) =>
         [lib.source, lib.title, lib.description, ...lib.domains]
           .join(" ")
@@ -529,6 +632,9 @@
       .sort(
         (a, b) =>
           Number(b.installed) - Number(a.installed) ||
+          (filter === "settings" &&
+            Number(b.domains.some((d) => setup[d])) -
+              Number(a.domains.some((d) => setup[d]))) ||
           libraryName(a).localeCompare(libraryName(b)),
       );
     const list = $("library-list");
@@ -539,11 +645,13 @@
           "p",
           filter === "installed" && !installed.length
             ? "No libraries installed. Show all libraries to install one."
-            : "No matching libraries.",
+            : filter === "settings"
+              ? "No installed library has settings."
+              : "No matching libraries.",
           "muted",
         ),
       );
-    for (const name of ["all", "installed"])
+    for (const name of ["all", "installed", "settings"])
       $(`library-filter-${name}`).setAttribute(
         "aria-pressed",
         String(filter === name),
@@ -596,6 +704,14 @@
         label.append(text("span", "not installed", "library-meta"));
       else if (problems[domain])
         label.append(text("span", "cannot be loaded", "library-problem"));
+      else if (setup[domain]) {
+        // Selectable, but its tools fail until set up: say so, and link there.
+        item.className = "needs-setup";
+        item.title = setup[domain];
+        const link = text("a", "needs setup", "library-problem");
+        link.href = "/ui/libraries";
+        label.append(link);
+      }
       else if (check.checked !== was)
         label.append(
           text("span", check.checked ? "will be added" : "will be removed", "change"),
@@ -639,8 +755,9 @@
       active = result.active;
       mockDeclarations = result.mockDeclarations || {};
       problems = result.problems || {};
-      credentials = result.credentials || {};
       connections = result.connections || {};
+      settings = result.settings || {};
+      setup = result.setup || {};
       selected = result.selected;
       renderChips();
       render();
@@ -821,7 +938,7 @@
       render();
     }
   }
-  for (const name of ["all", "installed"])
+  for (const name of ["all", "installed", "settings"])
     $(`library-filter-${name}`).addEventListener("click", () => {
       filter = name;
       render();

@@ -104,6 +104,14 @@ def _read_store() -> dict[str, str]:
     return result
 
 
+def stored_credentials() -> dict[str, str]:
+    """Every stored value by name, for host-side code that resolves settings.
+
+    Raises :class:`CredentialError` if the store cannot be read.
+    """
+    return _read_store()
+
+
 def _write_store(entries: dict[str, str]) -> Path:
     path = credentials_path()
     _ensure_not_symlink(path)

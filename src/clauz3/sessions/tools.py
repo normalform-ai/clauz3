@@ -28,11 +28,13 @@ from clauz3.libraries.discovery import (
     library_records,
 )
 from clauz3.libraries.health import library_problems
+from clauz3.libraries.layout import layer_location
 from clauz3.sessions.authoring import builtin_documents
 from clauz3.sessions.catalogue import snapshot_catalogue
 from clauz3.sessions.protected import Snapshot
 from clauz3.sessions.runs import BRIDGE_TOKEN_ENV, STATUS_FILE_ENV, Runs
 from clauz3.sessions.skills import SkillDocument
+from clauz3.settings import project_setup_problems, setup_problems
 
 
 def create_session_tools(
@@ -66,8 +68,17 @@ def create_session_tools(
         matches = [
             text for text in catalogue[view] if query.casefold() in text.casefold()
         ]
+        unavailable = setup_problems(
+            {layer_location(root)[1]: root.parent for root in roots}
+        )
+        warning = "".join(
+            f"Unavailable until the user sets it up: {domain}: {reason} "
+            "Its effects fail at run time until then; do not write programs "
+            "that call them. Ask the user to set it up instead.\n\n"
+            for domain, reason in sorted(unavailable.items())
+        )
         if not matches:
-            return "No installed tools match."
+            return warning + "No installed tools match."
         note = (
             "Implementation source: imports/helpers here are not agent tools."
             if view == "source"
@@ -75,7 +86,7 @@ def create_session_tools(
             "only listed public imports are suggested for agent code. "
             "Use list_skills/read_skill for tested recipes."
         )
-        return note + "\n\n" + "\n\n".join(matches)
+        return warning + note + "\n\n" + "\n\n".join(matches)
 
     @server.tool()
     def libraries(query: str = "") -> str:
@@ -88,8 +99,16 @@ def create_session_tools(
         and start a new conversation,
         or use clauz3 install and restart their terminal session.
         """
-        problems = library_problems(cwd, installed_domains(cwd))
-        return format_libraries(library_records(cwd, query, problems, fetch=True))
+        domains = installed_domains(cwd)
+        return format_libraries(
+            library_records(
+                cwd,
+                query,
+                library_problems(cwd, domains),
+                fetch=True,
+                setup=project_setup_problems(cwd, domains),
+            )
+        )
 
     documents = {
         skill.id: skill for skill in (*(skills or ()), *builtin_documents(cwd, roots))

@@ -73,7 +73,9 @@ snapshots shared requirements beside the domain manifest; edit the source
 manifests, not generated snapshots. Setup guidance is descriptive and is
 never executed automatically.
 
-Leave `CLAUZ3_EMAIL_BACKEND` unset, or set it to `gog`. The legacy `pa` backend
+Leave the `CLAUZ3_EMAIL_BACKEND` setting unset, or set it to `gog` (on the
+Libraries page, with `clauz3 settings set google_workspace/gmail
+CLAUZ3_EMAIL_BACKEND`, or in the environment). The legacy `pa` backend
 remains supported for sending only and requires its own setup. Draft creation
 rejects other backends without falling back to sending. A send preview needs
 neither a CLI nor Google authentication because it invokes no subprocess.

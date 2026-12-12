@@ -4,19 +4,30 @@ title: Web search
 summary: >-
   Search the web with query and request-count contracts.
 description: |
-  Find web results using a search backend you configure. Contracts can limit
-  query content and request counts. This library does not choose a search vendor.
-requirements:
-  setup:
-    - id: search-backend
-      kind: service
-      title: Configure a web-search backend
-      description: Search requests need a reachable JSON search endpoint.
-      instructions: |
-        Set CLAUZ3_SEARCH_URL before launching Clauz3. The backend must accept
-        a JSON object containing a query and return a JSON array of URL strings.
-        If your backend needs a key, supply CLAUZ3_SEARCH_API_KEY through
-        `clauz3 credentials set CLAUZ3_SEARCH_API_KEY`, the Libraries page, or
-        your local environment; do not put its value in this file.
-      credentials:
-        - CLAUZ3_SEARCH_API_KEY
+  Find web results using a search backend you configure: a SearXNG instance
+  you run, or any search API behind a small adapter. Contracts can limit query
+  content and request counts. This library does not choose a search vendor.
+documentation: https://normalform-ai.github.io/clauz3/stdlib/web_search/
+settings:
+  - name: CLAUZ3_SEARCH_URL
+    description: >-
+      Search endpoint: a SearXNG /search URL, or an adapter that takes a POSTed
+      {"query", "key"} JSON object and returns a JSON array of result URLs.
+    documentation: https://normalform-ai.github.io/clauz3/stdlib/web_search/#choosing-a-backend
+    required: true
+    format: url
+  - name: CLAUZ3_SEARCH_BACKEND
+    description: >-
+      How to call CLAUZ3_SEARCH_URL: "searxng" for a SearXNG instance with JSON
+      output enabled, or "adapter" for a JSON adapter.
+    documentation: https://docs.searxng.org/dev/search_api.html
+    default: adapter
+    choices:
+      - adapter
+      - searxng
+  - name: CLAUZ3_SEARCH_API_KEY
+    description: >-
+      Key the adapter forwards to its search API, sent as "key" in the request
+      body. Leave unset if the backend needs none; SearXNG does not use it.
+    documentation: https://normalform-ai.github.io/clauz3/stdlib/web_search/#choosing-a-backend
+    secret: true

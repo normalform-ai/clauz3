@@ -6,13 +6,9 @@ import io
 import json
 import stat
 from pathlib import Path
-from typing import Any, cast
 
 import pytest
-import yaml
-from fastapi.testclient import TestClient
 
-from clauz3.approvals.service import create_approval_app
 from clauz3.cli import main as cli_main
 from clauz3.credentials import (
     MAX_CREDENTIAL_VALUE_BYTES,
@@ -27,10 +23,7 @@ from clauz3.credentials import (
 )
 from clauz3.imports_policy import build_policy
 from clauz3.interp import InterpError, execute
-from clauz3.libraries.install import install_library
-from clauz3.libraries.workspace import WorkspaceLibraries
 from clauz3.prover import ProverConfigError, prove_path
-from clauz3.sessions.chat import ChatConfig
 
 ORIGIN = {"Origin": "http://127.0.0.1"}
 
@@ -228,97 +221,6 @@ def test_untrusted_code_cannot_import_or_access_credentials(tmp_path: Path) -> N
             policy=build_policy(trusted_roots=[package], import_roots=[tmp_path]),
             import_roots=[tmp_path],
         )
-
-
-def test_workspace_libraries_api_manages_credentials_without_leaking_values(
-    tmp_path: Path,
-) -> None:
-    source = tmp_path / "source"
-    domain = source / "cz3tools" / "slack"
-    (domain / "trusted").mkdir(parents=True)
-    (domain / "trusted" / "effects.py").write_text("import clauz3\n")
-    (domain / "clauz3.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "schema_version": 1,
-                "name": "slack",
-                "title": "Slack",
-                "summary": "Slack tools",
-                "description": "Slack integration.",
-                "requirements": {
-                    "setup": [
-                        {
-                            "id": "slack-bot-token",
-                            "kind": "authentication",
-                            "title": "Bot token",
-                            "description": "Configure SLACK_BOT_TOKEN.",
-                            "instructions": "Save SLACK_BOT_TOKEN.",
-                            "credentials": ["SLACK_BOT_TOKEN"],
-                        }
-                    ]
-                },
-            }
-        )
-    )
-    project = tmp_path / "project"
-    install_library(str(source), into=project, generate_skills=True)
-    skill = (project / ".clauz3/skills/slack/SKILL.md").read_text()
-    assert "`SLACK_BOT_TOKEN`" in skill
-
-    config = ChatConfig(
-        command=["true"],
-        cwd=str(project),
-        bridge=[],
-        runner_env={},
-        status_file=str(tmp_path / "runs.json"),
-        manage_libraries=True,
-    )
-    app = create_approval_app(
-        auth_token="submit", decision_token="decide", chat_config=config
-    )
-    with TestClient(
-        app, base_url="http://127.0.0.1", client=("127.0.0.1", 1)
-    ) as client:
-        client.get("/ui/login?key=decide")
-        snap = client.get("/api/workspace/libraries").json()
-        assert snap["credentials"]["SLACK_BOT_TOKEN"] == {
-            "configured": False,
-            "source": "none",
-        }
-
-        res = client.post(
-            "/api/workspace/libraries/credential",
-            json={"name": "SLACK_BOT_TOKEN", "value": "xoxb-top-secret"},
-            headers=ORIGIN,
-        )
-        assert res.status_code == 200
-        body = cast(dict[str, Any], res.json())
-        assert body == {
-            "name": "SLACK_BOT_TOKEN",
-            "status": {"configured": True, "source": "store"},
-        }
-        assert "xoxb-top-secret" not in res.text
-
-        snap2 = client.get("/api/workspace/libraries")
-        assert "xoxb-top-secret" not in snap2.text
-        assert snap2.json()["credentials"]["SLACK_BOT_TOKEN"] == {
-            "configured": True,
-            "source": "store",
-        }
-
-        res_unset = client.post(
-            "/api/workspace/libraries/credential",
-            json={"name": "SLACK_BOT_TOKEN", "unset": True},
-            headers=ORIGIN,
-        )
-        assert res_unset.status_code == 200
-        assert res_unset.json()["status"] == {"configured": False, "source": "none"}
-        assert credential_statuses(["SLACK_BOT_TOKEN"]) == {
-            "SLACK_BOT_TOKEN": {"configured": False, "source": "none"}
-        }
-        assert WorkspaceLibraries(project, tmp_path / "state", []).snapshot()[
-            "credentials"
-        ]["SLACK_BOT_TOKEN"] == {"configured": False, "source": "none"}
 
 
 def test_oversized_value_is_refused_and_store_stays_usable() -> None:

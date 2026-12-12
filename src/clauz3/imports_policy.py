@@ -27,7 +27,7 @@ ALWAYS_ALLOWED_ROOTS: frozenset[str] = frozenset({"clauz3", "deal", "__future__"
 #: Internal ``clauz3`` submodules that must never be imported by untrusted source,
 #: even as inert namespace objects.
 DISALLOWED_CLAUZ3_MODULES: frozenset[str] = frozenset(
-    {"clauz3.auth", "clauz3.credentials"}
+    {"clauz3.auth", "clauz3.credentials", "clauz3.settings"}
 )
 
 #: Pure / functional stdlib modules with no I/O, no time access, and no

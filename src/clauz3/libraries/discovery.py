@@ -123,6 +123,8 @@ class LibraryRecord(TypedDict):
     manifests: list[dict[str, Any]]
     warnings: list[str]
     problems: list[str]
+    #: Why installed domains cannot run yet (required settings not set).
+    setup: NotRequired[list[str]]
     # Absent from records built by embedders before the shared registry.
     ref: NotRequired[str]
     accreditation: NotRequired[str]
@@ -473,6 +475,7 @@ def library_records(
     problems: Mapping[str, str] | None = None,
     *,
     fetch: bool = False,
+    setup: Mapping[str, str] | None = None,
 ) -> list[LibraryRecord]:
     """Search descriptions, names and metadata; report domain presence only.
 
@@ -481,9 +484,11 @@ def library_records(
 
     ``problems`` maps installed domains that cannot be loaded to why
     (:func:`clauz3.libraries.health.library_problems`); discovery itself never
-    inspects library code.
+    inspects library code. ``setup`` likewise maps installed domains to why
+    they need setup (:func:`clauz3.settings.project_setup_problems`).
     """
     problems = problems or {}
+    setup = setup or {}
     installed = installed_domains(project)
     result: list[LibraryRecord] = []
     catalogue = catalog(fetch=fetch)
@@ -516,6 +521,11 @@ def library_records(
             "manifests": list(library.manifests),
             "warnings": list(library.warnings),
             "problems": [problems[d] for d in library.domains if d in problems],
+            "setup": [
+                f"{d}: {setup[d]}"
+                for d in library.domains
+                if d in setup and d in installed
+            ],
             "ref": library.ref,
             "accreditation": library.accreditation,
         }
@@ -545,4 +555,8 @@ def format_libraries(records: list[LibraryRecord]) -> str:
         lines.append(f"  Install: {record['install_command']}")
         lines.extend(f"  Warning: {warning}" for warning in record["warnings"])
         lines.extend(f"  Problem: {problem}" for problem in record["problems"])
+        lines.extend(
+            f"  Needs setup (its effects fail until then): {reason}"
+            for reason in record.get("setup", [])
+        )
     return "\n".join(lines)

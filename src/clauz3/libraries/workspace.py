@@ -13,7 +13,6 @@ from uuid import uuid4
 
 from clauz3.auth import host as auth_host
 from clauz3.auth.spec import AuthError, AuthSpec, auth_spec, installed_specs
-from clauz3.credentials import credential_statuses
 from clauz3.libraries.discovery import (
     SUPERSEDED,
     Library,
@@ -34,6 +33,14 @@ from clauz3.libraries.layout import (
 )
 from clauz3.libraries.mock_metadata import MockDeclarations, mock_declarations
 from clauz3.sessions.catalogue import snapshot_catalogue
+from clauz3.settings import (
+    SettingStatus,
+    clear_setting,
+    find_setting,
+    library_statuses,
+    save_setting,
+    setup_problem,
+)
 
 
 def safe_path(project: Path, domain: str) -> Path:
@@ -153,13 +160,13 @@ class WorkspaceLibraries:
             else:
                 declarations[domain] = mock_declarations(self.project, [root])
         sources = self.sources()
-        declared_credentials = [
-            cred
-            for lib in sources.values()
-            for manifest in lib.manifests
-            for step in manifest.get("requirements", {}).get("setup", [])
-            for cred in step.get("credentials", [])
-        ]
+        manifests = self.manifests()
+        # Only installed libraries' settings are shown and can be saved;
+        # every known manifest still decides which names are secret.
+        settings = library_statuses(
+            {d: m for d, m in manifests.items() if d in installed},
+            manifests.values(),
+        )
         return {
             "catalog": [
                 {
@@ -172,8 +179,13 @@ class WorkspaceLibraries:
             "installed": installed,
             "problems": library_problems(self.project, installed),
             "mockDeclarations": declarations,
-            "credentials": credential_statuses(declared_credentials),
             "connections": self.connections(sources, installed),
+            "settings": settings,
+            "setup": {
+                domain: problem
+                for domain, statuses in settings.items()
+                if (problem := setup_problem(statuses))
+            },
             "selected": self.selected,
             "busy": self.busy,
         }
@@ -275,6 +287,31 @@ class WorkspaceLibraries:
     def disconnect(self, service: str) -> dict[str, Any]:
         result = auth_host.revoke(service)
         return {"revoked": result.removed, "providerError": result.provider_error}
+
+    def manifests(self) -> dict[str, dict[str, Any] | None]:
+        """Each library's manifest by domain; the installed copy's wins."""
+        return {
+            manifest["name"]: manifest
+            for library in self.sources().values()
+            for manifest in library.manifests
+        }
+
+    def set_setting(
+        self, domain: str, name: str, value: str | None
+    ) -> list[SettingStatus]:
+        """Save (or with ``None`` clear) a setting ``domain`` declares.
+
+        Returns the domain's statuses, which never carry a secret's value.
+        """
+        manifests = self.manifests()
+        if domain not in manifests or domain not in self.installed():
+            raise ValueError("Install this library before entering its settings")
+        setting = find_setting(manifests[domain], domain, name)
+        if value is None:
+            clear_setting(setting)
+        else:
+            save_setting(domain, setting, value)
+        return library_statuses({domain: manifests[domain]}, manifests.values())[domain]
 
     def dependencies(self, domains: list[str]) -> list[str]:
         chosen = set(domains)
