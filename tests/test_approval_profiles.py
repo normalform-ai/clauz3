@@ -5,6 +5,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -553,3 +555,209 @@ def test_authorized_manual_service_gets_verified_identity(layer: ApprovedLayer) 
     )
     assert api.post("/requests", json=request(layer)).status_code == 503
     assert "cz3tools.email.trusted.contracts.at_most" in api.get("/ui").text
+
+
+def test_an_expired_request_never_shown_is_recorded_as_such(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    api = client(store, layer)
+    payload = request(layer)
+    response = api.post("/requests", json=payload, headers=AGENT)
+    assert response.status_code == 503
+    assert response.json()["detail"]["shown_at"] is None
+    [event] = objects(store.snapshot()["history"])
+    assert event["decision"] is None
+    assert event["expired"] is not None
+    assert event["shown"] is None
+    record = api.get(f"/requests/{payload['request_id']}", headers=AGENT).json()
+    assert "first_shown_at" not in record and record["expired_at"]
+
+
+def waiting_client(
+    store: ProfileStore, layer: ApprovedLayer, wait: float
+) -> TestClient:
+    return TestClient(
+        create_approval_app(
+            profile=store,
+            authorized_layers=(layer,),
+            auth_token="agent",
+            decision_token="operator",
+            max_wait_seconds=wait,
+        )
+    )
+
+
+def await_record(api: TestClient, request_id: object) -> dict[str, object]:
+    """The service's record once a submission in another thread has made it."""
+    for _ in range(1000):
+        response = api.get(f"/requests/{request_id}", headers=AGENT)
+        if response.status_code == 200:
+            return cast(dict[str, object], response.json())
+        time.sleep(0.01)
+    raise AssertionError(f"{request_id} was never recorded")
+
+
+def test_only_requests_a_page_displays_count_as_shown(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    api = waiting_client(store, layer, 5.0)
+    seen = request(layer)
+    unseen = request(layer, SOURCE.replace('"hello"', '"another message"'))
+    # Timing fields belong to the service; a submission cannot preset them.
+    seen["first_shown_at"] = 1.0
+    with ThreadPoolExecutor(2) as pool:
+        waits = [
+            pool.submit(api.post, "/requests", json=body, headers=AGENT)
+            for body in (seen, unseen)
+        ]
+        assert "first_shown_at" not in await_record(api, seen["request_id"])
+        await_record(api, unseen["request_id"])
+        # Signing in redirects to the list, which shows every pending card.
+        api.get("/ui/login", params={"key": "operator"}, follow_redirects=False)
+        # The seen request's own page is open: it polls every card, but only
+        # its own is on screen.
+        rows = api.get("/ui/rows", params={"shown": str(seen["request_id"])}).text
+        assert re.search(
+            r'data-expires-at="[\d.]+">Waiting for a decision: \d+ s', rows
+        )
+        shown_at = await_record(api, seen["request_id"])["first_shown_at"]
+        assert shown_at is not None
+        api.get("/ui/rows", params={"shown": f"{seen['request_id']},clr_unknown"})
+        assert await_record(api, seen["request_id"])["first_shown_at"] == shown_at
+        assert "first_shown_at" not in await_record(api, unseen["request_id"])
+        responses = [wait.result(timeout=30) for wait in waits]
+    assert [r.status_code for r in responses] == [503, 503]
+    assert responses[0].json()["detail"]["shown_at"] == shown_at
+    assert responses[1].json()["detail"]["shown_at"] is None
+    events = {
+        cast(dict[str, object], e["record"])["request_id"]: e
+        for e in objects(store.snapshot()["history"])
+    }
+    assert events[seen["request_id"]]["shown"] == shown_at
+    assert events[unseen["request_id"]]["shown"] is None
+    assert all(event["expired"] for event in events.values())
+    detail = api.get(f"/ui/requests/{seen['request_id']}").text
+    assert "this request has expired and nothing ran" in detail
+
+
+def eventually(check: Callable[[], bool]) -> None:
+    for _ in range(3000):
+        if check():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition never held")
+
+
+def test_a_resubmitted_request_is_waiting_again_not_expired(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    """The expiry message says to resubmit; the history must then agree."""
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    api = waiting_client(store, layer, 5.0)
+    payload = request(layer)
+
+    def expired() -> object:
+        [event] = objects(store.snapshot()["history"])
+        return event["expired"]
+
+    def expires_at() -> object:
+        return await_record(api, payload["request_id"]).get("expires_at")
+
+    # Shown, then expired with nobody deciding.
+    with ThreadPoolExecutor(1) as pool:
+        expiring = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
+        await_record(api, payload["request_id"])
+        api.get("/ui/login", params={"key": "operator"}, follow_redirects=False)
+        api.get("/ui/rows", params={"shown": str(payload["request_id"])})
+        assert expiring.result(timeout=60).json()["detail"]["shown_at"] is not None
+    assert expired() is not None
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
+        eventually(lambda: expired() is None)  # pending again
+        # Shown before it expired, but not during this new wait, and the
+        # history agrees with the service.
+        assert "first_shown_at" not in await_record(api, payload["request_id"])
+        [event] = objects(store.snapshot()["history"])
+        assert event["shown"] is None
+        api.get("/ui/rows", params={"shown": str(payload["request_id"])})
+        shown_at = await_record(api, payload["request_id"])["first_shown_at"]
+        first_expiry = expires_at()
+        # A second waiter for the same request, before the first runs out.
+        second = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
+        eventually(lambda: expires_at() != first_expiry)
+        # The same card: when it was first shown carries over.
+        assert await_record(api, payload["request_id"])["first_shown_at"] == shown_at
+        assert first.result(timeout=30).json()["detail"]["shown_at"] == shown_at
+        # The first wait ran out, but the second still waits on the same card.
+        assert "expired_at" not in await_record(api, payload["request_id"])
+        assert expired() is None
+        assert second.result(timeout=30).status_code == 503
+    assert expired() is not None
+    final = await_record(api, payload["request_id"])
+    assert "expired_at" in final
+    [event] = objects(store.snapshot()["history"])
+    assert event["shown"] == final["first_shown_at"] == shown_at
+
+
+def test_request_events_leave_the_history_table_as_older_builds_wrote_it(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    """Other clauz3 builds share this file and insert history rows by position."""
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    with closing(sqlite3.connect(store.path)) as db, db:
+        columns = [row[1] for row in db.execute("PRAGMA table_info(history)")]
+        db.execute(
+            "INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+            ("old", store.project, 1.0, None, None, "{}"),
+        )
+    assert columns == [
+        "id", "project", "created", "signature", "basis", "record", "decision",
+        "rule_id",
+    ]  # fmt: skip
+    store.shown("old", 2.0)
+    store.shown("old", 3.0)
+    store.expired("old", 4.0)
+    other = ProfileStore(store.path, project=tmp_path / "another project")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute(
+            "INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+            ("theirs", other.project, 1.0, None, None, "{}"),
+        )
+    store.expired("theirs", 5.0)  # not this store's project: ignored
+    store.rewait("theirs", 5.0)
+    other.expired("theirs", 6.0)
+    store.rewait("theirs", None)  # nor can this store clear it
+    [event] = objects(store.snapshot()["history"])
+    assert (event["shown"], event["expired"]) == (2.0, 4.0)
+    [theirs] = objects(other.snapshot()["history"])
+    assert (theirs["shown"], theirs["expired"]) == (None, 6.0)
+    store.clear()
+    with closing(sqlite3.connect(store.path)) as db:
+        # Only the other project's event is left.
+        assert db.execute("SELECT count(*) FROM request_events").fetchone() == (1,)
+
+
+def test_a_new_wait_resets_the_history_events(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    """Shown, expired, resubmitted: unseen unless its card carried over."""
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute(
+            "INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+            ("row", store.project, 1.0, None, None, "{}"),
+        )
+
+    def events() -> tuple[object, object]:
+        [event] = objects(store.snapshot()["history"])
+        return event["shown"], event["expired"]
+
+    store.shown("row", 2.0)
+    store.expired("row", 3.0)
+    store.rewait("row", None)
+    assert events() == (None, None)
+    store.shown("row", 4.0)
+    store.rewait("row", 4.0)  # a second waiter on a card already shown
+    assert events() == (4.0, None)
