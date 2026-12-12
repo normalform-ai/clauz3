@@ -30,7 +30,7 @@ def test_policy_service_requires_explicit_operator_roots(
         f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
     )
     serve = Mock()
-    monkeypatch.setattr("clauz3.cli.serve_approval_service", serve)
+    monkeypatch.setattr("clauz3.approvals.service.serve_approval_service", serve)
 
     assert main(["approval-service", "--policy", str(_policy(tmp_path))]) == 2
     assert "--policy requires operator-configured roots" in capsys.readouterr().err
@@ -51,7 +51,7 @@ def test_policy_service_configures_one_ordered_canonical_layer(
     first.mkdir()
     second.mkdir()
     serve = Mock()
-    monkeypatch.setattr("clauz3.cli.serve_approval_service", serve)
+    monkeypatch.setattr("clauz3.approvals.service.serve_approval_service", serve)
     if options == "repeated":
         flags = [
             "--trusted-root",
@@ -112,7 +112,7 @@ def test_manual_service_needs_no_layer_grant(
 ) -> None:
     monkeypatch.setenv("CLAUZ3_APPROVAL_TOKEN", "operator-token")
     serve = Mock()
-    monkeypatch.setattr("clauz3.cli.serve_approval_service", serve)
+    monkeypatch.setattr("clauz3.approvals.service.serve_approval_service", serve)
 
     assert main(["approval-service", *(["--no-auth"] if no_auth else [])]) == 0
 
@@ -134,7 +134,7 @@ def test_decision_token_equal_to_submission_token_is_refused(
     monkeypatch.setenv("CLAUZ3_APPROVAL_TOKEN", "operator-token")
     monkeypatch.setenv("CLAUZ3_APPROVAL_DECISION_TOKEN", "operator-token")
     serve = Mock()
-    monkeypatch.setattr("clauz3.cli.serve_approval_service", serve)
+    monkeypatch.setattr("clauz3.approvals.service.serve_approval_service", serve)
 
     assert main(["approval-service"]) == 2
     serve.assert_not_called()

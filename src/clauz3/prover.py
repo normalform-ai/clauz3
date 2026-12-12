@@ -863,6 +863,11 @@ def _selected_layer_context(
         raise ProverConfigError(str(exc)) from exc
 
 
+#: The open trusted window: its selected layer image and declared effects.
+#: Only touched while that selection holds the layer lock.
+_OPEN_WINDOW: tuple[LayerImage, dict[str, tuple[str, ...]]] | None = None
+
+
 @contextmanager
 def _trusted_layer_context(
     trusted_roots: list[Path], import_paths: list[Path]
@@ -871,28 +876,46 @@ def _trusted_layer_context(
 
     Importing a contract before this window would build its relations without
     known fields. A later import from the cache cannot repeat those checks.
+
+    A window opened inside one already open on the same layer (selection
+    refuses any other nesting) reuses it: the layer was loaded and checked
+    when the outer window opened and stays selected until it closes, so a
+    second load would repeat the same work. A proof nests twice (module-level
+    checks, then policies inside the proof), and each load costs a sizeable
+    share of a small program's CPU budget. Separate windows still load and
+    check the layer afresh.
     """
-    try:
-        effects = load_trusted_effects(trusted_roots)
-    except DuplicateEffectError as exc:
-        raise ProverConfigError(str(exc)) from exc
-    # Relation origins use resolved filenames; keep symlinked layers covered.
-    layer_files = {
-        str(path.resolve())
-        for root in trusted_roots
-        for path in root.resolve().rglob("*.py")
-    }
-    with (
-        _selected_layer_context(trusted_roots, import_paths) as image,
-        spec.known_effects(effects, files=layer_files),
-    ):
+    global _OPEN_WINDOW
+    with _selected_layer_context(trusted_roots, import_paths) as image:
+        if _OPEN_WINDOW is not None and _OPEN_WINDOW[0] is image:
+            yield _OPEN_WINDOW[1]
+            return
         try:
-            loaded = _load_trusted_modules(trusted_roots, import_paths=import_paths)
-            image.refresh_registrations()
-            spec.validate_relations(effects, files=loaded)
-        except (spec.RelationError, interp.TrustedBoundaryError, ImportError) as exc:
+            effects = load_trusted_effects(trusted_roots)
+        except DuplicateEffectError as exc:
             raise ProverConfigError(str(exc)) from exc
-        yield effects
+        # Relation origins use resolved filenames; keep symlinked layers covered.
+        layer_files = {
+            str(path.resolve())
+            for root in trusted_roots
+            for path in root.resolve().rglob("*.py")
+        }
+        with spec.known_effects(effects, files=layer_files):
+            try:
+                loaded = _load_trusted_modules(trusted_roots, import_paths=import_paths)
+                image.refresh_registrations()
+                spec.validate_relations(effects, files=loaded)
+            except (
+                spec.RelationError,
+                interp.TrustedBoundaryError,
+                ImportError,
+            ) as exc:
+                raise ProverConfigError(str(exc)) from exc
+            _OPEN_WINDOW = (image, effects)
+            try:
+                yield effects
+            finally:
+                _OPEN_WINDOW = None
 
 
 def _load_trusted_modules(

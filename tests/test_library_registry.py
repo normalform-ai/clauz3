@@ -1,5 +1,6 @@
 """The shared registry: read without cloning, with a built-in fallback."""
 
+import doctest
 import http.server
 import json
 import os
@@ -605,3 +606,95 @@ def test_gh_dependency_on_a_pinned_install_still_resolves(
     assert "lamp" in workspace.dependencies(["lamp"])
     workspace.prepare("remove", f"gh:normalform-ai/clauz3-tools-home@{HOME_REF}", "hue")
     workspace.discard()
+
+
+def test_registry_doctests() -> None:
+    result = doctest.testmod(registry)
+    assert result.attempted and not result.failed
+
+
+def age_cache(store: Path, seconds: float) -> Path:
+    [cache] = (store / "catalog").glob("registry-*.yaml")
+    old = time.time() - seconds
+    os.utime(cache, (old, old))
+    return cache
+
+
+def test_cache_used_after_a_failed_fetch_is_labelled_stale(
+    isolated_store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The case reported: a timed-out refresh silently served yesterday's copy."""
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    current = "accredited against clauz3 0.3.1 on 2026-12-09"
+    assert repository_sources()["gh:normalform-ai/clauz3-tools-home"][1] == current
+    age_cache(isolated_store, 19 * 3600)
+    monkeypatch.setattr(registry, "_download", lambda url: None)
+    stale = (
+        f"{current} (from a cached registry copy 19 hours old; refreshing it "
+        "failed, so this may be out of date)"
+    )
+    assert repository_sources()["gh:normalform-ai/clauz3-tools-home"][1] == stale
+    # The CLI and the agent's libraries() tool share this formatting.
+    assert main(["libraries", "home"]) == 0
+    assert f"Registry: {stale}" in capsys.readouterr().out
+    # The UI reads the cached copy without fetching, and says the same.
+    workspace = WorkspaceLibraries(isolated_store, isolated_store / "ui", [])
+    [entry] = [
+        lib
+        for lib in workspace.snapshot()["catalog"]
+        if lib["source"] == "gh:normalform-ai/clauz3-tools-home"
+    ]
+    assert entry["accreditation"] == stale
+    # A later successful refresh drops the label.
+    for marker in (isolated_store / "catalog").glob("registry-*.failed"):
+        marker.unlink()
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    assert repository_sources()["gh:normalform-ai/clauz3-tools-home"][1] == current
+
+
+def test_an_old_copy_read_without_fetching_says_its_age(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    assert (
+        "cached"
+        not in {lib.source: lib for lib in catalog()}[
+            "gh:normalform-ai/clauz3-tools-home"
+        ].accreditation
+    )
+    age_cache(isolated_store, 2 * 86400)
+    by_source = {lib.source: lib for lib in catalog()}
+    assert by_source["gh:normalform-ai/clauz3-tools-slack"].accreditation == (
+        "not yet accredited (from a cached registry copy 2 days old, "
+        "so this may be out of date)"
+    )
+
+
+def test_download_retries_a_network_failure_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[float] = []
+
+    def flaky(url: str, deadline: float) -> bytes:
+        calls.append(deadline)
+        if len(calls) == 1:
+            raise TimeoutError("handshake timed out")
+        return SHARED.encode()
+
+    monkeypatch.setattr(registry, "_fetch", flaky)
+    assert registry._download("https://example.invalid/registry.yaml") == SHARED
+    assert len(calls) == 2 and calls[0] == calls[1], "one budget covers both tries"
+
+    def offline(url: str, deadline: float) -> bytes:
+        calls.append(deadline)
+        raise OSError("offline")
+
+    calls.clear()
+    monkeypatch.setattr(registry, "_fetch", offline)
+    assert registry._download("https://example.invalid/registry.yaml") is None
+    assert len(calls) == registry.ATTEMPTS

@@ -6,15 +6,16 @@ from functools import lru_cache
 from hashlib import sha256
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import best_match
 from yaml.nodes import MappingNode
 from yaml.tokens import AliasToken
 
 from clauz3.libraries.layout import TOOLS_PACKAGES
+
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
 
 MANIFEST = "clauz3.yaml"
 PACKAGE_SNAPSHOT = ".clauz3-package.yaml"
@@ -60,12 +61,18 @@ def load_yaml(text: str, label: str) -> dict[str, Any]:
 
 
 @lru_cache(maxsize=2)
-def _validator(kind: str) -> Draft202012Validator:
+def _validator(kind: str) -> "Draft202012Validator":
+    # Imported on first use: jsonschema costs a tenth of a second to import,
+    # and every proof worker imports this module without reading a manifest.
+    from jsonschema import Draft202012Validator
+
     schema = json.loads((files("clauz3") / f"schemas/{kind}.schema.json").read_text())
     return Draft202012Validator(schema)
 
 
 def _parse(text: str, *, label: str, kind: str) -> dict[str, Any]:
+    from jsonschema.exceptions import best_match
+
     data = load_yaml(text, label)
     try:
         # best_match descends into the optional (nullable) sections, so a bad

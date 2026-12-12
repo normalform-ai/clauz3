@@ -349,10 +349,14 @@ proof can hold the agent's call. The operator sets both per server, for example
 `CLAUZ3_PROOF_TIMEOUT_SECONDS=60 CLAUZ3_PROOF_WALL_TIMEOUT_SECONDS=900 clauz3 ui`
 (finite and positive; the backstop may not be shorter than the budget). The
 agent cannot override either in a tool call. Individual solver checks also keep
-their existing limits, clamped to the remaining CPU budget; Z3 measures those
-per-check limits in wall time, so on a very busy host a single hard obligation
-can still come back unresolved early. An unresolved obligation stops an
-interactive proof immediately and is reported as unresolved, not disproved.
+their existing limits, clamped to the remaining CPU budget. Z3 measures those
+per-check limits in wall time, so a session proof stretches each one by the
+share of a core it has been getting (down to a fiftieth): on a busy host a check
+gets about the CPU time it would get on an idle one, and never more than the
+budget left. An unresolved obligation stops an interactive proof immediately
+and is reported as unresolved, not disproved.
+`scripts/proof_load_benchmark.py` (and `just load-test`) proves a trivial
+program through the session worker with CPU burners on every core.
 
 A deadline is never a disproof, and the agent is told so. The run is `refused`
 with `deadline: "cpu"` or `deadline: "wall"` in its status and a message that

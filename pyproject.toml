@@ -86,9 +86,10 @@ packages = ["src/clauz3"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-m 'not differential_corpus'"
+addopts = "-m 'not differential_corpus and not load'"
 markers = [
     "differential_corpus: slow, isolated soundness sweep over the complete corpus",
+    "load: proves under synthetic CPU load on every core (just load-test)",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",

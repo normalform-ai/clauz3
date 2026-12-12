@@ -258,7 +258,9 @@ def test_interactive_proof_stops_at_first_unknown_and_labels_call(
     monkeypatch.setattr(Theorem, "_prove", staticmethod(unresolved))
     # This tests early stopping and metadata, not construction speed. Keep the
     # monitor's clock fixed without changing the clock used by other modules.
-    monkeypatch.setattr(proof, "time", SimpleNamespace(process_time=lambda: 0.0))
+    monkeypatch.setattr(
+        proof, "time", SimpleNamespace(process_time=lambda: 0.0, monotonic=lambda: 0.0)
+    )
     events: list[dict[str, object]] = []
     with proof.monitoring(proof.Monitor(10.0, events.append)):
         results = prove_text(source, trusted_roots=[package], import_paths=[tmp_path])

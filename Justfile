@@ -54,6 +54,10 @@ ui-test: node-test
 differential runs="8" rows="3":
     uv run python -m clauz3.differential --root . --runs {{runs}} --max-rows {{rows}}
 
+# Prove a trivial program through the session worker with every core busy.
+load-test:
+    uv run pytest -s -m load tests/test_proof_under_load.py
+
 # The explicit marker overrides pyproject.toml's default corpus exclusion.
 differential-test:
     uv run pytest -s -m differential_corpus tests/test_differential_corpus.py
