@@ -137,9 +137,9 @@ def test_cli_reports_expiry_with_its_own_exit_status(
     assert not (tmp_path / "cache/consumed-receipts.txt").exists()
 
 
-@pytest.mark.parametrize("module", [appr, service])
-def test_doctests(module: object) -> None:
+def test_service_doctests() -> None:
+    """The client's run in tests/test_decisions.py."""
     import doctest
 
-    result = doctest.testmod(module)  # type: ignore[arg-type]
+    result = doctest.testmod(service)
     assert result.attempted and not result.failed

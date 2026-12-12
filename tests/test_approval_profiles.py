@@ -5,6 +5,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -572,42 +574,113 @@ def test_an_expired_request_never_shown_is_recorded_as_such(
     assert "first_shown_at" not in record and record["expired_at"]
 
 
-def test_a_shown_request_records_when_and_shows_its_remaining_time(
-    tmp_path: Path, layer: ApprovedLayer
-) -> None:
-    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
-    api = TestClient(
+def waiting_client(
+    store: ProfileStore, layer: ApprovedLayer, wait: float
+) -> TestClient:
+    return TestClient(
         create_approval_app(
             profile=store,
             authorized_layers=(layer,),
             auth_token="agent",
             decision_token="operator",
-            max_wait_seconds=1.5,
+            max_wait_seconds=wait,
         )
     )
-    payload = request(layer)
+
+
+def await_record(api: TestClient, request_id: object) -> dict[str, object]:
+    """The service's record once a submission in another thread has made it."""
+    for _ in range(1000):
+        response = api.get(f"/requests/{request_id}", headers=AGENT)
+        if response.status_code == 200:
+            return cast(dict[str, object], response.json())
+        time.sleep(0.01)
+    raise AssertionError(f"{request_id} was never recorded")
+
+
+def test_only_requests_a_page_displays_count_as_shown(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    api = waiting_client(store, layer, 4.0)
+    seen = request(layer)
+    unseen = request(layer, SOURCE.replace('"hello"', '"another message"'))
     # Timing fields belong to the service; a submission cannot preset them.
-    payload["first_shown_at"] = 1.0
-    with ThreadPoolExecutor(1) as pool:
-        waiting = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
-        path = f"/requests/{payload['request_id']}"
-        while api.get(path, headers=AGENT).status_code == 404:
-            pass
-        assert "first_shown_at" not in api.get(path, headers=AGENT).json()
-        api.get("/ui/login", params={"key": "operator"})
-        rows = api.get("/ui/rows").text
-        assert re.search(r'data-expires-at="[\d.]+">Waiting for a decision: \d s', rows)
-        shown_at = api.get(path, headers=AGENT).json()["first_shown_at"]
-        api.get("/ui/rows")  # A later view keeps the first time.
-        assert api.get(path, headers=AGENT).json()["first_shown_at"] == shown_at
-        response = waiting.result(timeout=10)
-    assert response.status_code == 503
-    assert response.json()["detail"]["shown_at"] == shown_at
-    [event] = objects(store.snapshot()["history"])
-    assert event["shown"] == shown_at
-    assert event["expired"] >= shown_at
-    detail = api.get(f"/ui/requests/{payload['request_id']}").text
+    seen["first_shown_at"] = 1.0
+    with ThreadPoolExecutor(2) as pool:
+        waits = [
+            pool.submit(api.post, "/requests", json=body, headers=AGENT)
+            for body in (seen, unseen)
+        ]
+        assert "first_shown_at" not in await_record(api, seen["request_id"])
+        await_record(api, unseen["request_id"])
+        # Signing in redirects to the list, which shows every pending card.
+        api.get("/ui/login", params={"key": "operator"}, follow_redirects=False)
+        # The seen request's own page is open: it polls every card, but only
+        # its own is on screen.
+        rows = api.get("/ui/rows", params={"shown": str(seen["request_id"])}).text
+        assert re.search(
+            r'data-expires-at="[\d.]+">Waiting for a decision: \d+ s', rows
+        )
+        shown_at = await_record(api, seen["request_id"])["first_shown_at"]
+        assert shown_at is not None
+        api.get("/ui/rows", params={"shown": f"{seen['request_id']},clr_unknown"})
+        assert await_record(api, seen["request_id"])["first_shown_at"] == shown_at
+        assert "first_shown_at" not in await_record(api, unseen["request_id"])
+        responses = [wait.result(timeout=30) for wait in waits]
+    assert [r.status_code for r in responses] == [503, 503]
+    assert responses[0].json()["detail"]["shown_at"] == shown_at
+    assert responses[1].json()["detail"]["shown_at"] is None
+    events = {
+        cast(dict[str, object], e["record"])["request_id"]: e
+        for e in objects(store.snapshot()["history"])
+    }
+    assert events[seen["request_id"]]["shown"] == shown_at
+    assert events[unseen["request_id"]]["shown"] is None
+    assert all(event["expired"] for event in events.values())
+    detail = api.get(f"/ui/requests/{seen['request_id']}").text
     assert "this request has expired and nothing ran" in detail
+
+
+def eventually(check: Callable[[], bool]) -> None:
+    for _ in range(3000):
+        if check():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition never held")
+
+
+def test_a_resubmitted_request_is_waiting_again_not_expired(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    """The expiry message says to resubmit; the history must then agree."""
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    api = waiting_client(store, layer, 3.0)
+    payload = request(layer)
+
+    def expired() -> object:
+        [event] = objects(store.snapshot()["history"])
+        return event["expired"]
+
+    def expires_at() -> object:
+        return await_record(api, payload["request_id"]).get("expires_at")
+
+    assert api.post("/requests", json=payload, headers=AGENT).status_code == 503
+    assert expired() is not None
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
+        eventually(lambda: expired() is None)  # pending again
+        first_expiry = expires_at()
+        # A second waiter for the same request, before the first runs out.
+        second = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
+        eventually(lambda: expires_at() != first_expiry)
+        assert first.result(timeout=30).status_code == 503
+        # The first wait ran out, but the second still waits on the same card.
+        assert "expired_at" not in await_record(api, payload["request_id"])
+        assert expired() is None
+        assert second.result(timeout=30).status_code == 503
+    assert expired() is not None
+    assert "expired_at" in await_record(api, payload["request_id"])
 
 
 def test_request_events_leave_the_history_table_as_older_builds_wrote_it(
@@ -628,9 +701,21 @@ def test_request_events_leave_the_history_table_as_older_builds_wrote_it(
     store.shown("old", 2.0)
     store.shown("old", 3.0)
     store.expired("old", 4.0)
-    store.expired("not-this-project", 5.0)
+    other = ProfileStore(store.path, project=tmp_path / "another project")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute(
+            "INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+            ("theirs", other.project, 1.0, None, None, "{}"),
+        )
+    store.expired("theirs", 5.0)  # not this store's project: ignored
+    store.unexpired("theirs")
+    other.expired("theirs", 6.0)
+    store.unexpired("theirs")  # nor can this store clear it
     [event] = objects(store.snapshot()["history"])
     assert (event["shown"], event["expired"]) == (2.0, 4.0)
+    [theirs] = objects(other.snapshot()["history"])
+    assert (theirs["shown"], theirs["expired"]) == (None, 6.0)
     store.clear()
     with closing(sqlite3.connect(store.path)) as db:
-        assert db.execute("SELECT count(*) FROM request_events").fetchone() == (0,)
+        # Only the other project's event is left.
+        assert db.execute("SELECT count(*) FROM request_events").fetchone() == (1,)

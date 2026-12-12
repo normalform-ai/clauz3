@@ -361,8 +361,8 @@ def create_approval_app(
     def _mark_shown(request_ids: Iterable[str]) -> None:
         """Note the first time an approval page showed each undecided request.
 
-        Called with ``condition`` held, by the pages a browser renders cards
-        from, so an expired request can say whether anyone could have seen it.
+        Called with ``condition`` held, for the cards a page puts on screen,
+        so an expired request can say whether anyone could have seen it.
         """
         now = time.time()
         for request_id in request_ids:
@@ -985,10 +985,19 @@ def create_approval_app(
                 if max_wait_seconds is None
                 else time.monotonic() + max_wait_seconds
             )
+            # This wait's own wall-clock expiry, for the card's countdown. A
+            # later submission of the same request extends it; only the
+            # waiter whose expiry is still the record's marks it expired.
+            expires_at: float | None = None
             if max_wait_seconds is not None and "approval" not in records[request_id]:
-                # Wall-clock time, for the card's countdown in the browser.
-                records[request_id]["expires_at"] = time.time() + max_wait_seconds
-                records[request_id].pop("expired_at", None)
+                waiting = records[request_id]
+                expires_at = time.time() + max_wait_seconds
+                waiting["expires_at"] = expires_at
+                waiting.pop("expired_at", None)
+                if profile is not None and waiting.get("history_id"):
+                    # A resubmission after expiry reuses the history row, and
+                    # it is waiting again.
+                    profile.unexpired(str(waiting["history_id"]))
             while True:
                 if generation != workspace_generation:
                     raise HTTPException(409, "Workspace changed; request cancelled")
@@ -1014,9 +1023,10 @@ def create_approval_app(
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
                     expired, now = records[request_id], time.time()
-                    expired["expired_at"] = now
-                    if profile is not None and expired.get("history_id"):
-                        profile.expired(str(expired["history_id"]), now)
+                    if expired.get("expires_at") == expires_at:
+                        expired["expired_at"] = now
+                        if profile is not None and expired.get("history_id"):
+                            profile.expired(str(expired["history_id"]), now)
                     raise HTTPException(
                         status_code=503,
                         detail={
@@ -1080,11 +1090,21 @@ def create_approval_app(
     def index_rows(
         request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
+        shown: str = "",
     ) -> HTMLResponse:
+        """Every card; ``shown`` lists the requests the polling page displays.
+
+        Pages poll for all cards but display only some (a request's own page,
+        the workspace's current conversation, the list's selected tab), so
+        each says which cards it has on screen rather than counting as having
+        shown them all.
+        """
         if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         with condition:
-            _mark_shown(order)
+            _mark_shown(
+                request_id for request_id in shown.split(",") if request_id in records
+            )
             return HTMLResponse(_render_rows(records=records, order=order))
 
     @app.get("/ui/requests/{request_id}", response_class=HTMLResponse)
