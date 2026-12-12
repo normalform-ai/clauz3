@@ -1,0 +1,36 @@
+schema_version: 1
+name: google_workspace/docs
+title: Google Docs
+summary: Create new Google Docs, read docs, and append or replace text through gog, with
+  title, count and edit-target limits. Nothing is ever shared.
+description: Create new documents in your Google Drive, read the text of a document you
+  name, and append text to or replace text in a document this run created or one you
+  name by ID. Reading never changes a document. Contracts can restrict titles, how many
+  documents are created, and which documents may be edited. This library cannot share
+  a document, change its permissions, move, copy or delete it.
+requirements:
+  setup:
+  - id: docs-oauth
+    kind: authentication
+    title: Authorize a Google account for Docs and Drive
+    description: gog needs Google OAuth client configuration and your consent to access
+      Google Docs and Drive. A Google Workspace administrator may need to permit the
+      application.
+    instructions: "Follow the gog quickstart to configure a Google OAuth client and enable\
+      \ the Docs and Drive APIs. Import your downloaded client configuration with:\n  gog\
+      \ auth credentials /path/to/client_secret.json\nAuthorize the account in your own\
+      \ terminal and browser:\n  gog auth add you@example.com --services docs,drive\nKeep\
+      \ the OAuth client file and tokens in gog's credential storage, not in this manifest,\
+      \ a chat message, or a committed project file. Authentication is separate from Clauz3\
+      \ approval of each program. If access expires or is revoked, reauthorize through gog;\
+      \ reinstalling this library will not fix it."
+    documentation: https://gogcli.sh/quickstart.html
+    permissions:
+    - Google Docs authorization capable of reading and editing documents
+    - Google Drive authorization capable of creating files
+    applies_to:
+    - create_doc
+    - open_doc
+    - read_doc
+    - append_text
+    - replace_text

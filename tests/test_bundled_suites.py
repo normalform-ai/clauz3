@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from clauz3.differential import STDLIB_EXAMPLES
 from clauz3.libtest import run_lib_tests
 from clauz3.lint import lint_paths
 
@@ -57,7 +58,16 @@ def _owner(justfile: Path) -> Path:
 @pytest.mark.parametrize("justfile", JUSTFILES, ids=_rel)
 def test_every_justfile_lints_linted_effects(justfile: Path) -> None:
     # Each Justfile's ``lint`` recipe checks an effects module this file lints.
-    assert any(_owner(justfile) in effects.parents for effects in EFFECTS)
+    owner = _owner(justfile)
+    if owner.name in STDLIB_EXAMPLES:
+        # No trusted layer of its own: it lints the bundled library it uses.
+        library = ROOT / "src/clauz3/stdlib" / STDLIB_EXAMPLES[owner.name]
+        assert any(library in effects.parents for effects in EFFECTS)
+        assert (
+            f"src/clauz3/stdlib/{STDLIB_EXAMPLES[owner.name]}" in justfile.read_text()
+        )
+        return
+    assert any(owner in effects.parents for effects in EFFECTS)
 
 
 @pytest.mark.parametrize("effects", EFFECTS, ids=_rel)

@@ -33,11 +33,12 @@ PINNED_EXAMPLES = (
     "text",
     "trading",
 )
-# Bank, email and notes-service (which also needs stdlib:auth's root) have
+# Bank, email, notes-service (which also needs stdlib:auth's root) and
+# meeting-notes (which uses stdlib:google_workspace's Docs root) have
 # dedicated proof tables. Name them so adding a new example
 # requires an explicit decision about exact conclusion coverage: ``just test``
 # no longer runs the example Justfiles, so these tables are where cases prove.
-SEPARATELY_PINNED_EXAMPLES = {"bank", "email", "notes-service"}
+SEPARATELY_PINNED_EXAMPLES = {"bank", "email", "meeting-notes", "notes-service"}
 
 CASES = [
     # cloud: hard spend caps on deploys, plus a cap-restored-at-end fluent.

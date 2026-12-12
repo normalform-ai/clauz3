@@ -57,6 +57,7 @@ nav:
     - Cloud spend caps: examples/cloud.md
     - Out-of-office replies: examples/out-of-office.md
     - Notes service (connect): examples/notes-service.md
+    - Meeting notes (Google Docs): examples/meeting-notes.md
   - How-to guides:
     - Defend against malicious repos: how-to/malware-repo-defense.md
     - Install trusted layers: how-to/install-layers.md
