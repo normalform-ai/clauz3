@@ -10,12 +10,15 @@ launcher, and the tool schema provides no flags or environment overrides.
 
 import argparse
 import asyncio
+import hashlib
 import hmac
 import json
 import os
 import socket
+import stat
 import threading
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,11 +31,111 @@ from clauz3.libraries.discovery import (
     library_records,
 )
 from clauz3.libraries.health import library_problems
+from clauz3.libraries.layout import layer_location
 from clauz3.sessions.authoring import builtin_documents
 from clauz3.sessions.catalogue import snapshot_catalogue
 from clauz3.sessions.protected import Snapshot
 from clauz3.sessions.runs import BRIDGE_TOKEN_ENV, STATUS_FILE_ENV, Runs
 from clauz3.sessions.skills import SkillDocument
+from clauz3.settings import (
+    manifest_problems,
+    operator_domains,
+    project_setup_problems,
+    setup_problems,
+)
+
+
+def files_digest(path: Path) -> str:
+    """A fingerprint of a library's files that tolerates symbolic links.
+
+    An authored layer may link files (the prover covers symlinked layers),
+    so a link is recorded by its target path rather than refused, as
+    :func:`clauz3.libraries.workspace.tree_hash` must for library changes.
+    """
+    digest = hashlib.sha256()
+    for file in sorted(path.rglob("*")):
+        if "__pycache__" in file.parts or file.suffix == ".pyc":
+            continue
+        digest.update(f"{file.relative_to(path)}\0".encode())
+        # Files and links only: a directory's mtime changes when Python
+        # writes its __pycache__, which is not a library change. An entry
+        # that vanishes or cannot be read mid-walk (an install replacing the
+        # tree) counts as changed rather than failing the agent's tool call.
+        try:
+            info = file.lstat()
+            target = os.readlink(file) if stat.S_ISLNK(info.st_mode) else ""
+        except OSError:
+            digest.update(b"unreadable\0")
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        # Names, sizes and modification times: cheap enough for every
+        # tools() call, and any install, update or edit changes them.
+        digest.update(
+            f"{info.st_mode}\0{info.st_size}\0{info.st_mtime_ns}\0{target}\0".encode()
+        )
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class LibraryBaseline:
+    """The installed libraries and selected library files a session began with.
+
+    A library installed, updated or removed while the agent works does not
+    change this session's tools: it applies only when the user continues the
+    conversation with it, and adding libraries to a started conversation
+    pauses automatic approvals. Until then the agent must say so rather than,
+    say, ask the user to install a library they just installed.
+    """
+
+    cwd: Path
+    roots: tuple[Path, ...]
+    installed: frozenset[str]
+    files: tuple[str, ...]
+
+    @classmethod
+    def take(cls, cwd: Path, roots: list[Path]) -> "LibraryBaseline":
+        return cls(
+            cwd,
+            tuple(roots),
+            frozenset(installed_domains(cwd)),
+            tuple(files_digest(root.parent) for root in roots),
+        )
+
+    def changes(self) -> list[str]:
+        """What differs from the baseline now, in words.
+
+        >>> base = LibraryBaseline(Path("/nowhere"), (), frozenset({"gone"}), ())
+        >>> base.changes()
+        ['gone was removed']
+        """
+        now = installed_domains(self.cwd)
+        selected = [layer_location(root)[1] for root in self.roots]
+        return [
+            *(f"{d} was installed" for d in sorted(now - self.installed)),
+            *(f"{d} was removed" for d in sorted(self.installed - now)),
+            *(
+                f"{domain}'s files changed"
+                for domain, root, files in zip(
+                    selected, self.roots, self.files, strict=True
+                )
+                if domain in now and files_digest(root.parent) != files
+            ),
+        ]
+
+    def notice(self) -> str:
+        if not (changes := self.changes()):
+            return ""
+        return (
+            f"Library change pending: {'; '.join(changes)} since this "
+            "conversation started. This conversation's tools are unchanged "
+            "until the user continues with the change: in clauz3 ui, from the "
+            "libraries menu in the message box after this reply (adding a "
+            "library to a started conversation then pauses automatic "
+            "approvals, so each program asks for approval); in a terminal "
+            "session, by restarting it. Tell the user this; do not ask them to "
+            "install a library that is already installed.\n\n"
+        )
 
 
 def create_session_tools(
@@ -53,6 +156,9 @@ def create_session_tools(
     )
     # Freeze documentation before serving agent requests. No code is imported.
     catalogue = snapshot_catalogue(cwd, roots)
+    # What this conversation started with, to notice library changes made
+    # while it runs (they take effect only when the user continues).
+    started = LibraryBaseline.take(cwd, roots)
 
     @server.tool()
     def tools(query: str = "", view: Literal["api", "source"] = "api") -> str:
@@ -66,8 +172,32 @@ def create_session_tools(
         matches = [
             text for text in catalogue[view] if query.casefold() in text.casefold()
         ]
+        # Only operator-installed libraries: an authored manifest is the
+        # agent's to write, so its declarations must not query host values.
+        operator = operator_domains(cwd)
+        selected = {
+            domain: root.parent
+            for root in roots
+            if (found := operator.get(domain := layer_location(root)[1]))
+            and found.resolve() == root.parent.resolve()
+        }
+        unavailable = setup_problems(selected)
+        warning = (
+            started.notice()
+            + "".join(
+                f"Warning: {domain}'s manifest cannot be read, so its settings "
+                f"cannot be checked: {reason}\n\n"
+                for domain, reason in sorted(manifest_problems(selected).items())
+            )
+            + "".join(
+                f"Unavailable until the user sets it up: {domain}: {reason} "
+                "Its effects fail at run time until then; do not write programs "
+                "that call them. Ask the user to set it up instead.\n\n"
+                for domain, reason in sorted(unavailable.items())
+            )
+        )
         if not matches:
-            return "No installed tools match."
+            return warning + "No installed tools match."
         note = (
             "Implementation source: imports/helpers here are not agent tools."
             if view == "source"
@@ -75,7 +205,7 @@ def create_session_tools(
             "only listed public imports are suggested for agent code. "
             "Use list_skills/read_skill for tested recipes."
         )
-        return note + "\n\n" + "\n\n".join(matches)
+        return warning + note + "\n\n" + "\n\n".join(matches)
 
     @server.tool()
     def libraries(query: str = "") -> str:
@@ -88,8 +218,16 @@ def create_session_tools(
         and start a new conversation,
         or use clauz3 install and restart their terminal session.
         """
-        problems = library_problems(cwd, installed_domains(cwd))
-        return format_libraries(library_records(cwd, query, problems, fetch=True))
+        domains = installed_domains(cwd)
+        return started.notice() + format_libraries(
+            library_records(
+                cwd,
+                query,
+                library_problems(cwd, domains),
+                fetch=True,
+                setup=project_setup_problems(cwd, domains),
+            )
+        )
 
     documents = {
         skill.id: skill for skill in (*(skills or ()), *builtin_documents(cwd, roots))

@@ -1428,6 +1428,47 @@ pre {
 .library-card.not-installed .library-description {
   color: var(--muted);
 }
+.library-card.needs-setup h2,
+.library-card.needs-setup .library-description,
+#library-menu li.needs-setup span {
+  color: var(--muted);
+}
+.library-setup-needed {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--surface-muted);
+  border: 1px dashed var(--line);
+}
+.library-setup-needed a {
+  margin-right: 10px;
+  font-weight: 600;
+}
+.library-settings {
+  margin: 12px 0 0;
+}
+.library-credential > a {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.library-settings h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+.library-settings h4 {
+  margin: 10px 0 0;
+  font-size: 12px;
+}
+.library-credential-controls select {
+  flex: 1;
+  min-width: 160px;
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+}
 .library-card-heading {
   display: flex;
   align-items: center;

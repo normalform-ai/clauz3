@@ -84,6 +84,16 @@ Keep domain descriptions, dependencies, and effect-specific permissions in
 `cz3tools/<domain>/clauz3.yaml`. The package manifest neither lists domains nor
 changes imports or trust. All domains in a package must have their own manifest.
 
+Values the library reads at run time (an endpoint, an API key, a backend
+choice) go under `settings:` in the domain manifest: `name` (uppercase, also
+the overriding environment variable), `description`, optional
+`documentation`, `secret`, `required`, `default`, and `format: url` or
+`choices`. Read them inside the effect body with
+`clauz3.settings.require_setting(__file__, "NAME")` or `get_setting(...)`,
+never `os.environ` and never at module level. Users set them on the Libraries
+page or with `clauz3 settings set <domain> NAME`; a missing required setting
+shows the library as needing setup and tells the agent it is unavailable.
+
 The installer copies shared metadata into a generated `.clauz3-package.yaml`
 beside each installed domain manifest, leaving the authored manifest unchanged.
 Do not hand-maintain these snapshots. They make installed copies self-describing;

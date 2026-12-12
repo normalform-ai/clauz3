@@ -39,6 +39,10 @@ An optional root `clauz3.yaml` with `kind: package` owns shared requirements and
 the bundle title, not a duplicate domain inventory. Installing a package requires
 every domain to have its own manifest. Keep Python dependencies, executables,
 and manual authentication/configuration steps separate. Never include secrets.
+Declare run-time values under `settings:` (name, description, documentation,
+`secret`, `required`, `default`, `format: url` or `choices`) and read them in
+effect bodies with `clauz3.settings.require_setting(__file__, "NAME")` or
+`get_setting(...)`, not `os.environ`.
 
 For the full reference in a matching source checkout, the file is
 `docs/reference/library-manifests.md`. That path is relative to the Clauz3

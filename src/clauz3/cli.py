@@ -6,9 +6,9 @@ import json
 import os
 import secrets
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from clauz3 import __version__, interp
@@ -71,6 +71,17 @@ from clauz3.runner import (
     RunProofError,
     discover_trusted_roots,
     run_source,
+)
+from clauz3.settings import (
+    Setting,
+    SettingError,
+    clear_setting,
+    declared_setting,
+    declared_settings,
+    library_statuses,
+    operator_domains,
+    project_setup_problems,
+    save_setting,
 )
 
 
@@ -687,6 +698,48 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     cred_revoke.add_argument("service", help="service name, such as monarch")
     cred_revoke.set_defaults(handler=_credentials_revoke)
+    settings = subparsers.add_parser(
+        "settings",
+        help="list, set or clear the settings libraries declare",
+        description=(
+            "Settings are values a library's manifest declares, such as "
+            "web_search's CLAUZ3_SEARCH_URL. They are stored by the host in "
+            "credentials.json under $CLAUZ3_HOME (or ~/.local/share/clauz3), "
+            "never in a project, and read only by trusted library code. An "
+            "environment variable of the same name takes precedence over the "
+            "stored value, which takes precedence over the manifest default."
+        ),
+    )
+    settings_sub = settings.add_subparsers(dest="settings_command", required=True)
+    settings_list = settings_sub.add_parser(
+        "list",
+        help="show each setting's status (secret values are never shown)",
+    )
+    settings_list.add_argument(
+        "library",
+        nargs="?",
+        help="library name such as web_search (default: every installed library)",
+    )
+    settings_list.add_argument("--json", action="store_true", help="output JSON")
+    settings_list.set_defaults(handler=_settings_list)
+    settings_set = settings_sub.add_parser(
+        "set",
+        help="save a setting's value, read from a prompt or standard input",
+        description=(
+            "Save a value for a setting LIBRARY declares. The value is read "
+            "from a prompt (hidden for secrets) or from standard input, never "
+            "from the command line."
+        ),
+    )
+    settings_set.add_argument("library", help="library name such as web_search")
+    settings_set.add_argument("name", help="setting name such as CLAUZ3_SEARCH_URL")
+    settings_set.set_defaults(handler=_settings_set)
+    settings_unset = settings_sub.add_parser(
+        "unset", help="remove a stored value (the environment and default still apply)"
+    )
+    settings_unset.add_argument("library", help="library name such as web_search")
+    settings_unset.add_argument("name", help="setting name such as CLAUZ3_SEARCH_URL")
+    settings_unset.set_defaults(handler=_settings_unset)
     return parser
 
 
@@ -1129,8 +1182,14 @@ def _install(args: argparse.Namespace) -> int:
 def _libraries(args: argparse.Namespace) -> int:
     try:
         project = Path.cwd()
-        problems = library_problems(project, installed_domains(project))
-        records = library_records(project, " ".join(args.query), problems, fetch=True)
+        domains = installed_domains(project)
+        records = library_records(
+            project,
+            " ".join(args.query),
+            library_problems(project, domains),
+            fetch=True,
+            setup=project_setup_problems(project, domains),
+        )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1165,20 +1224,26 @@ def _config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_value(prompt: str, *, hidden: bool = True) -> str:
+    """A value from a prompt on a terminal, else all of standard input."""
+    if not sys.stdin.isatty():
+        return sys.stdin.read()
+    if not hidden:
+        return input(prompt)
+    # Imported lazily: a module-level import would pull getpass and termios
+    # into the CLI's cold-start stdlib closure, which must match the
+    # prover's (tests/test_layer_engine_bootstrap.py).
+    import getpass
+
+    return getpass.getpass(prompt)
+
+
 def _credentials_set(args: argparse.Namespace) -> int:
     try:
         validate_credential_name(args.name)
         value = args.value
         if value is None:
-            if sys.stdin.isatty():
-                # Imported lazily: a module-level import would pull getpass and
-                # termios into the CLI's cold-start stdlib closure, which must
-                # match the prover's (tests/test_layer_engine_bootstrap.py).
-                import getpass
-
-                value = getpass.getpass(f"Enter value for {args.name}: ")
-            else:
-                value = sys.stdin.read()
+            value = _read_value(f"Enter value for {args.name}: ")
         path = set_credential(args.name, value)
     except (CredentialError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -1198,10 +1263,10 @@ def _credentials_list(args: argparse.Namespace) -> int:
         records = library_records(Path.cwd())
         manifests = [m for record in records for m in record.get("manifests", [])]
         declared = [
-            cred
+            setting.name
             for manifest in manifests
-            for step in manifest.get("requirements", {}).get("setup", [])
-            for cred in step.get("credentials", [])
+            for setting in declared_settings(manifest)
+            if setting.secret
         ]
         statuses = credential_statuses(declared)
         services = connections(manifests)
@@ -1230,6 +1295,108 @@ def _credentials_list(args: argparse.Namespace) -> int:
         else:
             state = "not configured"
         print(f"{name}: {state}")
+    return 0
+
+
+def _setting_manifests(project: Path) -> dict[str, dict[str, Any]]:
+    """Every known library's manifest by name; an installed copy wins."""
+    result: dict[str, dict[str, Any]] = {}
+    for record in sorted(library_records(project), key=lambda r: r["installed"]):
+        for manifest in record["manifests"]:
+            result[manifest["name"]] = manifest
+    return result
+
+
+def _settings_list(args: argparse.Namespace) -> int:
+    try:
+        project = Path.cwd()
+        manifests = _setting_manifests(project)
+        installed = operator_domains(project).keys() & manifests.keys()
+        if args.library:
+            _require_installed(args.library, installed)
+            chosen = [args.library]
+        else:
+            chosen = sorted(installed)
+        statuses = library_statuses(
+            {name: manifests[name] for name in chosen}, manifests.values()
+        )
+    except (CredentialError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(statuses, indent=2))
+        return 0
+    if not statuses:
+        print("no installed library declares settings")
+        return 0
+    for library, entries in statuses.items():
+        print(library)
+        for status in entries:
+            kind = ", ".join(
+                [
+                    *(["secret"] if status["secret"] else []),
+                    "required" if status["required"] else "optional",
+                ]
+            )
+            state: str = status["state"]
+            if state == "set":
+                shown = f" = {status['value']}" if "value" in status else ""
+                state = f"set ({status['source']}){shown}"
+            print(f"  {status['name']} [{kind}]: {state}")
+            print(f"    {status['description']}")
+            if problem := status.get("problem"):
+                print(f"    {problem}")
+    return 0
+
+
+def _require_installed(library: str, installed: Collection[str]) -> None:
+    if library not in installed:
+        raise SettingError(
+            f"library {library} is not installed in this project "
+            f"(installed: {', '.join(sorted(installed)) or 'none'})"
+        )
+
+
+def _declared_setting(library: str, name: str) -> Setting:
+    project = Path.cwd()
+    manifests = _setting_manifests(project)
+    _require_installed(library, operator_domains(project).keys() & manifests.keys())
+    return declared_setting(manifests, library, name)
+
+
+def _settings_set(args: argparse.Namespace) -> int:
+    try:
+        setting = _declared_setting(args.library, args.name)
+        hint = " (hidden)" if setting.secret else ""
+        value = _read_value(f"Value for {setting.name}{hint}: ", hidden=setting.secret)
+        save_setting(setting, value)
+    except (CredentialError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (EOFError, KeyboardInterrupt):
+        print("\ncancelled", file=sys.stderr)
+        return 130
+    print(f"saved {args.library} setting {setting.name}")
+    if os.environ.get(setting.name, "").strip():
+        print(
+            f"note: {setting.name} is also set in the environment, which "
+            "takes precedence over the saved value"
+        )
+    return 0
+
+
+def _settings_unset(args: argparse.Namespace) -> int:
+    try:
+        setting = _declared_setting(args.library, args.name)
+        removed = clear_setting(setting)
+    except (CredentialError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"removed {args.library} setting {setting.name}"
+        if removed
+        else f"{args.library} setting {setting.name} was not stored"
+    )
     return 0
 
 

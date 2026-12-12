@@ -99,7 +99,7 @@ test("composer and picker distinguish mock, mixed and unmarked libraries", async
   assert.equal(rows[1].children[0].children[0].children[0].textContent, "🧪 Mixed");
 });
 
-test("setup requirements render write-only credential inputs and save/remove actions", async () => {
+function settingsPage(payload, onPost) {
   const nodes = new Map();
   const document = new Element("document");
   document.getElementById = id => {
@@ -107,52 +107,133 @@ test("setup requirements render write-only credential inputs and save/remove act
     return nodes.get(id);
   };
   document.createElement = tag => new Element(tag);
-  const requests = [];
-  const payload = {
-    catalog: [{
-      source: "project:slack", title: "Slack",
-      domains: ["slack"], dependencies: [], requirements: ["Slack Bot Token"],
-      manifests: [{
-        name: "slack", title: "Slack", description: "Slack API",
-        requirements: {
-          setup: [{
-            id: "bot-token", kind: "authentication", title: "Slack Bot Token",
-            description: "Bot token", instructions: "Set SLACK_BOT_TOKEN.",
-            credentials: ["SLACK_BOT_TOKEN"],
-          }],
-        },
-      }],
-      description: "Slack tools", visibility: "project", installed: true,
-    }],
-    installed: ["slack"], active: [], selected: ["slack"],
-    credentials: { SLACK_BOT_TOKEN: { configured: false, source: "none" } },
-  };
+  let loads = 0;
   const context = vm.createContext({
     document,
     fetch: async (url, options) => {
-      if (options.method === "POST") {
-        assert.equal(url, "/api/workspace/libraries/credential");
-        const body = JSON.parse(options.body);
-        requests.push(body);
-        const status = body.unset
-          ? { configured: false, source: "none" }
-          : { configured: true, source: "store" };
-        return { ok: true, json: async () => ({ name: body.name, status }) };
+      if (options?.method === "POST") {
+        assert.equal(url, "/api/workspace/libraries/setting");
+        onPost(JSON.parse(options.body));
+        return { ok: true, json: async () => ({}) };
       }
+      loads += 1;
       return { ok: true, json: async () => payload };
     },
   });
   vm.runInContext(readFileSync(new URL("../../src/clauz3/sessions/web/libraries.js", import.meta.url), "utf8"), context);
-  await document.listeners["clauz3:libraries"]();
   const descendants = node => [node, ...node.children.flatMap(descendants)];
-  const findByLabel = label => descendants(nodes.get("library-list")).find(n => n.attributes?.["aria-label"] === label);
-  const input = findByLabel("Value for SLACK_BOT_TOKEN");
-  assert.equal(input.type, "password");
-  assert.equal(findByLabel("Remove SLACK_BOT_TOKEN"), undefined);
-  input.value = "xoxb-secret-token";
-  await findByLabel("Save SLACK_BOT_TOKEN").listeners.click();
-  assert.deepEqual(requests[0], { name: "SLACK_BOT_TOKEN", value: "xoxb-secret-token" });
-  assert.ok(findByLabel("Remove SLACK_BOT_TOKEN"));
-  await findByLabel("Remove SLACK_BOT_TOKEN").listeners.click();
-  assert.deepEqual(requests[1], { name: "SLACK_BOT_TOKEN", unset: true });
+  const all = () => descendants(nodes.get("library-list"));
+  return {
+    nodes, document, all, loads: () => loads,
+    byLabel: label => all().find(n => n.attributes?.["aria-label"] === label),
+  };
+}
+
+const searchStatus = (overrides = {}) => ({
+  library: "web_search", name: "CLAUZ3_SEARCH_URL", description: "Search endpoint",
+  documentation: "https://example.org/docs", secret: false, required: true,
+  format: "url", choices: [], state: "missing", source: "none",
+  problem: "CLAUZ3_SEARCH_URL is not set. Set it on the Libraries page.", ...overrides,
+});
+const keyStatus = (overrides = {}) => ({
+  library: "web_search", name: "CLAUZ3_SEARCH_API_KEY", description: "API key",
+  documentation: "", secret: true, required: false, format: "text", choices: [],
+  state: "unset", source: "none", ...overrides,
+});
+const searchLibrary = {
+  source: "stdlib:web_search", title: "Web search", domains: ["web_search"],
+  dependencies: [], requirements: [], manifests: [{ name: "web_search", title: "Web search", description: "d" }],
+  description: "Search the web", visibility: "bundled", installed: true,
+};
+
+test("a library missing a required setting is greyed, explains why and links to the setting", async () => {
+  const page = settingsPage({
+    catalog: [searchLibrary], installed: ["web_search"], active: [], selected: [],
+    settings: { web_search: [searchStatus(), keyStatus()] },
+    setup: { web_search: "CLAUZ3_SEARCH_URL is not set." },
+  }, () => {});
+  await page.document.listeners["clauz3:libraries"]();
+  const card = page.nodes.get("library-list").children[0];
+  assert.equal(card.className, "library-card needs-setup");
+  const notice = page.all().find(n => n.className === "library-setup-needed");
+  assert.equal(notice.attributes.role, "status");
+  const link = notice.children.find(n => n.tagName === "a");
+  assert.equal(link.textContent, "Set CLAUZ3_SEARCH_URL");
+  assert.equal(link.href, "#setting-web_search-CLAUZ3_SEARCH_URL");
+  assert.ok(page.all().find(n => n.id === "setting-web_search-CLAUZ3_SEARCH_URL"));
+  assert.ok(page.all().find(n => n.textContent === "Missing (required)"));
+  assert.equal(page.byLabel("Value for CLAUZ3_SEARCH_URL").type, "url");
+
+  page.nodes.get("library-menu-toggle").listeners.click();
+  const row = page.nodes.get("library-menu-list").children[0];
+  assert.equal(row.className, "needs-setup");
+  const menuLink = row.children[0].children.find(n => n.tagName === "a");
+  assert.equal(menuLink.href, "/ui/libraries");
+});
+
+test("secret settings are write-only: masked, never prefilled, replaceable and clearable", async () => {
+  const requests = [];
+  const payload = {
+    catalog: [searchLibrary], installed: ["web_search"], active: [], selected: [],
+    settings: { web_search: [
+      searchStatus({ state: "set", source: "store", value: "https://s.example/search" }),
+      keyStatus(),
+    ] },
+    setup: {},
+  };
+  const page = settingsPage(payload, body => requests.push(body));
+  await page.document.listeners["clauz3:libraries"]();
+  assert.equal(page.nodes.get("library-list").children[0].className, "library-card");
+  assert.equal(page.all().find(n => n.className === "library-setup-needed"), undefined);
+  // A non-secret value is shown so it can be edited.
+  assert.equal(page.byLabel("Value for CLAUZ3_SEARCH_URL").value, "https://s.example/search");
+  const key = page.byLabel("Value for CLAUZ3_SEARCH_API_KEY");
+  assert.equal(key.type, "password");
+  assert.equal(key.value, "");
+  assert.equal(page.byLabel("Clear CLAUZ3_SEARCH_API_KEY"), undefined);
+  key.value = "sk-secret";
+  payload.settings.web_search[1] = keyStatus({ state: "set", source: "store" });
+  const before = page.loads();
+  await page.byLabel("Save CLAUZ3_SEARCH_API_KEY").listeners.click();
+  assert.deepEqual(requests[0], { domain: "web_search", name: "CLAUZ3_SEARCH_API_KEY", value: "sk-secret" });
+  assert.equal(page.loads(), before + 1); // Reloaded: the server decides what needs setup.
+  const replaced = page.byLabel("Value for CLAUZ3_SEARCH_API_KEY");
+  assert.equal(replaced.value, "");
+  assert.equal(replaced.placeholder, "Replace secret value…");
+  assert.ok(page.all().every(n => n.textContent !== "sk-secret" && n.value !== "sk-secret"));
+  await page.byLabel("Clear CLAUZ3_SEARCH_API_KEY").listeners.click();
+  assert.deepEqual(requests[1], { domain: "web_search", name: "CLAUZ3_SEARCH_API_KEY", unset: true });
+});
+
+test("settings with choices render a select defaulting to the manifest default", async () => {
+  const page = settingsPage({
+    catalog: [searchLibrary], installed: ["web_search"], active: [], selected: [],
+    settings: { web_search: [searchStatus({
+      name: "CLAUZ3_SEARCH_BACKEND", required: false, format: "text",
+      choices: ["adapter", "searxng"], default: "adapter", state: "set", source: "default",
+      value: "adapter",
+    })] },
+    setup: {},
+  }, () => {});
+  await page.document.listeners["clauz3:libraries"]();
+  const select = page.byLabel("Value for CLAUZ3_SEARCH_BACKEND");
+  assert.equal(select.tagName, "select");
+  assert.equal(select.value, "adapter");
+  assert.ok(page.all().find(n => n.textContent === "Using default"));
+});
+
+test("a choice set in the environment is not replaced by the default on screen", async () => {
+  const page = settingsPage({
+    catalog: [searchLibrary], installed: ["web_search"], active: [], selected: [],
+    settings: { web_search: [searchStatus({
+      name: "CLAUZ3_SEARCH_BACKEND", required: false, format: "text",
+      choices: ["adapter", "searxng"], default: "adapter", state: "set", source: "environment",
+    })] },
+    setup: {},
+  }, () => assert.fail("nothing to save"));
+  await page.document.listeners["clauz3:libraries"]();
+  const select = page.byLabel("Value for CLAUZ3_SEARCH_BACKEND");
+  assert.equal(select.value, "");
+  assert.equal(select.children[0].textContent, "Set in environment");
+  assert.equal(await page.byLabel("Save CLAUZ3_SEARCH_BACKEND").listeners.click(), undefined);
 });

@@ -32,12 +32,7 @@ from starlette.websockets import WebSocketState
 
 from clauz3.approvals.remote import REMOTE_SCOPE, RemoteControl
 from clauz3.auth.oauth import OAuthError
-from clauz3.credentials import (
-    CredentialError,
-    credential_status,
-    delete_credential,
-    set_credential,
-)
+from clauz3.credentials import CredentialError
 from clauz3.libraries.health import library_problems
 from clauz3.libraries.install import InstallError
 from clauz3.libraries.workspace import WorkspaceLibraries
@@ -2210,16 +2205,6 @@ def install_chat(
             elif action == "discard":
                 sessions.libraries.discard()
                 result = {"ok": True}
-            elif action == "credential":
-                name = str(payload.get("name", ""))
-                if payload.get("unset") is True:
-                    delete_credential(name)
-                else:
-                    value = payload.get("value")
-                    if not isinstance(value, str):
-                        raise CredentialError("Enter a credential value to save")
-                    set_credential(name, value)
-                result = {"name": name, "status": credential_status(name)}
             elif action == "connect":
                 token = payload.get("token")
                 result = await asyncio.to_thread(
@@ -2232,6 +2217,22 @@ def install_chat(
                 result = await asyncio.to_thread(
                     sessions.libraries.disconnect, str(payload.get("service", ""))
                 )
+            elif action == "setting":
+                # Clearing must be explicit: a missing value is an error,
+                # never a deletion of a secret that cannot be recovered.
+                value = None if payload.get("unset") is True else payload.get("value")
+                if payload.get("unset") is not True and not isinstance(value, str):
+                    raise ValueError("Enter a value to save")
+                domain = str(payload.get("domain", ""))
+                result = {
+                    "domain": domain,
+                    "settings": await asyncio.to_thread(
+                        sessions.libraries.set_setting,
+                        domain,
+                        str(payload.get("name", "")),
+                        value,
+                    ),
+                }
             else:
                 raise HTTPException(404)
             return JSONResponse(result, headers={"Cache-Control": "no-store"})

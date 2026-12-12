@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,16 @@ import deal
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cz3tools.google_workspace.gmail.trusted import effects  # noqa: E402
 from cz3tools.google_workspace.gmail.trusted.schemas import Message  # noqa: E402
+
+# Settings resolve from the environment, then the user's store: keep the
+# developer's real store (and any CLAUZ3_EMAIL_BACKEND saved there) out.
+HOME = {"CLAUZ3_HOME": tempfile.mkdtemp(prefix="clauz3-home-")}
+
+
+def setUpModule() -> None:
+    patcher = patch.dict(os.environ, HOME)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 class EmailEffectsTests(unittest.TestCase):
@@ -41,7 +52,7 @@ class EmailEffectsTests(unittest.TestCase):
 
     def test_default_backend_creates_a_draft(self) -> None:
         with (
-            patch.dict(os.environ, {}, clear=True),
+            patch.dict(os.environ, HOME, clear=True),
             patch(
                 "cz3tools.google_workspace.gmail.trusted.effects.subprocess.run"
             ) as run,
@@ -52,14 +63,17 @@ class EmailEffectsTests(unittest.TestCase):
         )
 
     def test_unsupported_backend_never_falls_back_to_sending(self) -> None:
-        for backend in ("pa", "unknown"):
+        for backend, message in (
+            ("pa", "create_draft requires"),
+            ("unknown", "must be one of: gog, pa"),
+        ):
             with (
                 self.subTest(backend=backend),
                 patch.dict(os.environ, {"CLAUZ3_EMAIL_BACKEND": backend}),
                 patch(
                     "cz3tools.google_workspace.gmail.trusted.effects.subprocess.run"
                 ) as run,
-                self.assertRaisesRegex(ValueError, "create_draft requires"),
+                self.assertRaisesRegex(ValueError, message),
             ):
                 effects.create_draft("alice@example.com", "hello", "hi")
             run.assert_not_called()
