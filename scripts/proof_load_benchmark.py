@@ -87,9 +87,10 @@ def main(argv: list[str] | None = None) -> int:
             for process in load:
                 process.kill()
                 process.wait()
+    load_average = getattr(os, "getloadavg", None)  # Unix only
     print(
-        f"{cores} cores, {cores * args.burners_per_core} burners, "
-        f"load average {os.getloadavg()[0]:.0f}"
+        f"{cores} cores, {cores * args.burners_per_core} burners"
+        + (f", load average {load_average()[0]:.0f}" if load_average else "")
     )
     for result in results:
         print(result)

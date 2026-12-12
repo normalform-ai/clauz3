@@ -50,6 +50,12 @@ def isolated_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return store
 
 
+@pytest.fixture(autouse=True)
+def no_recent_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts as if this process had never refreshed in the background."""
+    monkeypatch.setattr(registry, "_LAST_REFRESH", None)
+
+
 @pytest.fixture
 def shared_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "registry.yaml"
@@ -724,6 +730,14 @@ def test_the_ui_refreshes_a_stale_copy_without_waiting(
     monkeypatch.setattr(registry, "_download", lambda url: SHARED)
     repository_sources()
     age_cache(isolated_store, 2 * 86400)
+    # The refresh may only download once the first look has read the cache.
+    looked = threading.Event()
+
+    def download(url: str) -> str:
+        assert looked.wait(5)
+        return SHARED
+
+    monkeypatch.setattr(registry, "_download", download)
     started: list[threading.Thread] = []
     refresh = registry.refresh_in_background
 
@@ -745,6 +759,7 @@ def test_the_ui_refreshes_a_stale_copy_without_waiting(
         return str(entry["accreditation"])
 
     assert "2 days old" in home()  # this look reads the stale copy
+    looked.set()
     [thread] = started
     thread.join(5)
     assert "cached" not in home()  # the next look reads the refreshed one
@@ -786,3 +801,18 @@ def test_background_refresh_starts_no_thread_for_a_fresh_copy(
     thread = registry.refresh_in_background(isolated_store / "catalog")
     assert thread is not None
     thread.join(5)
+
+
+def test_background_refresh_waits_even_when_no_marker_can_be_written(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Offline with a read-only store: one fetch per RETRY_AFTER, not per look."""
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_write_cache", lambda cache_dir, write: None)
+    fetched: list[str] = []
+    monkeypatch.setattr(registry, "_download", lambda url: fetched.append(url))
+    thread = registry.refresh_in_background(isolated_store)
+    assert thread is not None
+    thread.join(5)
+    assert registry.refresh_in_background(isolated_store) is None
+    assert len(fetched) == 1

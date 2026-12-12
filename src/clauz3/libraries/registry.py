@@ -422,6 +422,9 @@ def registry_entries(
 
 
 _REFRESHING = threading.Lock()
+#: When this process last started a background refresh (time.monotonic), so
+#: a store where the failed marker cannot be written still waits RETRY_AFTER.
+_LAST_REFRESH: float | None = None
 
 
 def refresh_in_background(cache_dir: Path) -> threading.Thread | None:
@@ -429,15 +432,19 @@ def refresh_in_background(cache_dir: Path) -> threading.Thread | None:
 
     It fetches only when :func:`registry_entries` would (the copy is older than
     :data:`MAX_AGE` and no fetch failed in the last :data:`RETRY_AFTER`
-    seconds). Returns the thread, or ``None`` for a local or disabled
-    registry, or while another refresh runs.
+    seconds, by its marker or, should the marker be unwritable, by this
+    process's own record). Returns the thread, or ``None`` when there is
+    nothing to do.
     """
+    global _LAST_REFRESH
     url = registry_url()
     if url is None or urlparse(url).scheme != "https":
         return None
     cache, failed = _cache_files(cache_dir, url)
     if _younger_than(cache, MAX_AGE) or _younger_than(failed, RETRY_AFTER):
         return None  # Nothing to fetch yet; spare the thread.
+    if _LAST_REFRESH is not None and time.monotonic() - _LAST_REFRESH < RETRY_AFTER:
+        return None
     if not _REFRESHING.acquire(blocking=False):
         return None
 
@@ -455,6 +462,7 @@ def refresh_in_background(cache_dir: Path) -> threading.Thread | None:
         # so a later look can try again.
         _REFRESHING.release()
         return None
+    _LAST_REFRESH = time.monotonic()
     return thread
 
 
