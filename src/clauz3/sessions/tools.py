@@ -59,13 +59,13 @@ def files_digest(path: Path) -> str:
         digest.update(f"{file.relative_to(path)}\0".encode())
         # Files and links only: a directory's mtime changes when Python
         # writes its __pycache__, which is not a library change. An entry
-        # that vanishes mid-walk (an install replacing the tree) counts as
-        # changed rather than failing the agent's tool call.
+        # that vanishes or cannot be read mid-walk (an install replacing the
+        # tree) counts as changed rather than failing the agent's tool call.
         try:
             info = file.lstat()
             target = os.readlink(file) if stat.S_ISLNK(info.st_mode) else ""
-        except FileNotFoundError:
-            digest.update(b"vanished\0")
+        except OSError:
+            digest.update(b"unreadable\0")
             continue
         if stat.S_ISDIR(info.st_mode):
             continue
@@ -178,7 +178,8 @@ def create_session_tools(
         selected = {
             domain: root.parent
             for root in roots
-            if operator.get(domain := layer_location(root)[1]) == root.parent
+            if (found := operator.get(domain := layer_location(root)[1]))
+            and found.resolve() == root.parent.resolve()
         }
         unavailable = setup_problems(selected)
         warning = (

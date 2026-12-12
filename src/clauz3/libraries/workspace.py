@@ -315,7 +315,7 @@ class WorkspaceLibraries:
         if value is None:
             clear_setting(setting)
         else:
-            save_setting(domain, setting, value)
+            save_setting(setting, value)
         return library_statuses({domain: manifests[domain]}, manifests.values())[domain]
 
     def dependencies(self, domains: list[str]) -> list[str]:

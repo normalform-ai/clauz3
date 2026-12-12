@@ -581,7 +581,7 @@ def test_unreadable_store_is_never_masked_by_a_default(
     set_credential("ACME_MODE", "slow")
     credentials = tmp_path / "clauz3_home" / "credentials.json"
     credentials.write_text("not json")
-    with pytest.raises(SettingError, match="cannot read credential store"):
+    with pytest.raises(SettingError, match="credential store cannot be read"):
         get_setting(effects_file(project), "ACME_MODE")
     statuses = WorkspaceLibraries(project, tmp_path / "state", []).snapshot()[
         "settings"
@@ -591,7 +591,7 @@ def test_unreadable_store_is_never_masked_by_a_default(
     assert "value" not in mode
     # Every read fails, so the library needs setup even for optional settings.
     assert (
-        "cannot read credential store"
+        "credential store cannot be read"
         in project_setup_problems(project, ["acme"])["acme"]
     )
     # The environment still answers on its own.

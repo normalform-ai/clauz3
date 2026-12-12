@@ -1369,7 +1369,7 @@ def _settings_set(args: argparse.Namespace) -> int:
         setting = _declared_setting(args.library, args.name)
         hint = " (hidden)" if setting.secret else ""
         value = _read_value(f"Value for {setting.name}{hint}: ", hidden=setting.secret)
-        save_setting(args.library, setting, value)
+        save_setting(setting, value)
     except (CredentialError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

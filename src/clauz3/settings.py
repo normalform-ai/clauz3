@@ -54,6 +54,15 @@ State = Literal["set", "missing", "unset", "invalid", "error"]
 Source = Literal["environment", "store", "default", "none"]
 
 
+#: What the agent (through tools(), libraries() or a failed run) is told when
+#: the store cannot be read; the cause, with the store's path, is for the
+#: operator's own commands.
+STORE_UNREADABLE = (
+    "The Clauz3 credential store cannot be read, so no stored setting can be "
+    "used. Run `clauz3 credentials list` for the cause."
+)
+
+
 class SettingError(ValueError):
     """A setting is undeclared, missing or invalid. Never carries a secret value."""
 
@@ -209,7 +218,7 @@ def setting_status(
     if store_error is not None and source != "environment":
         # Never let a default stand in for a value the store may hold.
         status["state"] = "error"
-        status["problem"] = store_error
+        status["problem"] = STORE_UNREADABLE
         return status
     if value is None:
         if setting.required:
@@ -414,7 +423,7 @@ def find_setting(manifest: dict[str, Any] | None, library: str, name: str) -> Se
     )
 
 
-def save_setting(library: str, setting: Setting, value: str) -> None:
+def save_setting(setting: Setting, value: str) -> None:
     """Validate ``value`` and save it in the host store."""
     cleaned = value.strip()
     if not cleaned:
@@ -449,7 +458,7 @@ def get_setting(module_file: str, name: str) -> str | None:
     stored, _, error = _store()
     value, source = _resolve(setting, stored, error)
     if error is not None and source != "environment":
-        raise SettingError(error)
+        raise SettingError(STORE_UNREADABLE)
     if value is not None and (problem := setting.problem(value)):
         raise SettingError(
             f"library {library}: {problem}. {_guidance(library, setting)}"
