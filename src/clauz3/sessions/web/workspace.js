@@ -506,7 +506,14 @@
     if (pollBusy || document.hidden || clauz3SignedOut.active) return;
     pollBusy = true;
     try {
-      const response = await fetch("/ui/rows", { cache: "no-store" });
+      // Only the cards attached to this conversation's runs are on screen.
+      const onScreen = [...log.querySelectorAll(".request-card")]
+        .filter((card) => !card.hidden)
+        .map((card) => card.dataset.requestId);
+      const response = await fetch(
+        `/ui/rows?shown=${encodeURIComponent(onScreen.join(","))}`,
+        { cache: "no-store" },
+      );
       // A 401 replaces the page with the signed-out message and never returns.
       if (!response.ok) throw new Error("Cannot load approvals. Retrying…");
       const template = document.createElement("template");

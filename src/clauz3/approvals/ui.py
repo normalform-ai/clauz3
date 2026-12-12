@@ -47,7 +47,13 @@ SCRIPT = r"""
     if (refreshing) return;
     refreshing = true;
     try {
-      const response = await fetch('/ui/rows', {cache: 'no-store'});
+      // Tell the service which cards this page has on screen.
+      const onScreen = document.hidden ? [] :
+        [...container.querySelectorAll('.request-card')]
+          .filter(c => !c.hidden).map(c => c.dataset.requestId);
+      const response = await fetch(
+        '/ui/rows?shown=' + encodeURIComponent(onScreen.join(',')),
+        {cache: 'no-store'});
       if (!response.ok) throw new Error(response.status === 401 ?
         'This tab is signed out, usually because the clauz3 server restarted. ' +
         'Run `clauz3 login-url` on this computer to sign in again.' :

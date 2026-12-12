@@ -1,19 +1,22 @@
 """An approval wait that runs out says so, distinct from errors and denials."""
 
 import io
+import json
 import socket
 import sys
 import threading
 from collections.abc import Iterator
 from email.message import Message
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
 import pytest
 from _pytest.capture import CaptureFixture
 from fastapi.testclient import TestClient
 
 from clauz3.approvals import client as appr
+from clauz3.approvals import service
 from clauz3.approvals.client import (
     APPROVAL_EXPIRED_EXIT,
     APPROVAL_SERVICE_ENV,
@@ -131,6 +134,44 @@ def test_cli_reports_expiry_with_its_own_exit_status(
     )
     assert code == APPROVAL_EXPIRED_EXIT
     err = capsys.readouterr().err
-    assert "approval expired: approval wasn't given within 1 second" in err
+    assert "approval expired: approval timed out after 1 second" in err
     assert "runtime error" not in err
     assert not (tmp_path / "cache/consumed-receipts.txt").exists()
+
+
+def test_service_doctests() -> None:
+    """The client's run in tests/test_decisions.py."""
+    import doctest
+
+    result = doctest.testmod(service)
+    assert result.attempted and not result.failed
+
+
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [
+        ({"request_id": "clr_x", "expires_at": 2.0, "first_shown_at": 1.0}, True),
+        ({"request_id": "clr_x", "expires_at": 2.0}, False),
+        (None, None),  # the service does not answer
+    ],
+)
+def test_a_client_side_timeout_asks_whether_the_request_was_shown(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, object] | None, shown: bool
+) -> None:
+    """The default: the client's wait runs out before the service's 503."""
+    asked: list[tuple[str, str | None]] = []
+
+    def service(request: Request, timeout: float = 0.0) -> io.BytesIO:
+        if request.get_method() == "POST":
+            raise TimeoutError("timed out")
+        asked.append((request.full_url, request.get_header("Authorization")))
+        if answer is None:
+            raise URLError("down")
+        return io.BytesIO(json.dumps(answer).encode())
+
+    monkeypatch.setattr(appr, "urlopen", service)
+    monkeypatch.setenv("CLAUZ3_APPROVAL_TOKEN", "agent")
+    with pytest.raises(ApprovalExpiredError) as caught:
+        submit_approval_request("http://s", {"request_id": "clr_x"}, timeout=0.1)
+    assert caught.value.shown is shown
+    assert asked == [("http://s/requests/clr_x", "Bearer agent")]

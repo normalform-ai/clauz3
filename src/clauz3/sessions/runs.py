@@ -28,6 +28,7 @@ from clauz3.approvals.client import (
     ApprovalExpiredError,
     ApprovalServiceError,
     configured_service_url,
+    request_shown,
 )
 from clauz3.auth.consent import CALLBACK_FD_ENV, CONSENT_URL, callback_socket
 from clauz3.auth.host import Handoff, linger
@@ -410,25 +411,36 @@ class Runs:
             )
             return f"run id: {run_id}\nphase: refused\nexit code: 2\n{message}"
 
-        def pending(request_id: str) -> bool:
+        def service_record(request_id: str) -> dict[str, object] | None:
+            """The approval service's record of ``request_id``, if it answers."""
             try:
                 service = configured_service_url(cwd=self.cwd)
                 if service is None:
-                    return False
+                    return None
                 with urlopen(
                     f"{service}/requests/{quote(request_id, safe='')}", timeout=1
                 ) as response:
                     raw = response.read(2_000_001)
                 if len(raw) > 2_000_000:
-                    return False
+                    return None
                 payload = json.loads(raw)
-                return (
-                    isinstance(payload, dict)
-                    and payload.get("request_id") == request_id
-                    and payload.get("status") == "pending"
-                )
             except (ApprovalServiceError, URLError, OSError, ValueError):
-                return False
+                return None
+            if isinstance(payload, dict) and payload.get("request_id") == request_id:
+                return payload
+            return None
+
+        def pending(request_id: str) -> bool:
+            payload = service_record(request_id)
+            return payload is not None and payload.get("status") == "pending"
+
+        def shown(request_id: str) -> bool | None:
+            """Whether an approval page displayed the request; None if unknown.
+
+            The worker's wait usually runs out first, while the service still
+            holds the request, so this reads the wait fields, not an expiry.
+            """
+            return request_shown(service_record(request_id) if request_id else None)
 
         async def poll_approval() -> None:
             while True:
@@ -561,12 +573,16 @@ class Runs:
                 and not execution_started
             ):
                 waited = time.monotonic() - approval_requested_at
-                message = str(ApprovalExpiredError(waited))
+                was_shown = await asyncio.to_thread(
+                    shown, str(record.get("request_id", ""))
+                )
+                message = str(ApprovalExpiredError(waited, shown=was_shown))
                 message = message[0].upper() + message[1:]
                 update(
                     {
                         "phase": "approval_expired",
                         "approval_wait_seconds": round(waited, 3),
+                        "approval_shown": was_shown,
                         "reason": message,
                         "exit_code": code,
                     }

@@ -499,12 +499,25 @@ uv run clauz3 run --approval-timeout 600 plan.py
 When nobody decides in time, `clauz3 run` exits with status `4` and says so:
 
 ```text
-approval expired: approval wasn't given within 5 minutes; nothing ran. Resubmit the program when the approver is ready.
+approval expired: approval timed out after 5 minutes; the request was never shown on an approval page (was one open?); nothing ran. Resubmit the program when the approver is ready.
 ```
 
 The service bounds its own wait the same way and answers `503` with
-`{"detail": {"error": "approval_expired", ...}}`, which the client reports
-identically.
+`{"detail": {"error": "approval_expired", "shown_at": ..., ...}}`, which the
+client reports identically. `shown_at` is when an approval page (the request
+list, a request's own page, or the workspace UI) first displayed the request,
+or `null` if none did. The message says which, and so does a session run's
+result (`approval_shown` in its status). A Slack or Telegram bridge does not
+count as an approval page.
+
+While a request waits, its card shows the time left (`Waiting for a decision:
+4 min left`). That is the service's wait, which starts once the service has
+re-checked the proof, so the client (`clauz3 run` or a session run) may give up
+a few seconds before the card's countdown ends. An approval in that gap
+decides the card, but nothing runs. The approval history keeps undecided requests too. The profile
+page labels one whose wait ran out as `Expired: never shown on an approval page`
+or `Expired: shown, but nobody decided in time`. The profile's
+`request_events` table records both times.
 
 If no approval-service URL is configured, `clauz3 run` exits with:
 

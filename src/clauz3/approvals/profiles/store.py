@@ -49,6 +49,14 @@ class ProfileStore:
                 decision TEXT NOT NULL CHECK(decision IN ('allow', 'deny')),
                 enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
                 history_id TEXT NOT NULL UNIQUE, created REAL NOT NULL)""")
+            # When a request was first shown to an approver, and when its wait
+            # ran out undecided. A table of its own, not columns of history:
+            # older clauz3 builds sharing this file insert history rows by
+            # position, and must keep working.
+            db.execute("""CREATE TABLE IF NOT EXISTS request_events (
+                history_id TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('shown', 'expired')),
+                at REAL NOT NULL, PRIMARY KEY (history_id, kind))""")
             db.execute("PRAGMA user_version = 1")
 
     @contextmanager
@@ -62,6 +70,11 @@ class ProfileStore:
         """Forget this project's history and rules for an explicit tutorial reset."""
         with self._connection() as db:
             db.execute("DELETE FROM rules WHERE project=?", (self.project,))
+            db.execute(
+                "DELETE FROM request_events WHERE history_id IN "
+                "(SELECT id FROM history WHERE project=?)",
+                (self.project,),
+            )
             db.execute("DELETE FROM history WHERE project=?", (self.project,))
 
     def record(self, record: dict[str, object], basis: dict[str, object] | None) -> str:
@@ -119,6 +132,39 @@ class ProfileStore:
             if remember:
                 self._remember(db, event)
 
+    def shown(self, event: str, at: float) -> None:
+        """Note when a request was first shown to an approver; later views keep it."""
+        self._event(event, "shown", at, replace=False)
+
+    def expired(self, event: str, at: float) -> None:
+        """Note that a request's wait ran out with nobody deciding."""
+        self._event(event, "expired", at, replace=True)
+
+    def rewait(self, event: str, shown: float | None) -> None:
+        """A new wait began for this request (a resubmission reuses its row).
+
+        It is no longer expired, and it was shown at ``shown``: carried over
+        from a wait still under way, or ``None`` when this wait starts unseen.
+        """
+        with self._connection() as db:
+            db.execute(
+                "DELETE FROM request_events WHERE history_id IN "
+                "(SELECT id FROM history WHERE id=? AND project=?)",
+                (event, self.project),
+            )
+        if shown is not None:
+            self.shown(event, shown)
+
+    def _event(self, event: str, kind: str, at: float, *, replace: bool) -> None:
+        verb = "INSERT OR REPLACE" if replace else "INSERT OR IGNORE"
+        with self._connection() as db:
+            # Only for this project's own history rows.
+            db.execute(
+                f"{verb} INTO request_events SELECT id, ?, ? FROM history "
+                "WHERE id=? AND project=?",
+                (kind, at, event, self.project),
+            )
+
     def remember(self, event: str) -> str:
         """Promote a recorded human decision, without changing that decision."""
         with self._connection() as db:
@@ -175,6 +221,14 @@ class ProfileStore:
                     (self.project,),
                 )
             ]
+            events: dict[tuple[str, str], float] = {
+                (row["history_id"], row["kind"]): row["at"]
+                for row in db.execute(
+                    "SELECT e.* FROM request_events e JOIN history h "
+                    "ON h.id = e.history_id WHERE h.project=?",
+                    (self.project,),
+                )
+            }
             history = []
             for row in db.execute(
                 "SELECT * FROM history WHERE project=? ORDER BY created DESC",
@@ -183,6 +237,9 @@ class ProfileStore:
                 item = dict(row)
                 item["record"] = json.loads(item["record"])
                 item["basis"] = json.loads(item["basis"]) if item["basis"] else None
+                # None: never shown to an approver, or never expired.
+                item["shown"] = events.get((item["id"], "shown"))
+                item["expired"] = events.get((item["id"], "expired"))
                 history.append(item)
             return {"project": self.project, "rules": rules, "history": history}
 

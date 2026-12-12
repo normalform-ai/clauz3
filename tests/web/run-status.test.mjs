@@ -37,13 +37,13 @@ test("failure or cancellation cannot inherit a successful proof as action succes
 test("an expired approval wait is not a refusal or a failure", () => {
   const result = status({
     phase: "approval_expired",
-    reason: "Approval wasn't given within 5 minutes; nothing ran.",
+    reason: "Approval timed out after 5 minutes; nothing ran.",
     approval_wait_seconds: 303.4,
     exit_code: 4,
   });
   assert.match(result.summary, /Approval wasn't given in time\. Nothing ran\./);
   assert.doesNotMatch(result.summary, /Checks passed|did not run\.$/);
-  assert.match(result.reason, /within 5 minutes/);
+  assert.match(result.reason, /after 5 minutes/);
   assert.match(result.diagnostics, /Waited for approval: 303s/);
 });
 
