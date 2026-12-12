@@ -1268,7 +1268,7 @@ clauz3 settings unset LIBRARY NAME
 
 | Subcommand | Description |
 | --- | --- |
-| `list` | Each setting of `LIBRARY` (by default, of every installed library): whether it is secret and required, and its state: `set` (with its source, `environment`, `store` or `default`), `missing` (required and not set), `unset` (optional), `invalid`, or `error` (the store cannot be read). Non-secret values saved in the store or taken from the default are shown; secret values and environment values never are. |
+| `list` | Each setting of `LIBRARY` (by default, of every installed library): whether it is secret and required, and its state: `set` (with its source, `environment`, `store` or `default`), `missing` (required and not set), `unset` (optional), `invalid`, or `error` (the store cannot be read). Defaults and values saved with `clauz3 settings set` (or the Libraries page) for non-secret settings are shown. Secret values, environment values and values saved with `clauz3 credentials set` never are. |
 | `set` | Read a value from a prompt (hidden for secrets) or from standard input when piped, validate it against the declaration (a URL, or one of the declared choices), and save it. Values are never taken from the command line. |
 | `unset` | Remove the stored value. An environment variable or the manifest default still applies. |
 
