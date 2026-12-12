@@ -343,6 +343,16 @@ def _unwrap_proxy_arg(value: Any) -> Any:
 
 
 class ContractSpec:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # The method was briefly called ``prefix_closed_part``. An override
+        # under that name would be ignored, leaving the weaker completion-only
+        # reading in silence, so refuse it where the class is defined.
+        if "prefix_closed_part" in cls.__dict__:
+            raise TypeError(
+                f"{cls.__name__}.prefix_closed_part is now called safety_part"
+            )
+
     def solve(self, *, ctx: Any) -> BoolSort:
         raise NotImplementedError
 
@@ -1230,6 +1240,12 @@ class LowerBoundAfterDecreaseSpec(ContractSpec):
     ``charge(-10); charge(100)`` a refusal leaves 90 spent. While every
     contribution so far is non-negative, a total below the bound can only
     come from stopping before the rest, which a lower bound excuses.
+
+    The running total is not tracked, so this is stronger than "a negative
+    contribution took the total below the bound": a goal that is still short
+    of the bound when a negative contribution comes is held to it from then
+    on (``charge(30); charge(-20)`` then a refusal fails ``>= 50``). That can
+    only cost completeness.
     """
 
     bound: ComparisonSpec

@@ -146,6 +146,15 @@ contribution so far is non-negative, a total below the bound can only come
 from stopping before the rest, which a lower bound excuses: `earn_at_least(50)`
 is not failed by a run that stops after 30.
 
+The encoding does not track the running total, so it over-approximates "a
+negative contribution took the total below the bound". A goal still short of
+the bound when a negative contribution arrives is held to the bound from then
+on: `charge(30); charge(-20)`, then a refusal, fails `earn_at_least(50)`,
+although the total was never at 50 (it proved before this rule). The same
+calls in the order `charge(30); charge(50); charge(-20)` prove. This costs
+completeness only; encoding the crossing for straight-line effects would
+remove it.
+
 ### Loops
 
 Inside a symbolic loop the body runs once for a symbolic index $i$, so

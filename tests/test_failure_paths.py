@@ -1041,3 +1041,13 @@ def test_the_web_and_python_cards_use_the_same_scope_notes() -> None:
     script = (ROOT / "src/clauz3/approvals/web/guarantees.js").read_text()
     for note in SCOPE_NOTES.values():
         assert f'"{note}"' in script
+
+
+def test_overriding_the_old_safety_method_name_is_refused() -> None:
+    """``prefix_closed_part`` was renamed; an override under it would be ignored."""
+
+    with pytest.raises(TypeError, match="now called safety_part"):
+
+        class Old(spec.ContractSpec):  # noqa: F841
+            def prefix_closed_part(self) -> spec.ContractSpec:
+                return self

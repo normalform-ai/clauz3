@@ -159,9 +159,15 @@ def _verified_basis(request: dict[str, object]) -> dict[str, object]:
         basis["contract_descriptions"] = contract_descriptions(
             source=source, target=target
         )
-        # Recorded by the proof above, which evaluated each contract.
+        # Recorded by the proof above, which evaluated each contract. Only the
+        # guarantees the card shows: a policy's injected required contract
+        # (``_clauz3_required_N``) is proved but not listed.
+        shown = set(cast(list[str], verified["guarantees"]))
         basis["contract_scopes"] = {
-            text: scope for proof in proofs for text, scope in proof.scopes.items()
+            text: scope
+            for proof in proofs
+            for text, scope in proof.scopes.items()
+            if text in shown
         }
         # Reject code changed while snapshotting source.
         layer.profile_source_identity()

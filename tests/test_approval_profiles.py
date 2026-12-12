@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from html import escape
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -25,7 +26,7 @@ from clauz3.approvals.decisions import (
     UnknownDecisionError,
     is_approved,
 )
-from clauz3.approvals.descriptions import render_guarantees
+from clauz3.approvals.descriptions import SCOPE_NOTES, render_guarantees
 from clauz3.approvals.policy import ApprovalPolicy
 from clauz3.approvals.profiles.store import ProfileStore, objects
 from clauz3.approvals.profiles.verification import _engine_identity, verify
@@ -33,6 +34,7 @@ from clauz3.approvals.receipts import SIGNING_KEY_ENV, generate_keypair
 from clauz3.approvals.service import create_approval_app
 from clauz3.prover import prove_text
 from clauz3.runner import build_approval_request
+from clauz3.sessions.terminal_bridge import bound, render_request
 
 ROOT = Path(__file__).resolve().parents[1]
 OPERATOR = {"Authorization": "Bearer operator"}
@@ -761,3 +763,63 @@ def test_a_new_wait_resets_the_history_events(
     store.shown("row", 4.0)
     store.rewait("row", 4.0)  # a second waiter on a card already shown
     assert events() == (4.0, None)
+
+
+#: One guarantee checked on every path, one only on runs that complete
+#: (``shares_value`` has no safety part).
+SCOPED_SOURCE = """import clauz3
+from cz3tools.email.trusted import contracts as emails
+from cz3tools.email.trusted.effects import send_email
+
+@clauz3.guarantee(emails.only(["bob@example.com"]))
+@clauz3.guarantee(emails.same_content("bob@example.com", "bob@example.com"))
+def main() -> None:
+    send_email("bob@example.com", "hello")
+"""
+ONLY = "emails.only(['bob@example.com'])"
+SAME = "emails.same_content('bob@example.com', 'bob@example.com')"
+
+
+def test_completion_scopes_come_from_verification_not_the_submitter(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    """The card's "holds if the run completes" note is the verifier's.
+
+    The submitter claims the safety guarantee is completion-only and omits
+    the note for the one that is. The live card, the saved history and the
+    fields a terminal decision is bound to all carry the verified scopes.
+    """
+
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    api = client(store, layer)
+    payload = request(layer, SCOPED_SOURCE)
+    payload["contract_scopes"] = {ONLY: "completion"}
+    decide(api, payload)
+    verified = {SAME: "completion"}
+
+    api.get("/ui/login?key=operator")
+    live = api.get("/ui").text
+    note = escape(SCOPE_NOTES["completion"])
+    assert live.count(note) == 1
+    (noted,) = [item for item in live.split("<li>") if note in item]
+    assert "same_content" in noted
+    assert "only(" not in noted
+
+    saved = cast(dict[str, object], objects(store.snapshot()["history"])[0]["record"])
+    assert saved["contract_scopes"] == verified
+    assert bound(saved)["contract_scopes"] == verified
+    assert SCOPE_NOTES["completion"] in render_request(saved)
+
+
+def test_manual_service_shows_no_submitted_scope() -> None:
+    api = TestClient(create_approval_app(max_wait_seconds=0.01))
+    response = api.post(
+        "/requests",
+        json={
+            "request_id": "forged-scope",
+            "guarantees": ["rules.read_only()"],
+            "contract_scopes": {"rules.read_only()": "completion"},
+        },
+    )
+    assert response.status_code == 503
+    assert escape(SCOPE_NOTES["completion"]) not in api.get("/ui").text
