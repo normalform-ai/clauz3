@@ -15,6 +15,7 @@ import hmac
 import json
 import os
 import socket
+import stat
 import threading
 from contextlib import suppress
 from dataclasses import dataclass
@@ -55,15 +56,24 @@ def files_digest(path: Path) -> str:
     for file in sorted(path.rglob("*")):
         if "__pycache__" in file.parts or file.suffix == ".pyc":
             continue
+        digest.update(f"{file.relative_to(path)}\0".encode())
+        # Files and links only: a directory's mtime changes when Python
+        # writes its __pycache__, which is not a library change. An entry
+        # that vanishes mid-walk (an install replacing the tree) counts as
+        # changed rather than failing the agent's tool call.
+        try:
+            info = file.lstat()
+            target = os.readlink(file) if stat.S_ISLNK(info.st_mode) else ""
+        except FileNotFoundError:
+            digest.update(b"vanished\0")
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            continue
         # Names, sizes and modification times: cheap enough for every
         # tools() call, and any install, update or edit changes them.
-        info = file.lstat()
         digest.update(
-            f"{file.relative_to(path)}\0{info.st_mode}\0{info.st_size}\0"
-            f"{info.st_mtime_ns}\0".encode()
+            f"{info.st_mode}\0{info.st_size}\0{info.st_mtime_ns}\0{target}\0".encode()
         )
-        if file.is_symlink():
-            digest.update(b"link:" + os.readlink(file).encode() + b"\0")
     return digest.hexdigest()
 
 

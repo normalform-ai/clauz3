@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import compileall
 import doctest
 import importlib.util
 import io
@@ -834,3 +835,21 @@ def test_saving_through_a_non_secret_declaration_keeps_a_secret_name_secret(
     values, displayable = stored_credentials()
     assert values["ACME_KEY"] == SECRET
     assert "ACME_KEY" not in displayable
+
+
+def test_bytecode_written_by_a_run_is_not_a_library_change(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first proof or run writes trusted/__pycache__, bumping the
+    directory's mtime; that must not read as a pending library change."""
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    root = project / ".clauz3/cz3tools/acme/trusted"
+    assert not (root / "__pycache__").exists()
+
+    async def ask(server: Any) -> str:
+        return str(await server.call_tool("tools", {"query": ""}))
+
+    server = create_session_tools(project, [root])
+    compileall.compile_dir(root, quiet=1)
+    assert (root / "__pycache__").is_dir()
+    assert "Library change pending" not in asyncio.run(ask(server))
