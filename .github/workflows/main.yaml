@@ -148,12 +148,13 @@ jobs:
     timeout-minutes: 180
     strategy:
       matrix:
-        # PRs test only the newest Python. Pushes to main also test the
-        # oldest supported version, which runs ~1.5x slower; mypy and ruff
-        # still check 3.11 compatibility statically on every run.
+        # PRs test only the newest Python. Pushes to main test every
+        # supported minor version from the 3.11 floor up; 3.11 runs ~1.5x
+        # slower. mypy and ruff still check 3.11 compatibility statically
+        # on every run.
         python-version: >-
           ${{ github.event_name == 'push'
-          && fromJSON('["3.11", "3.14"]')
+          && fromJSON('["3.11", "3.12", "3.13", "3.14"]')
           || fromJSON('["3.14"]') }}
       fail-fast: false
 
