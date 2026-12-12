@@ -42,13 +42,16 @@ class Monitor:
         bounds the whole proof).
 
         >>> monitor = Monitor(cpu_deadline=30.0, emit=print)
+        >>> monitor.wall_started = time.monotonic() - 1000
+        >>> monitor.cpu_started = time.process_time() - 100  # a tenth of a core
+        >>> round(monitor.cpu_share(), 1)
+        0.1
+        >>> monitor.cpu_started = time.process_time()  # starved: the floor
+        >>> monitor.cpu_share() == MIN_CPU_SHARE
+        True
+        >>> monitor.wall_started = time.monotonic() + 1000  # nothing to measure
         >>> monitor.cpu_share()
         1.0
-        >>> # One CPU second in the last 20 wall seconds:
-        >>> monitor.wall_started = time.monotonic() - 20
-        >>> monitor.cpu_started = time.process_time() - 1
-        >>> round(monitor.cpu_share(), 2)
-        0.05
         """
         wall = time.monotonic() - self.wall_started
         if wall < SHARE_WINDOW:

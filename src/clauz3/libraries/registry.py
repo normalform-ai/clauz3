@@ -31,6 +31,7 @@ import datetime
 import http.client
 import os
 import re
+import ssl
 import threading
 import time
 import urllib.error
@@ -250,6 +251,11 @@ def _fetch(url: str, deadline: float) -> bytes | None:
     except urllib.error.HTTPError:
         # Not found, or a refused redirect (urllib raises HTTPError for it).
         return None
+    except urllib.error.URLError as exc:
+        # A certificate that fails verification will fail again.
+        if isinstance(exc.reason, ssl.SSLCertVerificationError):
+            return None
+        raise
 
 
 def _download(url: str) -> str | None:

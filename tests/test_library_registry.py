@@ -4,8 +4,11 @@ import doctest
 import http.server
 import json
 import os
+import ssl
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
@@ -833,3 +836,16 @@ def test_a_marker_removed_by_a_concurrent_refresh_reads_as_absent(
     monkeypatch.setattr(Path, "stat", vanished)
     assert registry._mtime(marker) is None
     assert not registry._younger_than(marker, registry.RETRY_AFTER)
+
+
+def test_a_certificate_failure_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+
+    class Opener:
+        def open(self, url: str, timeout: float) -> None:
+            opened.append(url)
+            raise urllib.error.URLError(ssl.SSLCertVerificationError("bad cert"))
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+    assert registry._download("https://example.invalid/registry.yaml") is None
+    assert len(opened) == 1
