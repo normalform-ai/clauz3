@@ -437,7 +437,13 @@ def refresh_in_background(cache_dir: Path) -> threading.Thread | None:
             _REFRESHING.release()
 
     thread = threading.Thread(target=refresh, name="registry-refresh", daemon=True)
-    thread.start()
+    try:
+        thread.start()
+    except RuntimeError:
+        # No thread to release the lock (an exhausted host): release it here,
+        # so a later look can try again.
+        _REFRESHING.release()
+        return None
     return thread
 
 

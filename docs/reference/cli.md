@@ -352,8 +352,8 @@ agent cannot override either in a tool call. Individual solver checks also keep
 their existing limits, clamped to the remaining CPU budget. Z3 measures those
 per-check limits in wall time, so a session proof stretches each one by the
 share of a core it has been getting (down to a fiftieth): on a busy host a check
-gets about the CPU time it would get on an idle one, and never more than the
-budget left. An unresolved obligation stops an interactive proof immediately
+gets about the CPU time it would get on an idle one; the worker's CPU watchdog
+still enforces the budget if the host frees up mid-check. An unresolved obligation stops an interactive proof immediately
 and is reported as unresolved, not disproved.
 `scripts/proof_load_benchmark.py` (and `just load-test`) proves a trivial
 program through the session worker with CPU burners on every core.

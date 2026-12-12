@@ -177,8 +177,10 @@ def solver_timeout_ms(default_ms: int) -> int:
     clamped to the CPU budget left. Z3 measures its timeout in wall time, so
     on a loaded host, where the proof gets only part of a core, the timeout is
     stretched by that share: the check gets about the same CPU time it would
-    get on an idle machine, never more than the budget left. A check that
-    still times out reports ``unknown``, which never counts as proved.
+    get on an idle machine, and no more than the budget left while the share
+    holds. If the host frees up mid-check, the worker's CPU watchdog is the
+    hard cap. A check that still times out reports ``unknown``, which never
+    counts as proved.
     """
     monitor = _CURRENT.get()
     if monitor is None:

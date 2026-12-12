@@ -641,6 +641,10 @@ def test_cache_used_after_a_failed_fetch_is_labelled_stale(
     assert main(["libraries", "home"]) == 0
     assert f"Registry: {stale}" in capsys.readouterr().out
     # The UI reads the cached copy without fetching, and says the same.
+    # (Its background refresh has its own test; here it would race the rest.)
+    monkeypatch.setattr(
+        "clauz3.libraries.workspace.refresh_in_background", lambda cache_dir: None
+    )
     workspace = WorkspaceLibraries(isolated_store, isolated_store / "ui", [])
     [entry] = [
         lib
@@ -752,3 +756,20 @@ def test_background_refresh_skips_local_and_disabled_registries(
     assert registry.refresh_in_background(isolated_store) is None
     monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "off")
     assert registry.refresh_in_background(isolated_store) is None
+
+
+def test_a_refresh_that_cannot_start_a_thread_can_be_retried(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+
+    def exhausted(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", exhausted)
+        assert registry.refresh_in_background(isolated_store) is None
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    thread = registry.refresh_in_background(isolated_store)
+    assert thread is not None
+    thread.join(5)
