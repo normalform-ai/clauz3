@@ -670,11 +670,16 @@ def test_a_resubmitted_request_is_waiting_again_not_expired(
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
         eventually(lambda: expired() is None)  # pending again
+        api.get("/ui/login", params={"key": "operator"}, follow_redirects=False)
+        api.get("/ui/rows", params={"shown": str(payload["request_id"])})
+        shown_at = await_record(api, payload["request_id"])["first_shown_at"]
         first_expiry = expires_at()
         # A second waiter for the same request, before the first runs out.
         second = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
         eventually(lambda: expires_at() != first_expiry)
-        assert first.result(timeout=30).status_code == 503
+        # The same card: when it was first shown carries over.
+        assert await_record(api, payload["request_id"])["first_shown_at"] == shown_at
+        assert first.result(timeout=30).json()["detail"]["shown_at"] == shown_at
         # The first wait ran out, but the second still waits on the same card.
         assert "expired_at" not in await_record(api, payload["request_id"])
         assert expired() is None

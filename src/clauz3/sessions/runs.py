@@ -28,6 +28,7 @@ from clauz3.approvals.client import (
     ApprovalExpiredError,
     ApprovalServiceError,
     configured_service_url,
+    request_shown,
 )
 from clauz3.auth.consent import CALLBACK_FD_ENV, CONSENT_URL, callback_socket
 from clauz3.auth.host import Handoff, linger
@@ -434,11 +435,12 @@ class Runs:
             return payload is not None and payload.get("status") == "pending"
 
         def shown(request_id: str) -> bool | None:
-            """Whether an approval page displayed the request; None if unknown."""
-            payload = service_record(request_id) if request_id else None
-            if payload is None or "expired_at" not in payload:
-                return None  # No answer, or a service that does not record it.
-            return payload.get("first_shown_at") is not None
+            """Whether an approval page displayed the request; None if unknown.
+
+            The worker's wait usually runs out first, while the service still
+            holds the request, so this reads the wait fields, not an expiry.
+            """
+            return request_shown(service_record(request_id) if request_id else None)
 
         async def poll_approval() -> None:
             while True:

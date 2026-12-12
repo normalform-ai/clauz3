@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import cast
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from clauz3.approvals.decisions import (
@@ -80,6 +81,44 @@ class ApprovalExpiredError(ApprovalServiceError):
             f"approval timed out after {_duration(waited_seconds)}{_SHOWN[shown]}; "
             "nothing ran. Resubmit the program when the approver is ready."
         )
+
+
+def request_shown(record: object) -> bool | None:
+    """Whether a service record says an approval page displayed the request.
+
+    ``None`` when the service does not track it (an older service), so the
+    message makes no claim either way.
+
+    >>> request_shown({"expires_at": 2.0, "first_shown_at": 1.0})
+    True
+    >>> request_shown({"expires_at": 2.0})
+    False
+    >>> request_shown({"status": "pending"}) is None
+    True
+    """
+    if not isinstance(record, dict) or "expires_at" not in record:
+        return None
+    return record.get("first_shown_at") is not None
+
+
+def _shown_so_far(
+    service_url: str, request_id: object, headers: Mapping[str, str]
+) -> bool | None:
+    """Ask the service whether a page has shown ``request_id``; None if unknown."""
+    if not isinstance(request_id, str) or not request_id:
+        return None
+    request = Request(
+        f"{service_url.rstrip('/')}/requests/{quote(request_id, safe='')}",
+        headers={k: v for k, v in headers.items() if k == "Authorization"},
+    )
+    try:
+        with urlopen(request, timeout=2) as response:
+            return request_shown(json.loads(response.read(2_000_001)))
+    except (OSError, ValueError):
+        # Only a diagnostic, after the wait already ran out: an unreachable
+        # service or a bad answer leaves it unknown. (URLError, HTTPError and
+        # timeouts are OSErrors.)
+        return None
 
 
 def expired_request_shown(detail: str) -> bool | None:
@@ -194,8 +233,13 @@ def submit_approval_request(
     except TimeoutError as exc:
         # The service accepted the request (a refused or unreachable
         # connection is a URLError above) and then sent no decision within
-        # ``timeout``: the human approval wait ran out on this side.
-        raise ApprovalExpiredError(time.monotonic() - started) from exc
+        # ``timeout``: the human approval wait ran out on this side. That is
+        # the usual case, as the service's own wait starts later (after it
+        # re-checks the proof), so ask it whether the card was shown.
+        raise ApprovalExpiredError(
+            time.monotonic() - started,
+            shown=_shown_so_far(service_url, payload.get("request_id"), headers),
+        ) from exc
 
     try:
         decision = parse_decision(response_payload.get("decision"))

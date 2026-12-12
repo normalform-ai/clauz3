@@ -718,12 +718,16 @@ def test_expired_approval_says_whether_the_request_was_shown(
     first_shown_at: float | None,
     phrase: str,
 ) -> None:
-    """The agent should not have to guess why nobody decided."""
+    """The agent should not have to guess why nobody decided.
+
+    With the default timeouts the worker gives up first, while the service
+    still holds the request: no expiry yet, only its wait fields.
+    """
     record = {
         "request_id": "clr_test",
         "status": "pending",
-        "expired_at": 1797049500.0,
-        "first_shown_at": first_shown_at,
+        "expires_at": 1797049500.0,
+        **({"first_shown_at": first_shown_at} if first_shown_at else {}),
     }
 
     class Answer(io.BytesIO):

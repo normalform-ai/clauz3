@@ -48,8 +48,9 @@ SCRIPT = r"""
     refreshing = true;
     try {
       // Tell the service which cards this page has on screen.
-      const onScreen = [...container.querySelectorAll('.request-card')]
-        .filter(c => !c.hidden).map(c => c.dataset.requestId);
+      const onScreen = document.hidden ? [] :
+        [...container.querySelectorAll('.request-card')]
+          .filter(c => !c.hidden).map(c => c.dataset.requestId);
       const response = await fetch(
         '/ui/rows?shown=' + encodeURIComponent(onScreen.join(',')),
         {cache: 'no-store'});
