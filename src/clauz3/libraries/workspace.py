@@ -36,8 +36,9 @@ from clauz3.sessions.catalogue import snapshot_catalogue
 from clauz3.settings import (
     SettingStatus,
     clear_setting,
-    find_setting,
+    declared_setting,
     library_statuses,
+    operator_domains,
     save_setting,
     setup_problem,
 )
@@ -161,10 +162,11 @@ class WorkspaceLibraries:
                 declarations[domain] = mock_declarations(self.project, [root])
         sources = self.sources()
         manifests = self.manifests()
-        # Only installed libraries' settings are shown and can be saved;
-        # every known manifest still decides which names are secret.
+        # Only operator-installed libraries' settings are shown and can be
+        # saved; every known manifest still decides which names are secret.
+        operator = operator_domains(self.project)
         settings = library_statuses(
-            {d: m for d, m in manifests.items() if d in installed},
+            {d: m for d, m in manifests.items() if d in operator},
             manifests.values(),
         )
         return {
@@ -304,9 +306,12 @@ class WorkspaceLibraries:
         Returns the domain's statuses, which never carry a secret's value.
         """
         manifests = self.manifests()
-        if domain not in manifests or domain not in self.installed():
-            raise ValueError("Install this library before entering its settings")
-        setting = find_setting(manifests[domain], domain, name)
+        if domain not in manifests or domain not in operator_domains(self.project):
+            raise ValueError(
+                "Install this library with clauz3 install (or the Libraries "
+                "page) before entering its settings"
+            )
+        setting = declared_setting(manifests, domain, name)
         if value is None:
             clear_setting(setting)
         else:

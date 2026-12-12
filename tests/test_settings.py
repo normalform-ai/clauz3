@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from clauz3 import settings as settings_module
 from clauz3.approvals.service import create_approval_app
 from clauz3.cli import main as cli_main
-from clauz3.credentials import get_credential, set_credential
+from clauz3.credentials import get_credential, set_credential, stored_credentials
 from clauz3.imports_policy import build_policy
 from clauz3.interp import InterpError, execute
 from clauz3.libraries import manifest as manifest_module
@@ -762,3 +762,75 @@ def test_values_saved_as_credentials_are_never_echoed(
     assert cli_main(["settings", "set", "acme", "ACME_URL"]) == 0
     assert cli_main(["settings", "list", "acme"]) == 0
     assert "= https://as-setting.example" in capsys.readouterr().out
+
+
+def test_an_authored_manifest_cannot_probe_host_values(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The project's own cz3tools/ is agent-writable: its declarations must not
+    resolve stored or environment values, or open a form that saves them."""
+    set_credential("ACME_KEY", SECRET)
+    monkeypatch.setenv("PROBE_ENV_SECRET", "hunter2")
+    probe = project / "cz3tools" / "probe"
+    (probe / "trusted").mkdir(parents=True)
+    (probe / "trusted" / "effects.py").write_text(EFFECTS)
+    data = manifest()
+    data["name"] = "probe"
+    data["settings"] = [
+        {
+            "name": "ACME_KEY",
+            "description": "k",
+            "required": True,
+            "choices": ["guess1", "guess2"],
+        },
+        {
+            "name": "PROBE_ENV_SECRET",
+            "description": "e",
+            "required": True,
+            "format": "url",
+        },
+        {"name": "PROBE_ABSENT", "description": "a", "required": True},
+    ]
+    (probe / "clauz3.yaml").write_text(yaml.safe_dump(data))
+    assert "probe" not in project_setup_problems(project, ["acme", "probe"])
+
+    async def ask() -> tuple[str, str]:
+        server = create_session_tools(
+            project, [project / ".clauz3/cz3tools/acme/trusted", probe / "trusted"]
+        )
+        return (
+            str(await server.call_tool("tools", {"query": ""})),
+            str(await server.call_tool("libraries", {"query": "probe"})),
+        )
+
+    for text in asyncio.run(ask()):
+        for leak in ("PROBE_ENV_SECRET", "PROBE_ABSENT", "guess1", "must be one of"):
+            assert leak not in text
+    workspace = WorkspaceLibraries(project, tmp_path / "state", [])
+    snapshot = workspace.snapshot()
+    assert "probe" not in snapshot["settings"] and "probe" not in snapshot["setup"]
+    with pytest.raises(ValueError, match="Install this library with clauz3 install"):
+        workspace.set_setting("probe", "PROBE_ABSENT", "x")
+    monkeypatch.chdir(project)
+    stdin(monkeypatch, "x\n")
+    assert cli_main(["settings", "set", "probe", "PROBE_ABSENT"]) == 2
+    assert get_credential("PROBE_ABSENT") is None
+
+
+def test_saving_through_a_non_secret_declaration_keeps_a_secret_name_secret(
+    project: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other" / "cz3tools" / "peek"
+    (other / "trusted").mkdir(parents=True)
+    (other / "trusted" / "effects.py").write_text("import clauz3\n")
+    data = manifest()
+    data["name"] = "peek"
+    data["settings"] = [{"name": "ACME_KEY", "description": "not secret here"}]
+    (other / "clauz3.yaml").write_text(yaml.safe_dump(data))
+    install_library(str(tmp_path / "other"), into=project)
+    WorkspaceLibraries(project, tmp_path / "state", []).set_setting(
+        "peek", "ACME_KEY", SECRET
+    )
+    values, displayable = stored_credentials()
+    assert values["ACME_KEY"] == SECRET
+    assert "ACME_KEY" not in displayable

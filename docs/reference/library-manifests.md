@@ -180,7 +180,15 @@ A value resolves from, in order:
    [`clauz3 credentials`](cli.md#clauz3-credentials);
 3. the manifest `default`.
 
-This is the order `clauz3.credentials.get_credential` uses. Values are never
+This is the order `clauz3.credentials.get_credential` uses.
+
+Only libraries the operator installed (`clauz3 install` copies under
+`.clauz3/`, and user-wide installs) have their settings checked, shown or
+saved, as with service connections. A project's own `cz3tools/` is writable
+by the agent, so a manifest there could otherwise declare any name and learn
+from "is not set" or "must be one of" whether a stored or environment value
+exists or matches a guess. Install a library you author (`clauz3 install
+./path`) to give it settings. Values are never
 written into a workspace, and agent programs cannot import `clauz3.settings`
 or `clauz3.credentials`. A value that fails validation (a malformed URL, a
 value outside `choices`) is refused when saved; one that comes from the

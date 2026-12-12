@@ -38,13 +38,14 @@ from clauz3.sessions.runs import BRIDGE_TOKEN_ENV, STATUS_FILE_ENV, Runs
 from clauz3.sessions.skills import SkillDocument
 from clauz3.settings import (
     manifest_problems,
+    operator_domains,
     project_setup_problems,
     setup_problems,
 )
 
 
 def files_digest(path: Path) -> str:
-    """A digest of a library's files that tolerates symbolic links.
+    """A fingerprint of a library's files that tolerates symbolic links.
 
     An authored layer may link files (the prover covers symlinked layers),
     so a link is recorded by its target path rather than refused, as
@@ -54,11 +55,15 @@ def files_digest(path: Path) -> str:
     for file in sorted(path.rglob("*")):
         if "__pycache__" in file.parts or file.suffix == ".pyc":
             continue
-        digest.update(str(file.relative_to(path)).encode() + b"\0")
+        # Names, sizes and modification times: cheap enough for every
+        # tools() call, and any install, update or edit changes them.
+        info = file.lstat()
+        digest.update(
+            f"{file.relative_to(path)}\0{info.st_mode}\0{info.st_size}\0"
+            f"{info.st_mtime_ns}\0".encode()
+        )
         if file.is_symlink():
             digest.update(b"link:" + os.readlink(file).encode() + b"\0")
-        elif file.is_file():
-            digest.update(file.read_bytes() + b"\0")
     return digest.hexdigest()
 
 
@@ -157,7 +162,14 @@ def create_session_tools(
         matches = [
             text for text in catalogue[view] if query.casefold() in text.casefold()
         ]
-        selected = {layer_location(root)[1]: root.parent for root in roots}
+        # Only operator-installed libraries: an authored manifest is the
+        # agent's to write, so its declarations must not query host values.
+        operator = operator_domains(cwd)
+        selected = {
+            domain: root.parent
+            for root in roots
+            if operator.get(domain := layer_location(root)[1]) == root.parent
+        }
         unavailable = setup_problems(selected)
         warning = (
             started.notice()

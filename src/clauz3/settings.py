@@ -30,7 +30,7 @@ default and validation) has one source, and an undeclared name is refused.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
@@ -41,7 +41,13 @@ from clauz3.credentials import (
     set_credential,
     stored_credentials,
 )
-from clauz3.libraries.layout import domain_path, layer_location
+from clauz3.libraries.discovery import global_library_root
+from clauz3.libraries.layout import (
+    TOOLS_PACKAGES,
+    layer_location,
+    project_dir,
+    trusted_dirs,
+)
 from clauz3.libraries.manifest import URL_PATTERN, ManifestError, read_manifest
 
 State = Literal["set", "missing", "unset", "invalid", "error"]
@@ -359,9 +365,42 @@ def manifest_problems(domains: dict[str, Path]) -> dict[str, str]:
     return _read_manifests(domains)[1]
 
 
+def operator_domains(project: Path) -> dict[str, Path]:
+    """Libraries the operator installed for ``project``, by domain.
+
+    That is ``clauz3 install`` copies (``<project>/.clauz3``) and user-wide
+    installs, as for service connections, never the project's own
+    ``cz3tools`` directory: the agent can write a manifest there, and a
+    declaration it controls must not resolve host values (``is not set`` /
+    ``must be one of`` would answer questions about them) or open a form
+    that saves into the host store.
+    """
+    found: dict[str, Path] = {}
+    for root in (global_library_root(), project_dir(project)):
+        for package in TOOLS_PACKAGES:
+            for trusted in trusted_dirs(root / package):
+                found[layer_location(trusted)[1]] = trusted.parent
+    return found
+
+
 def project_setup_problems(project: Path, domains: Iterable[str]) -> dict[str, str]:
-    """The installed ``domains`` of ``project`` that need setup, by domain."""
-    return setup_problems({domain: domain_path(project, domain) for domain in domains})
+    """The operator-installed ``domains`` of ``project`` that need setup."""
+    operator = operator_domains(project)
+    return setup_problems({d: operator[d] for d in domains if d in operator})
+
+
+def declared_setting(
+    manifests: Mapping[str, dict[str, Any] | None], library: str, name: str
+) -> Setting:
+    """``library``'s declaration of ``name``, secret if any manifest says so.
+
+    Saving and prompting follow the same rule as display, so a value is never
+    stored as displayable while another library calls its name secret.
+    """
+    setting = find_setting(manifests.get(library), library, name)
+    if setting.name in secret_names(manifests.values()):
+        return replace(setting, secret=True)
+    return setting
 
 
 def find_setting(manifest: dict[str, Any] | None, library: str, name: str) -> Setting:

@@ -6,7 +6,7 @@ import json
 import os
 import secrets
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -76,9 +76,10 @@ from clauz3.settings import (
     Setting,
     SettingError,
     clear_setting,
+    declared_setting,
     declared_settings,
-    find_setting,
     library_statuses,
+    operator_domains,
     project_setup_problems,
     save_setting,
 )
@@ -1310,7 +1311,7 @@ def _settings_list(args: argparse.Namespace) -> int:
     try:
         project = Path.cwd()
         manifests = _setting_manifests(project)
-        installed = installed_domains(project) & manifests.keys()
+        installed = operator_domains(project).keys() & manifests.keys()
         if args.library:
             _require_installed(args.library, installed)
             chosen = [args.library]
@@ -1348,7 +1349,7 @@ def _settings_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def _require_installed(library: str, installed: set[str]) -> None:
+def _require_installed(library: str, installed: Collection[str]) -> None:
     if library not in installed:
         raise SettingError(
             f"library {library} is not installed in this project "
@@ -1359,8 +1360,8 @@ def _require_installed(library: str, installed: set[str]) -> None:
 def _declared_setting(library: str, name: str) -> Setting:
     project = Path.cwd()
     manifests = _setting_manifests(project)
-    _require_installed(library, installed_domains(project) & manifests.keys())
-    return find_setting(manifests[library], library, name)
+    _require_installed(library, operator_domains(project).keys() & manifests.keys())
+    return declared_setting(manifests, library, name)
 
 
 def _settings_set(args: argparse.Namespace) -> int:
