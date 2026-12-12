@@ -61,7 +61,7 @@ differential-test:
 check:
     uv run ruff check .
     uv run ruff format --check .
-    MYPYPATH="src:{{example-roots}}:{{fixture-roots}}" uv run mypy src tests examples
+    MYPYPATH="src:src/clauz3/stdlib/auth:{{example-roots}}:{{fixture-roots}}" uv run mypy src tests examples
     uv run python -m clauz3.libraries.contract_schema --output docs/reference/contracts.linkml.json --check
     uv run python -c "from clauz3.libraries.manifest import main; main()"
 

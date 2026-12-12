@@ -217,6 +217,41 @@ A failed runtime operation can still indicate expired access, an unavailable
 service, or missing configuration. The manifest's `permissions` list describes
 provider permissions to arrange; it does not grant them or enforce proof scope.
 
+## Service auth
+
+A domain manifest can declare how its library connects to an account-backed
+service in an `auth` section: the provider kind (`oauth` with PKCE and
+optional dynamic client registration, or a pasted `token`), named scopes,
+and which trusted effects need which scope. The host runs consent, keeps the
+token outside every workspace, and gives trusted code a token at call time
+through `clauz3.auth.access_token(service, effect=...)`. Programs ask for
+access with the `connect` effect of `stdlib:auth`.
+
+```yaml
+auth:
+  service: notes
+  title: Notes
+  kind: oauth
+  oauth:
+    authorization_url: https://id.example.org/authorize
+    token_url: https://id.example.org/token
+    registration_url: https://id.example.org/register
+  scopes:
+    - {name: read, description: See your notes., provider_scopes: [notes.read]}
+    - {name: write, description: Add notes., provider_scopes: [notes.write], includes: [read]}
+  effects:
+    - {effect: list_notes, scope: read}
+    - {effect: add_note, scope: write}
+```
+
+The LinkML classes are `AuthDeclaration`, `OAuthProvider`, `TokenProvider`,
+`AuthScope`, `EffectScope` and the `AuthKind` enum. Package manifests cannot
+declare auth. See [Declare auth in a library](../how-to/declare-auth.md) and
+the [security model](../explanation/auth-security.md). Use `auth` rather
+than a `setup` step with `kind: authentication` for services the host can
+connect itself; setup steps remain for tools that manage their own login,
+such as gog.
+
 ## Registry, installed copies, and discovery
 
 `src/clauz3/library_registry.yaml` contains only a list of source references

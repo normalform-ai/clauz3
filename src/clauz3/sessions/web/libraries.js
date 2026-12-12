@@ -10,6 +10,9 @@
     mockDeclarations = {},
     problems = {},
     credentials = {},
+    connections = {},
+    focusConnect = null,
+    connectPoll = null,
     state = {},
     busy = false,
     filter = "all",
@@ -140,6 +143,181 @@
     }
     row.append(controlsRow);
     return row;
+  }
+  const docsLink = (url, label) => {
+    const link = text("a", label, "library-docs-link");
+    if (url && /^https?:\/\//.test(url)) {
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+    return link;
+  };
+  // While a consent flow is open in another tab, refresh until it ends.
+  function pollConnections() {
+    clearTimeout(connectPoll);
+    connectPoll = setTimeout(async () => {
+      await load();
+      if (Object.values(connections).some((c) => c.pending)) pollConnections();
+    }, 2000);
+  }
+  async function startConnect(info, scope, token) {
+    if (busy) return;
+    busy = true;
+    controls();
+    try {
+      const result = await post("connect", {
+        service: info.service,
+        scope,
+        ...(token === undefined ? {} : { token }),
+      });
+      if (result.url) {
+        // The consent page opens in a new tab; the link stays on the card in
+        // case the browser blocked the tab.
+        const opened = window.open(result.url, "_blank", "noopener");
+        connections[info.service] = { ...info, pending: true, url: result.url, opened: Boolean(opened) };
+        $("libraries-status").textContent = `${result.grant}: finish in the consent page.`;
+        pollConnections();
+      } else {
+        $("libraries-status").textContent =
+          result.status === "connected"
+            ? `Connected ${info.title} (${scope}).`
+            : `${info.title} did not accept that token.`;
+        await load();
+      }
+    } catch (error) {
+      $("libraries-status").textContent = error.message;
+    } finally {
+      busy = false;
+      controls();
+      render();
+    }
+  }
+  function connectionSection(manifest) {
+    const service = manifest.auth.service;
+    const info = connections[service] || {
+      service,
+      title: manifest.auth.title,
+      kind: manifest.auth.kind,
+      scopes: manifest.auth.scopes,
+      granted: [],
+      connected: false,
+      installed: false,
+      documentation: manifest.auth.documentation,
+    };
+    const section = text("section", "", "library-connection");
+    section.id = `connect-${service}`;
+    const header = text("div", "", "library-credential-header");
+    header.append(text("h3", `Connection: ${info.title}`));
+    header.append(
+      text(
+        "span",
+        info.connected
+          ? `Connected (${info.granted.join(", ")})`
+          : info.pending
+            ? "Waiting for consent…"
+            : "Not connected",
+        info.connected ? "profile-badge" : "library-meta",
+      ),
+    );
+    section.append(header);
+    const focus = focusConnect?.service === service ? focusConnect : null;
+    if (focus)
+      section.append(
+        text("p", `A program needs ${info.title} ${focus.scope} access.`, "library-problem"),
+      );
+    if (info.outcome === "denied")
+      section.append(text("p", "Access was not granted.", "library-meta"));
+    else if (info.outcome === "not_connected")
+      section.append(text("p", "The consent page was not finished in time.", "library-meta"));
+    else if (info.outcome?.startsWith("error: "))
+      section.append(text("p", info.outcome.slice(7), "library-problem"));
+    const choices = text("fieldset", "", "library-connect-scopes");
+    choices.append(text("legend", "Access to grant"));
+    const scopes = info.scopes || [];
+    const wanted =
+      focus?.scope ||
+      scopes.find((s) => !info.granted.includes(s.name))?.name ||
+      scopes[0]?.name;
+    for (const scope of scopes) {
+      const label = text("label", "", "library-connect-scope");
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = `scope-${service}`;
+      radio.value = scope.name;
+      radio.checked = scope.name === wanted;
+      const name = scope.includes?.length
+        ? `${scope.name} (includes ${scope.includes.join(", ")})`
+        : scope.name;
+      label.append(radio, text("strong", ` ${name}`), text("span", ` — ${scope.description}`));
+      choices.append(label);
+    }
+    section.append(choices);
+    const row = text("div", "", "library-credential-controls");
+    let tokenInput;
+    if (info.kind === "token") {
+      if (info.instructions) section.append(text("p", info.instructions, "library-setup-instructions"));
+      tokenInput = document.createElement("input");
+      tokenInput.type = "password";
+      tokenInput.placeholder = "Paste access token…";
+      tokenInput.setAttribute("aria-label", `Access token for ${info.title}`);
+      tokenInput.setAttribute("autocomplete", "off");
+      row.append(tokenInput);
+    }
+    const connect = text("button", info.connected ? "Change access" : "Connect", "primary");
+    connect.setAttribute("aria-label", `Connect ${info.title}`);
+    // A control that is not allowed stays visible, greyed out, with the reason.
+    const allowed = info.installed && !info.pending;
+    connect.disabled = busy || !allowed;
+    connect.addEventListener("click", () => {
+      const scope = choices.querySelector("input:checked")?.value;
+      if (!scope) return;
+      if (tokenInput && !tokenInput.value.trim()) {
+        $("libraries-status").textContent = "Paste the access token first.";
+        return;
+      }
+      startConnect(info, scope, tokenInput ? tokenInput.value : undefined);
+    });
+    row.append(connect);
+    if (info.connected) {
+      const disconnect = text("button", "Disconnect");
+      disconnect.setAttribute("aria-label", `Disconnect ${info.title}`);
+      disconnect.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        controls();
+        try {
+          const result = await post("disconnect", { service });
+          $("libraries-status").textContent = result.providerError
+            ? `Disconnected ${info.title} here, but the provider did not confirm revocation (${result.providerError}). Revoke access in its own settings too.`
+            : `Disconnected ${info.title}.`;
+          await load();
+        } catch (error) {
+          $("libraries-status").textContent = error.message;
+        } finally {
+          busy = false;
+          controls();
+        }
+      });
+      row.append(disconnect);
+    }
+    section.append(row);
+    if (!info.installed)
+      section.append(text("p", "Install this library to connect it.", "library-meta"));
+    if (info.pending && info.url) {
+      const consent = docsLink(info.url, "Open the consent page ↗");
+      section.append(consent);
+    }
+    section.append(
+      docsLink(info.documentation, "What connecting grants ↗"),
+      text(
+        "p",
+        "Clauz3 keeps the token outside the workspace; programs and the agent never see it.",
+        "library-meta",
+      ),
+    );
+    if (focus) setTimeout(() => section.scrollIntoView({ block: "center" }), 0);
+    return section;
   }
   function requirements(container, values, manifests = []) {
     const structured = manifests.filter(m => m.requirements);
@@ -295,6 +473,8 @@
       overview.append(text("summary", library.domains.length > 1 ? `About ${manifest.title}` : "About this library"), text("p", manifest.description, "library-overview-description"));
       card.append(overview);
     }
+    for (const manifest of library.manifests || [])
+      if (manifest.auth) card.append(connectionSection(manifest));
     requirements(card, library.requirements, library.manifests);
     const actions = text("div", "", "library-actions");
     if (isInstalled) {
@@ -460,6 +640,7 @@
       mockDeclarations = result.mockDeclarations || {};
       problems = result.problems || {};
       credentials = result.credentials || {};
+      connections = result.connections || {};
       selected = result.selected;
       renderChips();
       render();
@@ -676,6 +857,13 @@
     controls();
   });
   document.addEventListener("clauz3:libraries", load);
+  // A run that failed "not connected (scope)" offers this card, never a command.
+  document.addEventListener("clauz3:connect", (event) => {
+    focusConnect = event.detail;
+    filter = "all";
+    document.querySelector('.sidebar nav a[href="/ui/libraries"]')?.click();
+    render();
+  });
   document.addEventListener("clauz3:state", (event) => {
     const previous = state.conversationId + (state.libraries || []).join();
     state = event.detail;

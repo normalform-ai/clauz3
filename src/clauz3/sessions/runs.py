@@ -6,15 +6,18 @@ import math
 import os
 import shutil
 import signal
+import socket
 import sys
 import tempfile
+import threading
 import time
 import weakref
+import webbrowser
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from hashlib import sha256
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import urlopen
@@ -26,7 +29,14 @@ from clauz3.approvals.client import (
     ApprovalServiceError,
     configured_service_url,
 )
-from clauz3.diagnostics.proof import DEADLINE_EXCEEDED, HEARTBEAT
+from clauz3.auth.consent import CALLBACK_FD_ENV, CONSENT_URL, callback_socket
+from clauz3.auth.host import Handoff, linger
+from clauz3.diagnostics.proof import (
+    CONSENT_PENDING,
+    DEADLINE_EXCEEDED,
+    HEARTBEAT,
+    NOT_CONNECTED,
+)
 from clauz3.libraries.layout import expand_import_roots
 from clauz3.sessions.protected import (
     SNAPSHOT_ENV,
@@ -55,6 +65,9 @@ _WORKER_PHASES = {
     "executing",
     DEADLINE_EXCEEDED,
     HEARTBEAT,
+    NOT_CONNECTED,
+    CONSENT_PENDING,
+    CONSENT_URL,
 }
 
 
@@ -274,6 +287,11 @@ class Runs:
         read_fd, write_fd = os.pipe()
         gate_read, gate_write = os.pipe()
         lifetime_read, lifetime_write = os.pipe()
+        # The run's consent callbacks: the worker serves this socket, and if a
+        # flow is unfinished when the program returns, this bridge keeps
+        # serving it so late consent is stored without holding up the run.
+        callback = callback_socket()
+        handoffs: list[dict[str, Any]] = []
         notifications: asyncio.Queue[dict[str, object]] = asyncio.Queue(maxsize=1)
 
         def update(event: dict[str, object]) -> None:
@@ -318,6 +336,30 @@ class Runs:
                 phase = event.get("phase")
                 if phase not in _WORKER_PHASES:
                     raise ValueError("invalid worker progress phase")
+                if phase == CONSENT_URL:
+                    if not execution_started:
+                        raise ValueError("consent_url reported before execution")
+                    # The link admits a callback, so it is opened here and
+                    # never copied into the record the agent reads.
+                    open_consent(_consent_url(event))
+                    # Non-secret: what was asked, so the run card can say
+                    # consent is waiting in the browser. Never the link.
+                    grant = event.get("grant")
+                    if isinstance(grant, str):
+                        update({"consent": grant})
+                    continue
+                if phase == CONSENT_PENDING:
+                    if not execution_started:
+                        raise ValueError("consent_pending reported before execution")
+                    # Kept out of the record: the handoff holds the PKCE
+                    # verifier, and the record reaches the agent.
+                    handoffs.append(_handoff(event))
+                    continue
+                if phase == NOT_CONNECTED:
+                    if not execution_started:
+                        raise ValueError("not_connected reported before execution")
+                    update({"not_connected": _not_connected(event)})
+                    continue
                 if phase in {HEARTBEAT, DEADLINE_EXCEEDED}:
                     if finished_proving.is_set():
                         raise ValueError("proof deadline reported after the proof")
@@ -445,6 +487,7 @@ class Runs:
                 cwd=self.cwd,
                 env={
                     **os.environ,
+                    CALLBACK_FD_ENV: str(callback.fileno()),
                     **(
                         {
                             SNAPSHOT_ENV: self.protected_file,
@@ -454,7 +497,7 @@ class Runs:
                         else {}
                     ),
                 },
-                pass_fds=(write_fd, gate_read, lifetime_read),
+                pass_fds=(write_fd, gate_read, lifetime_read, callback.fileno()),
                 start_new_session=True,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -559,6 +602,14 @@ class Runs:
                     await task
             if transport is not None:
                 transport.close()
+            if handoffs:
+                threading.Thread(
+                    target=_linger,
+                    args=(callback, handoffs, list(self.roots)),
+                    daemon=True,
+                ).start()
+            else:
+                callback.close()
             for fd in (
                 read_fd,
                 write_fd,
@@ -569,6 +620,88 @@ class Runs:
             ):
                 if fd != -1:
                     os.close(fd)
+
+
+def open_consent(url: str) -> None:
+    """Open a run's consent page in the user's browser, from the bridge."""
+    webbrowser.open(url)
+
+
+def _consent_url(event: dict[str, object]) -> str:
+    """The consent page a worker asked the bridge to open.
+
+    >>> _consent_url({"url": "https://id.example/authorize?state=s"})
+    'https://id.example/authorize?state=s'
+    >>> _consent_url({"url": "http://localhostevil.example/a"})
+    Traceback (most recent call last):
+    ...
+    ValueError: invalid consent_url progress event
+    >>> _consent_url({"url": "http://evil.example/authorize"})
+    Traceback (most recent call last):
+    ...
+    ValueError: invalid consent_url progress event
+    >>> _consent_url({"url": "file:///etc/passwd"})
+    Traceback (most recent call last):
+    ...
+    ValueError: invalid consent_url progress event
+    """
+    url = event.get("url")
+    loopback = (
+        "http://127.0.0.1:",
+        "http://127.0.0.1/",
+        "http://localhost:",
+        "http://localhost/",
+    )
+    if not isinstance(url, str) or not url.startswith(("https://", *loopback)):
+        raise ValueError("invalid consent_url progress event")
+    return url
+
+
+def _handoff(event: dict[str, object]) -> dict[str, Any]:
+    """A consent flow the worker handed over, checked before it is trusted.
+
+    >>> _handoff({"handoff": {"service": "notes", "scope": "read",
+    ...     "state": "s", "grant": "g", "wanted": ["read"]}})["service"]
+    'notes'
+    """
+    detail = event.get("handoff")
+    if not isinstance(detail, dict):
+        raise ValueError("invalid consent_pending progress event")
+    Handoff.from_dict(detail)  # refuses unknown or missing fields
+    return detail
+
+
+def _linger(
+    callback: socket.socket, handoffs: list[dict[str, Any]], trusted: list[Path]
+) -> None:
+    """Finish handed-over consent on the bridge, after the run returned.
+
+    Services resolve only against the run's own trusted roots.
+    """
+    try:
+        results = linger(callback, handoffs, trusted)
+    except Exception as exc:
+        # A background thread: report, since nothing else would.
+        print(f"clauz3: late consent could not be finished: {exc}", file=sys.stderr)
+        return
+    for service, outcome in results:
+        print(f"clauz3: {service} consent: {outcome}", file=sys.stderr)
+
+
+def _not_connected(event: dict[str, object]) -> dict[str, str]:
+    """The service and scope a run needs, from the worker's progress event.
+
+    >>> _not_connected({"not_connected": {"error": "not_connected",
+    ...     "service": "notes", "scope": "read", "title": "Notes"}})["scope"]
+    'read'
+    """
+    detail = event.get("not_connected")
+    keys = ("error", "service", "scope", "title")
+    if not isinstance(detail, dict) or not all(
+        isinstance(detail.get(key), str) for key in keys
+    ):
+        raise ValueError("invalid not_connected progress event")
+    return {key: str(detail[key]) for key in keys}
 
 
 def _kill(process: asyncio.subprocess.Process) -> None:

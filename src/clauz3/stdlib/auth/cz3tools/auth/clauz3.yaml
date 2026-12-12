@@ -1,0 +1,14 @@
+schema_version: 1
+name: auth
+title: Service connections
+summary: >-
+  Let a program ask you to connect a service (read, or read and write),
+  with contracts on which service and which scope it may ask for.
+description: |
+  The connect(service, scope) effect asks you to grant a library's service a
+  named scope, through the provider's own consent page or a token page that
+  Clauz3 serves on this computer. It returns only "connected",
+  "not_connected" or "denied"; the token stays in Clauz3's credential store
+  and is never given to the program or written in the workspace. Contracts
+  can restrict which services and scopes a program may ask for.
+documentation: https://normalform-ai.github.io/clauz3/how-to/connect-service/

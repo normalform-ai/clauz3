@@ -1222,6 +1222,8 @@ enter the agent's environment, and no command prints them.
 clauz3 credentials set NAME [VALUE]
 clauz3 credentials list [--json]
 clauz3 credentials unset NAME
+clauz3 credentials connect SERVICE --scope SCOPE [--trusted-root DIR]
+clauz3 credentials revoke SERVICE
 ```
 
 | Subcommand | Description |
@@ -1229,6 +1231,13 @@ clauz3 credentials unset NAME
 | `set` | Save `NAME` (uppercase, such as `SLACK_BOT_TOKEN`). Without `VALUE` it prompts without echo, or reads standard input when piped, so the secret stays out of shell history. Surrounding whitespace is trimmed, and the value must be a single line of at most 16 kB. |
 | `list` | Show every stored credential and every credential declared by the libraries visible from the current directory, with its source: `environment`, `store`, `none`, or `error` when the store cannot be read. |
 | `unset` | Remove `NAME` from the store. Variables set in the environment are left alone. |
+| `connect` | Grant `SERVICE` the named scope: opens the provider's consent page, or Clauz3's token page, and waits for you. The service must be declared by a library installed with `clauz3 install` (in the project or user-wide), or by a library named with `--trusted-root`; a library in the project's own `cz3tools` is not used. |
+| `revoke` | Revoke a service connection made with the `connect` effect or the Libraries page: the tokens are revoked at the provider when the library declares a revocation endpoint, then removed from the keychain or token file. |
+
+`list` also shows each service connection (`notes: connected (read;
+keychain)`), and `--json` adds them under a `connections` key; token values
+are never printed. Connections are described in
+[Connect a service](../how-to/connect-service.md).
 
 A library reads a credential with `clauz3.credentials.get_credential(NAME)`,
 which checks the environment first and then the store. Agent programs cannot

@@ -65,6 +65,110 @@ classes:
       requirements:
         range: Requirements
         inlined: true
+      auth:
+        range: AuthDeclaration
+        inlined: true
+        description: How the library connects to its service. The host runs the consent flow and keeps the token; trusted code asks the host for a token at call time.
+  AuthDeclaration:
+    description: A library's connection to one external service, granted by the user through the connect effect or the Libraries page. Never contains tokens or client secrets.
+    attributes:
+      service:
+        required: true
+        pattern: '^[a-z][a-z0-9_-]*$'
+        description: The service name programs pass to connect(service, scope) and trusted code passes to clauz3.auth.access_token.
+      title:
+        required: true
+        pattern: '\S'
+        description: Human-facing service name shown on approval cards and the Libraries page.
+      kind:
+        range: AuthKind
+        required: true
+      documentation:
+        pattern: '^https?://[^\s]+$'
+        description: Public page explaining what connecting grants.
+      oauth:
+        range: OAuthProvider
+        inlined: true
+        description: Required when kind is oauth.
+      token:
+        range: TokenProvider
+        inlined: true
+        description: Required when kind is token.
+      scopes:
+        range: AuthScope
+        multivalued: true
+        inlined_as_list: true
+        required: true
+        minimum_cardinality: 1
+      effects:
+        range: EffectScope
+        multivalued: true
+        inlined_as_list: true
+        description: Which trusted effects need which scope. An effect not listed cannot get a token.
+  OAuthProvider:
+    description: An OAuth 2.0 authorization-code provider used as a public client with PKCE. No client secret is ever declared.
+    attributes:
+      authorization_url:
+        required: true
+        pattern: '^(https://[^\s]+|http://(localhost|127\.0\.0\.1)(:\d+)?(/[^\s]*)?)$'
+      token_url:
+        required: true
+        pattern: '^(https://[^\s]+|http://(localhost|127\.0\.0\.1)(:\d+)?(/[^\s]*)?)$'
+      revocation_url:
+        pattern: '^(https://[^\s]+|http://(localhost|127\.0\.0\.1)(:\d+)?(/[^\s]*)?)$'
+        description: RFC 7009 token revocation endpoint, used by clauz3 credentials revoke.
+      registration_url:
+        pattern: '^(https://[^\s]+|http://(localhost|127\.0\.0\.1)(:\d+)?(/[^\s]*)?)$'
+        description: RFC 7591 dynamic client registration endpoint, for providers (such as many MCP servers) that register clients on demand.
+      client_id:
+        pattern: '^\S+$'
+        description: A public client identifier registered in advance. Required unless registration_url is given. Not a secret.
+      resource:
+        pattern: '^(https://[^\s#]+|http://(localhost|127\.0\.0\.1)(:\d+)?(/[^\s#]*)?)$'
+        description: RFC 8707 resource indicator, sent on authorization, token exchange and refresh. MCP servers require it, set to the server's canonical URI (such as https://api.example.com/mcp). Omit for other providers.
+      pkce:
+        range: boolean
+        description: Send an S256 PKCE challenge. Defaults to true; set false only for providers that reject it.
+  TokenProvider:
+    description: A personal access token the user creates at the provider and pastes into the host's own form.
+    attributes:
+      instructions:
+        required: true
+        pattern: '\S'
+        description: How a person creates the token, shown beside the paste field.
+      documentation:
+        pattern: '^https?://[^\s]+$'
+        description: The provider page where the token is created.
+      validation_url:
+        pattern: '^(https://[^\s]+|http://(localhost|127\.0\.0\.1)(:\d+)?(/[^\s]*)?)$'
+        description: Checked with the token as a bearer credential before it is saved; a non-2xx answer refuses the token.
+  AuthScope:
+    attributes:
+      name:
+        required: true
+        pattern: '^[a-z][a-z0-9_-]*$'
+        description: The scope name used by connect(service, scope), such as read or write.
+      description:
+        required: true
+        pattern: '\S'
+        description: Plain words for what the scope grants, shown on the Connect card.
+      provider_scopes:
+        multivalued: true
+        pattern: '^\S+$'
+        description: OAuth scope strings requested from the provider for this scope.
+      includes:
+        multivalued: true
+        pattern: '^[a-z][a-z0-9_-]*$'
+        description: Other scope names this scope implies, such as write including read.
+  EffectScope:
+    attributes:
+      effect:
+        required: true
+        pattern: '^[A-Za-z_]\w*$'
+        description: A public trusted effect name in this library.
+      scope:
+        required: true
+        pattern: '^[a-z][a-z0-9_-]*$'
   Requirements:
     attributes:
       python:
@@ -122,6 +226,12 @@ classes:
         multivalued: true
         description: Public effect names that require this setup. Omit when it applies to the whole library.
 enums:
+  AuthKind:
+    permissible_values:
+      oauth:
+        description: OAuth 2.0 authorization code with PKCE, optionally with dynamic client registration.
+      token:
+        description: A personal access token the user pastes into the host's form.
   SetupKind:
     permissible_values:
       authentication:
