@@ -1,0 +1,17 @@
+# The notes library plus the bundled connect effect (stdlib:auth).
+trusted := "cz3tools/notes/trusted"
+auth := "../../src/clauz3/stdlib/auth/cz3tools/auth/trusted"
+roots := "--trusted-root " + trusted + " --trusted-root " + auth + " --import-root . --import-root ../../src/clauz3/stdlib/auth"
+# Proves each case in one process: *_pass.py must prove, *_fail.py must not.
+prove-cases := "uv run python -m clauz3._prove_cases " + roots
+
+test: lint cases manifest
+
+lint:
+    uv run clauz3 lint {{trusted}}/effects.py
+
+cases:
+    {{prove-cases}} cases/*_pass.py cases/*_fail.py
+
+manifest:
+    uv run python -c "from clauz3.libraries.manifest import main; main()" cz3tools/notes/clauz3.yaml

@@ -30,7 +30,8 @@ from clauz3.differential_inputs import ModelCase, ModelEffect, model_cases
 from clauz3.imports_policy import ImportPolicy, build_policy
 from clauz3.interp import DEFAULT_STEP_BUDGET, execute
 from clauz3.layer_state import selected_layer
-from clauz3.libraries.layout import TOOLS_PACKAGES
+from clauz3.libraries.layout import TOOLS_PACKAGES, trusted_dirs
+from clauz3.libraries.manifest import read_manifest
 from clauz3.policy import load_trusted_effects
 from clauz3.prover import ProofObservation, prove_text
 from clauz3.row import Row
@@ -568,11 +569,31 @@ def corpus_roots(case: Path) -> tuple[list[Path], list[Path]]:
             if "stdlib" in parent.parts
             else []
         )
-        imports = [parent, *siblings]
+        imports = [parent, *siblings, *_stdlib_dependencies(parent)]
         # Nested domains (cz3tools/google_workspace/gmail/trusted) follow the
         # runner's discovery rule, which matches `clauz3 install`.
         return imports, discover_trusted_roots(import_roots=imports)
     raise ValueError(f"no tools root for {case}")
+
+
+def _stdlib_dependencies(root: Path) -> list[Path]:
+    """Bundled libraries an example's manifests list under ``dependencies``.
+
+    ``examples/notes-service`` uses ``stdlib:auth``'s ``connect`` effect and
+    declares it, as an installed library would.
+    """
+    stdlib = Path(__file__).resolve().parent / "stdlib"
+    found: list[Path] = []
+    for pkg in TOOLS_PACKAGES:
+        tools = root / pkg
+        for trusted in trusted_dirs(tools):
+            domain = trusted.parent.relative_to(tools).as_posix()
+            manifest = read_manifest(trusted.parent, domain) or {}
+            for source in manifest.get("dependencies", []):
+                name = str(source).removeprefix("stdlib:")
+                if name != source and (stdlib / name) not in found:
+                    found.append(stdlib / name)
+    return found
 
 
 def check_path(path: Path, **options: Any) -> CaseReport:

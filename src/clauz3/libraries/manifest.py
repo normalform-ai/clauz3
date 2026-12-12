@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any, cast
 
 import yaml
-from jsonschema import Draft202012Validator, ValidationError
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import best_match
 from yaml.nodes import MappingNode
 from yaml.tokens import AliasToken
 
@@ -67,10 +68,14 @@ def _validator(kind: str) -> Draft202012Validator:
 def _parse(text: str, *, label: str, kind: str) -> dict[str, Any]:
     data = load_yaml(text, label)
     try:
-        _validator(kind).validate(data)
-    except (ValidationError, RecursionError) as exc:
-        detail = exc.message if isinstance(exc, ValidationError) else str(exc)
-        raise ManifestError(f"{label}: {detail}") from exc
+        # best_match descends into the optional (nullable) sections, so a bad
+        # auth URL is reported as that URL rather than as the whole section.
+        error = best_match(_validator(kind).iter_errors(data))
+    except RecursionError as exc:
+        raise ManifestError(f"{label}: {exc}") from exc
+    if error is not None:
+        where = "/".join(str(part) for part in error.absolute_path)
+        raise ManifestError(f"{label}: {where + ': ' if where else ''}{error.message}")
     data = cast(dict[str, Any], _without_nulls(data))
     setup = data.get("requirements", {}).get("setup", [])
     ids = [step["id"] for step in setup]
@@ -86,7 +91,63 @@ def parse_manifest(text: str, *, label: str, domain: str) -> dict[str, Any]:
     data = _parse(text, label=label, kind="library")
     if data["name"] != domain:
         raise ManifestError(f"{label}: name must match domain {domain!r}")
+    if "auth" in data:
+        check_auth(data["auth"], label=label)
     return data
+
+
+def check_auth(auth: dict[str, Any], *, label: str) -> None:
+    """Cross-field rules the JSON Schema cannot state.
+
+    >>> base = {"service": "notes", "title": "Notes", "kind": "token",
+    ...         "token": {"instructions": "Create a token."},
+    ...         "scopes": [{"name": "read", "description": "Read notes"}],
+    ...         "effects": [{"effect": "list_notes", "scope": "read"}]}
+    >>> check_auth(base, label="demo")
+    >>> check_auth({**base, "effects": [{"effect": "add", "scope": "write"}]},
+    ...            label="demo")
+    Traceback (most recent call last):
+    ...
+    clauz3.libraries.manifest.ManifestError: demo: auth effect 'add' needs \
+undeclared scope 'write'
+    """
+    kind = auth["kind"]
+    other = "token" if kind == "oauth" else "oauth"
+    if kind not in auth:
+        raise ManifestError(f"{label}: auth kind {kind} needs a {kind} section")
+    if other in auth:
+        raise ManifestError(f"{label}: auth kind {kind} must not have {other}")
+    if kind == "oauth":
+        oauth = auth["oauth"]
+        if "client_id" not in oauth and "registration_url" not in oauth:
+            raise ManifestError(
+                f"{label}: oauth needs a public client_id or a registration_url"
+            )
+    names = [scope["name"] for scope in auth["scopes"]]
+    if len(set(names)) != len(names):
+        raise ManifestError(f"{label}: auth scope names must be unique")
+    for scope in auth["scopes"]:
+        for included in scope.get("includes", []):
+            if included not in names or included == scope["name"]:
+                raise ManifestError(
+                    f"{label}: auth scope {scope['name']!r} includes "
+                    f"unknown scope {included!r}"
+                )
+        if kind == "oauth" and not scope.get("provider_scopes"):
+            # An empty request would be granted whatever the provider defaults
+            # to, which the Connect card could not describe.
+            raise ManifestError(
+                f"{label}: oauth scope {scope['name']!r} needs provider_scopes"
+            )
+    effects = [entry["effect"] for entry in auth.get("effects", [])]
+    if len(set(effects)) != len(effects):
+        raise ManifestError(f"{label}: auth effects must be listed once each")
+    for entry in auth.get("effects", []):
+        if entry["scope"] not in names:
+            raise ManifestError(
+                f"{label}: auth effect {entry['effect']!r} needs undeclared "
+                f"scope {entry['scope']!r}"
+            )
 
 
 def parse_package(text: str, *, label: str) -> dict[str, Any]:

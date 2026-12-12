@@ -24,6 +24,13 @@ LIBRARIES = sorted(path.parent.parent.name for path in STDLIB.glob("*/tests/case
 
 #: Why each ``_fail`` case fails, by library and case name.
 FAILS_BY: dict[str, dict[str, str]] = {
+    "auth": {
+        "connections_at_most_fail": "guarantee",
+        "connects_only_to_fail": "guarantee",
+        "grants_only_fail": "guarantee",
+        "no_connections_fail": "guarantee",
+        "scope_only_fail": "guarantee",
+    },
     "db": {
         "insert_limit_fail": "guarantee",
         "no_db_reads_fail": "guarantee",

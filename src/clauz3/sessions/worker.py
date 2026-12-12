@@ -20,6 +20,7 @@ import time
 
 # clauz3 itself loads before the guard; guard_imports checks every module
 # loaded so far as the guard would have.
+from clauz3.auth.consent import CALLBACK_FD_ENV
 from clauz3.cli import main
 from clauz3.diagnostics.proof import (
     DEADLINE_EXCEEDED,
@@ -98,6 +99,10 @@ def run() -> int:
         os.killpg(os.getpgrp(), signal.SIGKILL)
 
     threading.Thread(target=stop_on_disconnect, daemon=True).start()
+    # The bridge's consent callback socket must not leak into processes a
+    # trusted effect starts, where it could keep the port bound.
+    if callback := os.environ.get(CALLBACK_FD_ENV):
+        os.set_inheritable(int(callback), False)
     # Trusted effects may launch subprocesses during execution. Those children
     # must not keep the private progress channel open after the worker exits.
     os.set_inheritable(descriptor, False)

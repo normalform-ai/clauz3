@@ -56,9 +56,12 @@ nav:
     - Home automation: examples/home-automation.md
     - Cloud spend caps: examples/cloud.md
     - Out-of-office replies: examples/out-of-office.md
+    - Notes service (connect): examples/notes-service.md
   - How-to guides:
     - Defend against malicious repos: how-to/malware-repo-defense.md
     - Install trusted layers: how-to/install-layers.md
+    - Connect a service: how-to/connect-service.md
+    - Declare auth in a library: how-to/declare-auth.md
     - Publish trusted layers: how-to/publish-layers.md
     - Avoid vacuous proofs: how-to/vacuous-proofs.md
     - Run the approval service: how-to/approval-service.md
@@ -89,9 +92,11 @@ nav:
     - git: stdlib/git.md
     - gh: stdlib/gh.md
     - rsync: stdlib/rsync.md
+    - auth: stdlib/auth.md
   - Explanation:
     - How ClauZ3 compares: explanation/comparison.md
     - Concepts: explanation/concepts.md
+    - Service auth security model: explanation/auth-security.md
     - Background: explanation/background.md
     - Instructions and contracts: explanation/instructions-and-contracts.md
     - Cedar: explanation/cedar.md

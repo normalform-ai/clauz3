@@ -54,6 +54,7 @@ and `clauz3 test stdlib:<name>` does the same for a single tool.
 | `git` | Run local `git` subcommands and pushes with subcommand / location / push-target policies. | [git](../stdlib/git.md) |
 | `gh` | Run the GitHub CLI with verb / object / repository policies. | [gh](../stdlib/gh.md) |
 | `rsync` | Sync files with destination / source / no-delete policies. | [rsync](../stdlib/rsync.md) |
+| `auth` | The `connect(service, scope)` effect: ask the user to grant a library's service a scope, with service and scope contracts. | [auth](../stdlib/auth.md) |
 
 Each per-tool doc page renders the tool's `README.md` and inlines the
 trusted layer's source, so the doc tracks the code without a hand-maintained

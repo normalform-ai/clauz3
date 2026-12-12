@@ -603,3 +603,101 @@ def test_deadline_message_survives_a_host_without_load_average(
         assert "machine is likely overloaded." in result
 
     asyncio.run(inspect())
+
+
+def test_late_consent_is_finished_by_the_bridge_after_the_run_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: Callable[[str], None]
+) -> None:
+    """The run returns at once; the bridge serves the run's callback socket."""
+    from urllib.request import urlopen
+
+    import yaml
+
+    from clauz3.auth.mock import MockProvider
+    from clauz3.auth.store import GrantStore
+
+    monkeypatch.setenv("CLAUZ3_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CLAUZ3_AUTH_CONSENT_LINGER_SECONDS", "20")
+    with MockProvider() as provider:
+        trusted = tmp_path / "cz3tools/notes/trusted"
+        trusted.mkdir(parents=True)
+        (trusted.parent / "clauz3.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "name": "notes",
+                    "title": "Notes",
+                    "summary": "Notes.",
+                    "description": "Notes.",
+                    "auth": {
+                        "service": "notes",
+                        "title": "Notes",
+                        "kind": "oauth",
+                        "oauth": {
+                            "authorization_url": f"{provider.url}/authorize",
+                            "token_url": f"{provider.url}/token",
+                            "client_id": "mock-client",
+                        },
+                        "scopes": [
+                            {
+                                "name": "read",
+                                "description": "Read.",
+                                "provider_scopes": ["notes.read"],
+                            }
+                        ],
+                    },
+                }
+            )
+        )
+        worker(
+            "emit(phase='submitting_approval')\n"
+            "os.read(gate, 1)\n"
+            "emit(phase='executing')\n"
+            "from pathlib import Path\n"
+            "from clauz3.auth import host as h\n"
+            "from clauz3.auth.spec import specs_in\n"
+            "class Show(h.HostPresenter):\n"
+            "    def present(self, url, *, grant):\n"
+            "        Path('consent-url').write_text(url)\n"
+            "        emit(phase='consent_url', url=url, grant=grant)\n"
+            "h.configure(h.Host(presenter=Show(), timeout=0.1, linger=600))\n"
+            "spec = specs_in([Path('cz3tools')])['notes']\n"
+            "assert h.connect(spec, 'read') == 'not_connected'\n"
+            "handoffs, _ = h.hand_off_pending()\n"
+            "for handoff in handoffs:\n"
+            "    emit(phase='consent_pending', handoff=handoff)\n"
+        )
+
+        opened: list[str] = []
+        monkeypatch.setattr(module, "open_consent", opened.append)
+
+        async def run() -> str:
+            runs = Runs(tmp_path, [trusted])
+            return await asyncio.wait_for(runs.run("", ignore), 30)
+
+        result = asyncio.run(run())
+        assert "phase: completed" in result
+        # The card may say consent is waiting, in plain words, not the link.
+        assert '"consent": "Grant Notes read access"' in result
+        assert "verifier" not in result  # the handoff never reaches the record
+        url = (tmp_path / "consent-url").read_text()
+        assert opened == [url]  # the bridge opened it
+        assert url not in result  # the secret link never reaches the record
+        assert GrantStore().get("notes") is None
+        # The user finishes on the provider's pages after the run returned.
+        urlopen((tmp_path / "consent-url").read_text(), timeout=10).read()
+        deadline = time.monotonic() + 10
+        while GrantStore().get("notes") is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        grant = GrantStore().get("notes")
+        assert grant is not None and grant.scopes == ("read",)
+
+
+def test_malformed_consent_handoff_is_refused() -> None:
+    with pytest.raises(ValueError, match="invalid consent_pending"):
+        module._handoff({"handoff": "nope"})
+
+
+def test_consent_url_must_be_http() -> None:
+    with pytest.raises(ValueError, match="invalid consent_url"):
+        module._consent_url({"url": "javascript:alert(1)"})

@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
 from clauz3.approvals.remote import REMOTE_SCOPE, RemoteControl
+from clauz3.auth.oauth import OAuthError
 from clauz3.credentials import (
     CredentialError,
     credential_status,
@@ -2219,10 +2220,29 @@ def install_chat(
                         raise CredentialError("Enter a credential value to save")
                     set_credential(name, value)
                 result = {"name": name, "status": credential_status(name)}
+            elif action == "connect":
+                token = payload.get("token")
+                result = await asyncio.to_thread(
+                    sessions.libraries.connect,
+                    str(payload.get("service", "")),
+                    str(payload.get("scope", "")),
+                    token if isinstance(token, str) else None,
+                )
+            elif action == "disconnect":
+                result = await asyncio.to_thread(
+                    sessions.libraries.disconnect, str(payload.get("service", ""))
+                )
             else:
                 raise HTTPException(404)
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
-        except (CredentialError, InstallError, SourceError, OSError, ValueError) as exc:
+        except (
+            CredentialError,
+            InstallError,
+            OAuthError,
+            SourceError,
+            OSError,
+            ValueError,
+        ) as exc:
             raise HTTPException(400, str(exc)) from exc
         finally:
             sessions.libraries.busy = False

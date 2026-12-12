@@ -19,6 +19,7 @@ from importlib.resources import as_file, files
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from shutil import copytree, ignore_patterns, rmtree
+from typing import Any
 
 import yaml
 
@@ -616,7 +617,46 @@ def _render_skill(domain: str, trusted_root: Path, location: str) -> str:
                         "`clauz3 credentials set <NAME>` or on the Libraries page)"
                     )
             lines.append("")
+        if auth := manifest.get("auth"):
+            lines.extend(_auth_lines(auth))
     return "\n".join(lines)
+
+
+def _auth_lines(auth: dict[str, Any]) -> list[str]:
+    """Agent-facing guidance for a library that connects to a service."""
+    service = auth["service"]
+    lines = [
+        f"## Connecting {auth['title']}",
+        "",
+        f"These effects need the user to grant {auth['title']} access. Ask for "
+        "it from a program with the `connect` effect of `stdlib:auth`:",
+        "",
+        f'`connect("{service}", "<scope>")` returns "connected", '
+        '"not_connected" or "denied", never a token. State a guarantee such as '
+        f'`grants_only("{service}", "read")` so the approval card says exactly '
+        "what is asked. Ask for the narrowest scope the task needs.",
+        "",
+        "Scopes:",
+    ]
+    for scope in auth["scopes"]:
+        includes = scope.get("includes", [])
+        extra = f" (includes {', '.join(includes)})" if includes else ""
+        lines.append(f"- `{scope['name']}`{extra}: {scope['description']}")
+    if auth.get("effects"):
+        lines.extend(["", "Effects and the scope each needs:"])
+        lines.extend(
+            f"- `{entry['effect']}`: `{entry['scope']}`" for entry in auth["effects"]
+        )
+    lines.extend(
+        [
+            "",
+            "An effect run without its scope fails with `not connected (<scope>)`; "
+            "the user can then press Connect on the Libraries page. Never ask the "
+            "user to run a shell command or paste a token into chat.",
+            "",
+        ]
+    )
+    return lines
 
 
 def _api_lines(entries: list[_ApiEntry]) -> list[str]:

@@ -50,6 +50,7 @@ from clauz3.credentials import (
     set_credential,
     validate_credential_name,
 )
+from clauz3.diagnostics import proof as proof_diagnostics
 from clauz3.diagnostics.proof import ProofDeadlineExceeded
 from clauz3.libraries.discovery import (
     format_libraries,
@@ -641,7 +642,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     cred_list = credentials_sub.add_parser(
         "list",
-        help="list configured and library-declared credentials (never shows values)",
+        help=(
+            "list credentials and service connections, configured or "
+            "library-declared (never shows values)"
+        ),
     )
     cred_list.add_argument(
         "--json", action="store_true", help="output JSON status metadata"
@@ -654,6 +658,35 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     cred_unset.add_argument("name", help="credential name to remove")
     cred_unset.set_defaults(handler=_credentials_unset)
+
+    cred_connect = credentials_sub.add_parser(
+        "connect",
+        help="connect a service a visible library declares, in your browser",
+        description=(
+            "Grant a service a scope declared in its library's manifest. "
+            "Opens the provider's consent page (or Clauz3's token page) and "
+            "waits for you; the token is kept in Clauz3's credential store."
+        ),
+    )
+    cred_connect.add_argument("service", help="service name, such as monarch")
+    cred_connect.add_argument(
+        "--scope", required=True, help="scope name, such as read or write"
+    )
+    _add_trusted_root_args(cred_connect)
+    cred_connect.set_defaults(handler=_credentials_connect)
+
+    cred_revoke = credentials_sub.add_parser(
+        "revoke",
+        help="revoke a connected service's token and forget the connection",
+        description=(
+            "Revoke a service connection made with the connect effect or the "
+            "Libraries page. The token is revoked at the provider when its "
+            "library declares a revocation endpoint, then removed from the "
+            "keychain or Clauz3's token file."
+        ),
+    )
+    cred_revoke.add_argument("service", help="service name, such as monarch")
+    cred_revoke.set_defaults(handler=_credentials_revoke)
     return parser
 
 
@@ -872,6 +905,49 @@ def _login_url(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    try:
+        return _run_program(args)
+    finally:
+        _finish_pending_consent()
+
+
+def _finish_pending_consent() -> None:
+    """Hand consent a program stopped waiting for to whoever outlives the run.
+
+    Under the session bridge, the worker gives each unfinished flow to the
+    bridge on its private progress channel and exits at once; the bridge
+    keeps the callback open and stores the grant if the user finishes. Run
+    from a plain terminal, nothing outlives the process, so it says how to
+    finish connecting later instead of holding the terminal.
+    """
+    host = sys.modules.get("clauz3.auth.host")
+    if host is None or not host.has_pending():
+        return
+    consent = sys.modules["clauz3.auth.consent"]
+    if consent.inherited_callback() and proof_diagnostics.active():
+        handoffs, finished = host.hand_off_pending()
+        for handoff in handoffs:
+            proof_diagnostics.phase(proof_diagnostics.CONSENT_PENDING, handoff=handoff)
+        for service, outcome in finished:
+            print(f"clauz3: {service} consent: {outcome}", file=sys.stderr)
+        if handoffs:
+            print(
+                "clauz3: you can still finish consent in the browser; Clauz3 "
+                "will save access when you do",
+                file=sys.stderr,
+            )
+        return
+    for flow in host.take_pending():
+        flow.cancel()
+        print(
+            f"clauz3: {flow.spec.title} was not connected in time. Connect it on "
+            "the Libraries page, or run: clauz3 credentials connect "
+            f"{flow.spec.service} --scope {flow.scope}",
+            file=sys.stderr,
+        )
+
+
+def _run_program(args: argparse.Namespace) -> int:
     effects: list[interp.Effect] = []
     try:
         source, source_name, import_roots = _read_run_program(
@@ -881,6 +957,10 @@ def _run(args: argparse.Namespace) -> int:
         trusted_roots = list(args.trusted_roots)
         if not trusted_roots:
             trusted_roots = discover_trusted_roots(import_roots=import_roots)
+        # connect and access_token resolve services only from these roots.
+        from clauz3.auth.host import trust_roots
+
+        trust_roots(trusted_roots)
         outcome = run_source(
             source,
             source_name=source_name,
@@ -939,6 +1019,7 @@ def _run(args: argparse.Namespace) -> int:
         if effects:
             _print_effects(effects)
         print(f"runtime error: {exc}", file=sys.stderr)
+        _print_not_connected(exc)
         return 1
 
     _print_proofs(outcome.proofs)
@@ -948,6 +1029,21 @@ def _run(args: argparse.Namespace) -> int:
     print(f"executed: {args.target}")
     _print_effects(outcome.effects)
     return 0
+
+
+def _print_not_connected(exc: Exception) -> None:
+    """Report a missing service grant on the worker's private progress channel.
+
+    The UI offers a Connect card only from the run record this builds, never
+    from program output, which an approved program could forge. Only a
+    trusted layer that asked :func:`clauz3.auth.access_token` raises this, so
+    the module is loaded already whenever it applies.
+    """
+    host = sys.modules.get("clauz3.auth.host")
+    if host is not None and isinstance(exc, host.NotConnectedError):
+        proof_diagnostics.phase(
+            proof_diagnostics.NOT_CONNECTED, not_connected=exc.to_dict()
+        )
 
 
 def _positive_int(text: str) -> int:
@@ -1095,24 +1191,36 @@ def _credentials_set(args: argparse.Namespace) -> int:
 
 
 def _credentials_list(args: argparse.Namespace) -> int:
+    # Imported here: the CLI's cold start must not load the auth host.
+    from clauz3.auth.host import connections
+
     try:
         records = library_records(Path.cwd())
+        manifests = [m for record in records for m in record.get("manifests", [])]
         declared = [
             cred
-            for record in records
-            for manifest in record.get("manifests", [])
+            for manifest in manifests
             for step in manifest.get("requirements", {}).get("setup", [])
             for cred in step.get("credentials", [])
         ]
         statuses = credential_statuses(declared)
+        services = connections(manifests)
     except (CredentialError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(statuses, indent=2))
+        print(json.dumps({**statuses, "connections": services}, indent=2))
         return 0
+    for service, connection in services.items():
+        granted = ", ".join(connection["granted"])
+        print(
+            f"{service}: connected ({granted}; {connection['backend']})"
+            if connection["connected"]
+            else f"{service}: not connected"
+        )
     if not statuses:
-        print(f"no credentials configured ({credentials_path()})")
+        if not services:
+            print(f"no credentials configured ({credentials_path()})")
         return 0
     for name, info in statuses.items():
         if info["configured"]:
@@ -1135,6 +1243,57 @@ def _credentials_unset(args: argparse.Namespace) -> int:
         print(f"removed credential {args.name}")
     else:
         print(f"credential {args.name} was not stored")
+    return 0
+
+
+def _credentials_connect(args: argparse.Namespace) -> int:
+    from clauz3.auth.host import connect
+    from clauz3.auth.oauth import OAuthError
+    from clauz3.auth.spec import AuthError, installed_specs, specs_for
+    from clauz3.auth.store import StoreError
+
+    try:
+        # Installed libraries, or the trusted roots named explicitly; never
+        # the project's own cz3tools, which the agent can write.
+        specs = (
+            specs_for(args.trusted_roots)
+            if args.trusted_roots
+            else installed_specs(Path.cwd())
+        )
+        if args.service not in specs:
+            raise AuthError(
+                f"no installed library declares the service {args.service!r}; "
+                "install it with clauz3 install, or name its --trusted-root"
+            )
+        status = connect(specs[args.service], args.scope)
+    except (AuthError, OAuthError, StoreError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"{args.service}: {status}")
+    return 0 if status == "connected" else 1
+
+
+def _credentials_revoke(args: argparse.Namespace) -> int:
+    from clauz3.auth.host import revoke
+    from clauz3.auth.oauth import OAuthError
+    from clauz3.auth.store import StoreError
+
+    try:
+        result = revoke(args.service)
+    except (OAuthError, StoreError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not result.removed:
+        print(f"{args.service} was not connected")
+        return 0
+    print(f"revoked {args.service}")
+    if result.provider_error is not None:
+        print(
+            f"warning: the provider did not confirm revocation "
+            f"({result.provider_error}); revoke access in its own settings too",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

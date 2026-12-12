@@ -34,6 +34,14 @@ class Monitor:
 DEADLINE_EXCEEDED = "deadline_exceeded"
 #: Progress-only worker event carrying the CPU time used so far.
 HEARTBEAT = "heartbeat"
+#: Progress-only worker event: an effect needed a service scope the user has
+#: not granted. Sent on the private progress channel, never program output,
+#: so a program cannot forge the Connect card it drives.
+NOT_CONNECTED = "not_connected"
+#: Progress-only worker event: a consent flow the program stopped waiting
+#: for, handed to the session bridge to finish after the worker exits.
+#: Carries the PKCE verifier, so the bridge never copies it into the record.
+CONSENT_PENDING = "consent_pending"
 
 _CURRENT: ContextVar[Monitor | None] = ContextVar("proof_monitor", default=None)
 _CALL: ContextVar[dict[str, object] | None] = ContextVar("proof_call", default=None)

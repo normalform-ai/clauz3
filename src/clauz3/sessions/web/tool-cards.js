@@ -107,6 +107,9 @@
       phase: record?.phase || header?.[2] || "",
       exitCode: record?.exit_code ?? (header ? Number(header[3]) : null),
       reason: record?.reason || "",
+      // From the supervisor's Status trailer, which the program cannot write.
+      notConnected: record?.not_connected ?? null,
+      consent: typeof record?.consent === "string" ? record.consent : "",
       // Signed receipts remain in Raw tool data; they overwhelm the readable log.
       text: text.replace(/^receipt=clz2\.[^\n]*(?:\n|$)/gm, "").trim(),
     };
@@ -304,6 +307,35 @@
           ),
     );
   }
+  // The run record's ``not_connected`` field, set by the supervisor from the
+  // worker's private progress channel (clauz3.auth.NotConnectedError). Program
+  // output is never read for it: an approved program could print anything.
+  function notConnected(run) {
+    const detail = run?.notConnected;
+    return object(detail) &&
+      typeof detail.service === "string" &&
+      typeof detail.scope === "string"
+      ? detail
+      : null;
+  }
+  function connectCard(needs) {
+    const card = node("section", "", "tool-section tool-connect");
+    const title = typeof needs.title === "string" ? needs.title : needs.service;
+    card.append(
+      node("p", `Not connected (${needs.scope}): ${title} needs ${needs.scope} access.`, "tool-prose"),
+    );
+    const button = node("button", `Connect ${title}`, "primary");
+    button.type = "button";
+    button.addEventListener("click", () =>
+      document.dispatchEvent(
+        new CustomEvent("clauz3:connect", {
+          detail: { service: needs.service, scope: needs.scope },
+        }),
+      ),
+    );
+    card.append(button);
+    return card;
+  }
   function render(item, data, unrestricted = false) {
     const view = model(data, unrestricted);
     item.summary.replaceChildren(node("span", view.title, "tool-title"));
@@ -330,6 +362,16 @@
         );
         item.body.append(facts);
         if (run.reason) item.body.append(node("p", run.reason, "tool-prose"));
+        if (run.consent)
+          item.body.append(
+            node(
+              "p",
+              `Consent was requested in your browser: ${run.consent}. If you did not finish it, use Connect on the Libraries page.`,
+              "tool-prose",
+            ),
+          );
+        const needs = notConnected(run);
+        if (needs) item.body.append(connectCard(needs));
         if (run.text)
           section(
             item.body,
@@ -396,5 +438,5 @@
       if (disclosures.has(title)) detail.open = disclosures.get(title);
     }
   }
-  globalThis.clauz3ToolCards = { model, catalogue, render };
+  globalThis.clauz3ToolCards = { model, catalogue, render, notConnected };
 })();

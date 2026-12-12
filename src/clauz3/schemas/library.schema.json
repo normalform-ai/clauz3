@@ -1,10 +1,169 @@
 {
-  "$comment": "LinkML source SHA256: 910e2234f71a27cf203f51626dfbe83305a8bc66a25cfa8ec27974f6e3db42de",
+  "$comment": "LinkML source SHA256: 1ee6786f28593d614a00e7dc248217aaf58613287e8ac4d62913ae11557355df",
   "$defs": {
+    "AuthDeclaration": {
+      "additionalProperties": false,
+      "description": "A library's connection to one external service, granted by the user through the connect effect or the Libraries page. Never contains tokens or client secrets.",
+      "properties": {
+        "documentation": {
+          "description": "Public page explaining what connecting grants.",
+          "pattern": "^https?://[^\\s]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effects": {
+          "description": "Which trusted effects need which scope. An effect not listed cannot get a token.",
+          "items": {
+            "$ref": "#/$defs/EffectScope"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/AuthKind"
+        },
+        "oauth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OAuthProvider"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Required when kind is oauth."
+        },
+        "scopes": {
+          "items": {
+            "$ref": "#/$defs/AuthScope"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "service": {
+          "description": "The service name programs pass to connect(service, scope) and trusted code passes to clauz3.auth.access_token.",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "type": "string"
+        },
+        "title": {
+          "description": "Human-facing service name shown on approval cards and the Libraries page.",
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "token": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenProvider"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Required when kind is token."
+        }
+      },
+      "required": [
+        "service",
+        "title",
+        "kind",
+        "scopes"
+      ],
+      "title": "AuthDeclaration",
+      "type": "object"
+    },
+    "AuthKind": {
+      "description": "",
+      "enum": [
+        "oauth",
+        "token"
+      ],
+      "title": "AuthKind",
+      "type": "string"
+    },
+    "AuthScope": {
+      "additionalProperties": false,
+      "description": "",
+      "properties": {
+        "description": {
+          "description": "Plain words for what the scope grants, shown on the Connect card.",
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includes": {
+          "description": "Other scope names this scope implies, such as write including read.",
+          "items": {
+            "pattern": "^[a-z][a-z0-9_-]*$",
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The scope name used by connect(service, scope), such as read or write.",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "type": "string"
+        },
+        "provider_scopes": {
+          "description": "OAuth scope strings requested from the provider for this scope.",
+          "items": {
+            "pattern": "^\\S+$",
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "title": "AuthScope",
+      "type": "object"
+    },
+    "EffectScope": {
+      "additionalProperties": false,
+      "description": "",
+      "properties": {
+        "effect": {
+          "description": "A public trusted effect name in this library.",
+          "pattern": "^[A-Za-z_]\\w*$",
+          "type": "string"
+        },
+        "scope": {
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "effect",
+        "scope"
+      ],
+      "title": "EffectScope",
+      "type": "object"
+    },
     "LibraryManifest": {
       "additionalProperties": false,
       "description": "Library-owned, declarative documentation and prerequisites; never executable setup.",
       "properties": {
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuthDeclaration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the library connects to its service. The host runs the consent flow and keeps the token; trusted code asks the host for a token at call time."
+        },
         "dependencies": {
           "description": "Clauz3 source references installed before this library; not Python packages.",
           "items": {
@@ -67,6 +226,65 @@
         "description"
       ],
       "title": "LibraryManifest",
+      "type": "object"
+    },
+    "OAuthProvider": {
+      "additionalProperties": false,
+      "description": "An OAuth 2.0 authorization-code provider used as a public client with PKCE. No client secret is ever declared.",
+      "properties": {
+        "authorization_url": {
+          "pattern": "^(https://[^\\s]+|http://(localhost|127\\.0\\.0\\.1)(:\\d+)?(/[^\\s]*)?)$",
+          "type": "string"
+        },
+        "client_id": {
+          "description": "A public client identifier registered in advance. Required unless registration_url is given. Not a secret.",
+          "pattern": "^\\S+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pkce": {
+          "description": "Send an S256 PKCE challenge. Defaults to true; set false only for providers that reject it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "registration_url": {
+          "description": "RFC 7591 dynamic client registration endpoint, for providers (such as many MCP servers) that register clients on demand.",
+          "pattern": "^(https://[^\\s]+|http://(localhost|127\\.0\\.0\\.1)(:\\d+)?(/[^\\s]*)?)$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resource": {
+          "description": "RFC 8707 resource indicator, sent on authorization, token exchange and refresh. MCP servers require it, set to the server's canonical URI (such as https://api.example.com/mcp). Omit for other providers.",
+          "pattern": "^(https://[^\\s#]+|http://(localhost|127\\.0\\.0\\.1)(:\\d+)?(/[^\\s#]*)?)$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revocation_url": {
+          "description": "RFC 7009 token revocation endpoint, used by clauz3 credentials revoke.",
+          "pattern": "^(https://[^\\s]+|http://(localhost|127\\.0\\.0\\.1)(:\\d+)?(/[^\\s]*)?)$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token_url": {
+          "pattern": "^(https://[^\\s]+|http://(localhost|127\\.0\\.0\\.1)(:\\d+)?(/[^\\s]*)?)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "authorization_url",
+        "token_url"
+      ],
+      "title": "OAuthProvider",
       "type": "object"
     },
     "PackageManifest": {
@@ -238,6 +456,38 @@
       "title": "SetupRequirement",
       "type": "object"
     },
+    "TokenProvider": {
+      "additionalProperties": false,
+      "description": "A personal access token the user creates at the provider and pastes into the host's own form.",
+      "properties": {
+        "documentation": {
+          "description": "The provider page where the token is created.",
+          "pattern": "^https?://[^\\s]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instructions": {
+          "description": "How a person creates the token, shown beside the paste field.",
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "validation_url": {
+          "description": "Checked with the token as a bearer credential before it is saved; a non-2xx answer refuses the token.",
+          "pattern": "^(https://[^\\s]+|http://(localhost|127\\.0\\.0\\.1)(:\\d+)?(/[^\\s]*)?)$",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "instructions"
+      ],
+      "title": "TokenProvider",
+      "type": "object"
+    },
     "ToolRequirement": {
       "additionalProperties": false,
       "description": "",
@@ -279,6 +529,17 @@
   "description": "Library-owned, declarative documentation and prerequisites; never executable setup.",
   "metamodel_version": "1.12.0",
   "properties": {
+    "auth": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AuthDeclaration"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How the library connects to its service. The host runs the consent flow and keeps the token; trusted code asks the host for a token at call time."
+    },
     "dependencies": {
       "description": "Clauz3 source references installed before this library; not Python packages.",
       "items": {
