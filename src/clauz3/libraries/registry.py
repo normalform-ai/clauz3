@@ -334,8 +334,20 @@ def _cache_files(cache_dir: Path, url: str) -> tuple[Path, Path]:
     return cache_dir / f"registry-{key}.yaml", cache_dir / f"registry-{key}.failed"
 
 
+def _mtime(path: Path) -> float | None:
+    """When ``path`` was last written, or ``None`` if it does not exist.
+
+    A background refresh may remove the failed marker at any moment.
+    """
+    try:
+        return path.stat().st_mtime
+    except FileNotFoundError:
+        return None
+
+
 def _younger_than(path: Path, seconds: float) -> bool:
-    return path.is_file() and time.time() - path.stat().st_mtime < seconds
+    written = _mtime(path)
+    return written is not None and time.time() - written < seconds
 
 
 def registry_entries(
@@ -387,9 +399,7 @@ def registry_entries(
             return entries
         # The marker may be unwritable (a read-only store), so a fetch that
         # just failed says so itself.
-        refresh_failed = refresh_failed or (
-            failed.is_file() and failed.stat().st_mtime >= written
-        )
+        refresh_failed = refresh_failed or ((_mtime(failed) or 0.0) >= written)
         note = stale_note(age, refresh_failed=refresh_failed)
         return [
             replace(entry, accreditation=f"{entry.accreditation} ({note})")

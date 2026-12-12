@@ -816,3 +816,20 @@ def test_background_refresh_waits_even_when_no_marker_can_be_written(
     thread.join(5)
     assert registry.refresh_in_background(isolated_store) is None
     assert len(fetched) == 1
+
+
+def test_a_marker_removed_by_a_concurrent_refresh_reads_as_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = tmp_path / "registry-x.failed"
+    marker.touch()
+    real_stat = Path.stat
+
+    def vanished(self: Path, **kwargs: Any) -> os.stat_result:
+        if self == marker:
+            raise FileNotFoundError(self)
+        return real_stat(self, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", vanished)
+    assert registry._mtime(marker) is None
+    assert not registry._younger_than(marker, registry.RETRY_AFTER)
