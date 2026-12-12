@@ -2,11 +2,12 @@
 
 import hmac
 import json
+import math
 import secrets
 import socket
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from hashlib import sha256
 from html import escape
@@ -232,7 +233,12 @@ def create_approval_app(
 
     @app.get("/ui/approval-assets/{name}")
     def approval_asset(name: str) -> Response:
-        if name not in {"profile.js", "profile.css", "guarantees.js"}:
+        if name not in {
+            "profile.js",
+            "profile.css",
+            "guarantees.js",
+            "approval-wait.js",
+        }:
             raise HTTPException(404)
         return Response(
             (APPROVAL_WEB / name).read_text(),
@@ -351,6 +357,23 @@ def create_approval_app(
     # generation before verification and fails with 409 if the host changed
     # the asker meanwhile, so work is never attributed to a later turn.
     asker_generation = 0
+
+    def _mark_shown(request_ids: Iterable[str]) -> None:
+        """Note the first time an approval page showed each undecided request.
+
+        Called with ``condition`` held, by the pages a browser renders cards
+        from, so an expired request can say whether anyone could have seen it.
+        """
+        now = time.time()
+        for request_id in request_ids:
+            record = records[request_id]
+            if "approval" in record or "expired_at" in record:
+                continue
+            if "first_shown_at" in record:
+                continue
+            record["first_shown_at"] = now
+            if profile is not None and record.get("history_id"):
+                profile.shown(str(record["history_id"]), now)
 
     def _list_requests_internal() -> list[dict[str, object]]:
         with condition:
@@ -617,6 +640,7 @@ def create_approval_app(
 
             return HTMLResponse(render_workspace())
         with condition:
+            _mark_shown(order)
             return HTMLResponse(_render_index(records=records, order=order))
 
     @app.post("/api/asker")
@@ -803,6 +827,9 @@ def create_approval_app(
             record.pop("approval", None)
             record.pop("auto_decision", None)
             record.pop("asker", None)
+            # So is the timing of the wait and of what the approver saw.
+            for field in _WAIT_FIELDS:
+                record.pop(field, None)
             if request_asker is not None:
                 record["asker"] = dict(request_asker)
             record.pop("library_mock_declarations", None)
@@ -958,6 +985,10 @@ def create_approval_app(
                 if max_wait_seconds is None
                 else time.monotonic() + max_wait_seconds
             )
+            if max_wait_seconds is not None and "approval" not in records[request_id]:
+                # Wall-clock time, for the card's countdown in the browser.
+                records[request_id]["expires_at"] = time.time() + max_wait_seconds
+                records[request_id].pop("expired_at", None)
             while True:
                 if generation != workspace_generation:
                     raise HTTPException(409, "Workspace changed; request cancelled")
@@ -982,12 +1013,18 @@ def create_approval_app(
                     return dict(cast(dict[str, object], approval))
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
+                    expired, now = records[request_id], time.time()
+                    expired["expired_at"] = now
+                    if profile is not None and expired.get("history_id"):
+                        profile.expired(str(expired["history_id"]), now)
                     raise HTTPException(
                         status_code=503,
                         detail={
                             "error": APPROVAL_EXPIRED,
                             "message": "approval timed out awaiting a human decision",
                             "waited_seconds": max_wait_seconds,
+                            # None when no approval page ever showed the card.
+                            "shown_at": expired.get("first_shown_at"),
                         },
                     )
                 condition.wait(timeout=remaining)
@@ -1047,6 +1084,7 @@ def create_approval_app(
         if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         with condition:
+            _mark_shown(order)
             return HTMLResponse(_render_rows(records=records, order=order))
 
     @app.get("/ui/requests/{request_id}", response_class=HTMLResponse)
@@ -1058,13 +1096,10 @@ def create_approval_app(
         if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         with condition:
-            try:
-                record = dict(records[request_id])
-            except KeyError as exc:
-                raise HTTPException(
-                    status_code=404,
-                    detail="request not found",
-                ) from exc
+            if request_id not in records:
+                raise HTTPException(status_code=404, detail="request not found")
+            _mark_shown([request_id])
+            record = dict(records[request_id])
         return HTMLResponse(_render_request(record))
 
     return app
@@ -1337,6 +1372,7 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
       {_render_mock_declarations(record.get("library_mock_declarations"))}
       {_render_coverage(record.get("coverage"))}
       {_render_auto_decision(record.get("auto_decision"))}
+      {_render_wait(record, approval)}
       {_render_approval_block(approval=approval)}
       {_render_paused(record, approval)}{_render_remember(record, approval)}
       <details data-panel="source"><summary>Program source</summary>
@@ -1438,6 +1474,42 @@ def _render_auto_decision(value: object) -> str:
     return (
         "<p class='auto'>Decided automatically by policy rule "
         f"<code>{escape(rule)}</code>{detail}</p>"
+    )
+
+
+#: Service-owned timing of a request's wait; never taken from a submission.
+_WAIT_FIELDS = ("expires_at", "expired_at", "first_shown_at")
+
+
+def _time_left(seconds: float) -> str:
+    """Remaining wait as the card shows it (the page script keeps it current).
+
+    >>> _time_left(299.2), _time_left(61), _time_left(59.5), _time_left(0.4)
+    ('5 min', '2 min', '60 s', '1 s')
+    """
+    if seconds > 60:
+        return f"{math.ceil(seconds / 60)} min"
+    return f"{max(1, math.ceil(seconds))} s"
+
+
+def _render_wait(record: Mapping[str, object], approval: Mapping[str, object]) -> str:
+    """How long an undecided request still waits, or that its wait ran out."""
+    if approval:
+        return ""
+    if record.get("expired_at") is not None:
+        return (
+            '<p class="request-wait expired">Nobody decided in time; this '
+            "request has expired and nothing ran.</p>"
+        )
+    expires_at = record.get("expires_at")
+    if not isinstance(expires_at, (int, float)):
+        return ""
+    left = expires_at - time.time()
+    if left <= 0:
+        return '<p class="request-wait expired">Approval time has run out.</p>'
+    return (
+        f'<p class="request-wait" data-expires-at="{expires_at:.3f}">'
+        f"Waiting for a decision: {_time_left(left)} left</p>"
     )
 
 
@@ -1591,6 +1663,7 @@ def _page(title: str, body: str) -> str:
     <p>Review what the agent wants to do, then approve or reject.</p>
   </header>
   {body}
+  <script src="/ui/approval-assets/approval-wait.js" defer></script>
 </body>
 </html>
 """

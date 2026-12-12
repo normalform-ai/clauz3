@@ -14,6 +14,7 @@ from _pytest.capture import CaptureFixture
 from fastapi.testclient import TestClient
 
 from clauz3.approvals import client as appr
+from clauz3.approvals import service
 from clauz3.approvals.client import (
     APPROVAL_EXPIRED_EXIT,
     APPROVAL_SERVICE_ENV,
@@ -131,6 +132,14 @@ def test_cli_reports_expiry_with_its_own_exit_status(
     )
     assert code == APPROVAL_EXPIRED_EXIT
     err = capsys.readouterr().err
-    assert "approval expired: approval wasn't given within 1 second" in err
+    assert "approval expired: approval timed out after 1 second" in err
     assert "runtime error" not in err
     assert not (tmp_path / "cache/consumed-receipts.txt").exists()
+
+
+@pytest.mark.parametrize("module", [appr, service])
+def test_doctests(module: object) -> None:
+    import doctest
+
+    result = doctest.testmod(module)  # type: ignore[arg-type]
+    assert result.attempted and not result.failed

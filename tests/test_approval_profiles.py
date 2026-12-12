@@ -553,3 +553,84 @@ def test_authorized_manual_service_gets_verified_identity(layer: ApprovedLayer) 
     )
     assert api.post("/requests", json=request(layer)).status_code == 503
     assert "cz3tools.email.trusted.contracts.at_most" in api.get("/ui").text
+
+
+def test_an_expired_request_never_shown_is_recorded_as_such(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    api = client(store, layer)
+    payload = request(layer)
+    response = api.post("/requests", json=payload, headers=AGENT)
+    assert response.status_code == 503
+    assert response.json()["detail"]["shown_at"] is None
+    [event] = objects(store.snapshot()["history"])
+    assert event["decision"] is None
+    assert event["expired"] is not None
+    assert event["shown"] is None
+    record = api.get(f"/requests/{payload['request_id']}", headers=AGENT).json()
+    assert "first_shown_at" not in record and record["expired_at"]
+
+
+def test_a_shown_request_records_when_and_shows_its_remaining_time(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    api = TestClient(
+        create_approval_app(
+            profile=store,
+            authorized_layers=(layer,),
+            auth_token="agent",
+            decision_token="operator",
+            max_wait_seconds=1.5,
+        )
+    )
+    payload = request(layer)
+    # Timing fields belong to the service; a submission cannot preset them.
+    payload["first_shown_at"] = 1.0
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
+        path = f"/requests/{payload['request_id']}"
+        while api.get(path, headers=AGENT).status_code == 404:
+            pass
+        assert "first_shown_at" not in api.get(path, headers=AGENT).json()
+        api.get("/ui/login", params={"key": "operator"})
+        rows = api.get("/ui/rows").text
+        assert re.search(r'data-expires-at="[\d.]+">Waiting for a decision: \d s', rows)
+        shown_at = api.get(path, headers=AGENT).json()["first_shown_at"]
+        api.get("/ui/rows")  # A later view keeps the first time.
+        assert api.get(path, headers=AGENT).json()["first_shown_at"] == shown_at
+        response = waiting.result(timeout=10)
+    assert response.status_code == 503
+    assert response.json()["detail"]["shown_at"] == shown_at
+    [event] = objects(store.snapshot()["history"])
+    assert event["shown"] == shown_at
+    assert event["expired"] >= shown_at
+    detail = api.get(f"/ui/requests/{payload['request_id']}").text
+    assert "this request has expired and nothing ran" in detail
+
+
+def test_request_events_leave_the_history_table_as_older_builds_wrote_it(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    """Other clauz3 builds share this file and insert history rows by position."""
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    with closing(sqlite3.connect(store.path)) as db, db:
+        columns = [row[1] for row in db.execute("PRAGMA table_info(history)")]
+        db.execute(
+            "INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+            ("old", store.project, 1.0, None, None, "{}"),
+        )
+    assert columns == [
+        "id", "project", "created", "signature", "basis", "record", "decision",
+        "rule_id",
+    ]  # fmt: skip
+    store.shown("old", 2.0)
+    store.shown("old", 3.0)
+    store.expired("old", 4.0)
+    store.expired("not-this-project", 5.0)
+    [event] = objects(store.snapshot()["history"])
+    assert (event["shown"], event["expired"]) == (2.0, 4.0)
+    store.clear()
+    with closing(sqlite3.connect(store.path)) as db:
+        assert db.execute("SELECT count(*) FROM request_events").fetchone() == (0,)
