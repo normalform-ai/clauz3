@@ -683,3 +683,30 @@ def test_only_installed_libraries_settings_are_shown_or_saved(
     url = workspace.snapshot()["settings"]["acme"][0]
     assert (url["state"], url["source"]) == ("set", "environment")
     assert "value" not in url
+
+
+def test_agent_is_told_of_a_library_change_made_during_its_turn(
+    project: Path,
+) -> None:
+    """A library installed while the agent works is not in its tools until the
+    user continues; tools() and libraries() say so in that same turn."""
+    set_credential("ACME_URL", "https://acme.example/api")
+    root = project / ".clauz3/cz3tools/acme/trusted"
+
+    async def ask(server: Any, tool: str) -> str:
+        return str(await server.call_tool(tool, {"query": ""}))
+
+    server = create_session_tools(project, [root])
+    assert "Library change pending" not in asyncio.run(ask(server, "tools"))
+    install_library("stdlib:web_search", into=project)
+    (root / "effects.py").write_text(EFFECTS + "\n# edited\n")
+    for tool in ("tools", "libraries"):
+        text = asyncio.run(ask(server, tool))
+        assert (
+            "Library change pending: web_search was installed; acme's files "
+            "changed since this conversation started." in text
+        )
+        assert "pauses automatic approvals" in text
+        assert "do not ask them to install a library that is already installed" in (
+            text
+        )

@@ -16,6 +16,7 @@ import os
 import socket
 import threading
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -29,12 +30,74 @@ from clauz3.libraries.discovery import (
 )
 from clauz3.libraries.health import library_problems
 from clauz3.libraries.layout import layer_location
+from clauz3.libraries.workspace import tree_hash
 from clauz3.sessions.authoring import builtin_documents
 from clauz3.sessions.catalogue import snapshot_catalogue
 from clauz3.sessions.protected import Snapshot
 from clauz3.sessions.runs import BRIDGE_TOKEN_ENV, STATUS_FILE_ENV, Runs
 from clauz3.sessions.skills import SkillDocument
 from clauz3.settings import project_setup_problems, setup_problems
+
+
+@dataclass(frozen=True)
+class LibraryBaseline:
+    """The installed libraries and selected library files a session began with.
+
+    A library installed, updated or removed while the agent works does not
+    change this session's tools: it applies only when the user continues the
+    conversation with it, and adding libraries to a started conversation
+    pauses automatic approvals. Until then the agent must say so rather than,
+    say, ask the user to install a library they just installed.
+    """
+
+    cwd: Path
+    roots: tuple[Path, ...]
+    installed: frozenset[str]
+    files: tuple[str, ...]
+
+    @classmethod
+    def take(cls, cwd: Path, roots: list[Path]) -> "LibraryBaseline":
+        return cls(
+            cwd,
+            tuple(roots),
+            frozenset(installed_domains(cwd)),
+            tuple(tree_hash(root.parent) for root in roots),
+        )
+
+    def changes(self) -> list[str]:
+        """What differs from the baseline now, in words.
+
+        >>> base = LibraryBaseline(Path("/nowhere"), (), frozenset({"gone"}), ())
+        >>> base.changes()
+        ['gone was removed']
+        """
+        now = installed_domains(self.cwd)
+        selected = [layer_location(root)[1] for root in self.roots]
+        return [
+            *(f"{d} was installed" for d in sorted(now - self.installed)),
+            *(f"{d} was removed" for d in sorted(self.installed - now)),
+            *(
+                f"{domain}'s files changed"
+                for domain, root, files in zip(
+                    selected, self.roots, self.files, strict=True
+                )
+                if domain in now and tree_hash(root.parent) != files
+            ),
+        ]
+
+    def notice(self) -> str:
+        if not (changes := self.changes()):
+            return ""
+        return (
+            f"Library change pending: {'; '.join(changes)} since this "
+            "conversation started. This conversation's tools are unchanged "
+            "until the user continues with the change: in clauz3 ui, from the "
+            "libraries menu in the message box after this reply (adding a "
+            "library to a started conversation then pauses automatic "
+            "approvals, so each program asks for approval); in a terminal "
+            "session, by restarting it. Tell the user this; do not ask them to "
+            "install a library that is already installed.\n\n"
+        )
 
 
 def create_session_tools(
@@ -55,6 +118,9 @@ def create_session_tools(
     )
     # Freeze documentation before serving agent requests. No code is imported.
     catalogue = snapshot_catalogue(cwd, roots)
+    # What this conversation started with, to notice library changes made
+    # while it runs (they take effect only when the user continues).
+    started = LibraryBaseline.take(cwd, roots)
 
     @server.tool()
     def tools(query: str = "", view: Literal["api", "source"] = "api") -> str:
@@ -71,7 +137,7 @@ def create_session_tools(
         unavailable = setup_problems(
             {layer_location(root)[1]: root.parent for root in roots}
         )
-        warning = "".join(
+        warning = started.notice() + "".join(
             f"Unavailable until the user sets it up: {domain}: {reason} "
             "Its effects fail at run time until then; do not write programs "
             "that call them. Ask the user to set it up instead.\n\n"
@@ -100,7 +166,7 @@ def create_session_tools(
         or use clauz3 install and restart their terminal session.
         """
         domains = installed_domains(cwd)
-        return format_libraries(
+        return started.notice() + format_libraries(
             library_records(
                 cwd,
                 query,
