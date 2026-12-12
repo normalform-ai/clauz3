@@ -115,17 +115,16 @@ class AgentTheorem(deal_solver.Theorem):
         The grammar (:mod:`clauz3.guarantees`) makes every guarantee a single
         call to a ``@contract`` helper, so evaluation solves exactly one
         contract, whose structure says which part must also hold where the
-        run ends early.
+        run ends early. Anything else must hold on every path.
         """
         with spec.capture_contracts() as captured:
             value, _ = super().evaluate_guarantee(guarantee)
         if len(captured) != 1:
-            # Not reachable through the grammar. Refuse rather than fall back
-            # to the weaker, completion-only reading of the guarantee.
-            raise deal_solver.UnsupportedError(
-                f"guarantee solved {len(captured)} contracts, not exactly one; "
-                "cannot tell which part must hold on paths that stop early"
-            )
+            # Not reachable through the grammar, only by driving the theorem
+            # directly. Without one contract there is no structure to split,
+            # so require all of it on every path: the strongest reading, which
+            # can only fail spuriously, never prove what a weaker one would not.
+            return value, True
         part = captured[0].prefix_closed_part()
         if part is None:
             return value, False

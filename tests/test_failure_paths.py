@@ -686,23 +686,35 @@ def main() -> None:
     assert solver.check() == z3.unsat
 
 
-def test_a_guarantee_that_solves_no_contract_is_refused(
+def test_a_guarantee_that_solves_no_contract_must_hold_on_every_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No silent fallback to the completion-only reading.
+    """No silent fallback to the weaker, completion-only reading.
 
     The grammar makes every guarantee one ``@contract`` call, so this cannot
-    happen through a program; capture is disabled to stand in for a helper
-    that never reaches the contract solver.
+    happen through a program; capture is disabled to stand in for a guarantee
+    driven through the theorem directly. ``at_least(1)`` normally excuses a
+    path where a later call refuses (the control); without a contract to read
+    its structure from, the whole guarantee must hold on every path, so the
+    path that stops before the send fails it.
     """
+
+    body = """
+lookup_address()
+send_email("bob@example.com", "hello")
+"""
+    (tmp_path / "control").mkdir()
+    (tmp_path / "uncaptured").mkdir()
+    assert (
+        _prove(tmp_path / "control", body, "at_least(1)").proof.conclusion
+        is Conclusion.OK
+    )
 
     @contextmanager
     def capture_nothing() -> Iterator[list[spec.ContractSpec]]:
         yield []
 
     monkeypatch.setattr(spec, "capture_contracts", capture_nothing)
-    result = _prove(
-        tmp_path, 'send_email("bob@example.com", "x")', 'only(["bob@example.com"])'
-    )
-    assert result.proof.conclusion is Conclusion.SKIP
-    assert "not exactly one" in str(result.proof.error)
+    result = _prove(tmp_path / "uncaptured", body, "at_least(1)")
+    assert result.proof.conclusion is Conclusion.FAIL
+    assert result.proof.description == "guarantee"

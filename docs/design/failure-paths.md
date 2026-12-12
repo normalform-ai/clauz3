@@ -84,9 +84,10 @@ Obligations are then:
   that stop early with the effects so far.
 
 `AgentTheorem.evaluate_guarantee` finds $C$ by capturing the one contract the
-guarantee solves; the guarantee grammar makes it exactly one. If evaluation
-ever solved none or several, the proof is refused (`SKIP`) rather than
-falling back to the completion-only reading.
+guarantee solves; the guarantee grammar makes it exactly one. Only a theorem
+driven directly, below the grammar gate, can solve none or several. Then the
+whole guarantee must hold on every path, the strongest reading and the one
+`main` used, rather than the weaker completion-only one.
 
 ### Which contracts are checked on failure paths
 
