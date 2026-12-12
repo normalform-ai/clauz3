@@ -1,9 +1,10 @@
 """Contracts for the tennis example."""
 
-from cz3tools.tennis.trusted.effects import book, email
+from cz3tools.tennis.trusted.effects import book, email, free_slots
 
 from clauz3.spec import ContractSpec, contract, effect
 
+Slots = effect(free_slots)
 Book = effect(book)
 Email = effect(email)
 
