@@ -5,8 +5,8 @@ import sys
 import traceback
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
-from functools import partial
+from dataclasses import dataclass, field
+from functools import cached_property, partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -82,6 +82,12 @@ class ProofResult:
     name: str
     proof: deal_solver.Proof
     observation: ProofObservation | None = None
+    #: Guarantees that hold only of runs that complete, by expression
+    #: (``ast.unparse``): ``"completion"`` when none of the contract is
+    #: checked on a path that stops early, ``"partial"`` when only part is.
+    #: A guarantee checked on every path is left out. The approval card says
+    #: so (``clauz3.approvals.descriptions.SCOPE_NOTES``).
+    scopes: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -126,10 +132,15 @@ class AgentTheorem(deal_solver.Theorem):
             ),
         )
 
+    @cached_property
+    def scopes(self) -> dict[str, str]:
+        """Filled as guarantees are evaluated; see ``ProofResult.scopes``."""
+        return {}
+
     def evaluate_guarantee(
         self, guarantee: astroid.NodeNG
     ) -> tuple[Any, BoolSort | bool]:
-        """Check a guarantee's prefix-closed part on every path, too.
+        """Check a guarantee's safety part on every path, too.
 
         The grammar (:mod:`clauz3.guarantees`) makes every guarantee a single
         call to a ``@contract`` helper, so evaluation solves exactly one
@@ -144,7 +155,10 @@ class AgentTheorem(deal_solver.Theorem):
             # so require all of it on every path: the strongest reading, which
             # can only fail spuriously, never prove what a weaker one would not.
             return value, True
-        part = captured[0].prefix_closed_part()
+        part = captured[0].safety_part()
+        if part is not captured[0]:
+            text = ast.unparse(ast.parse(guarantee.as_string(), mode="eval"))
+            self.scopes[text] = "completion" if part is None else "partial"
         if part is None:
             return value, False
         if part is captured[0]:
@@ -622,7 +636,12 @@ def prove_text(
                     else None
                 )
                 results.append(
-                    ProofResult(name=theorem.name, proof=proof, observation=observation)
+                    ProofResult(
+                        name=theorem.name,
+                        proof=proof,
+                        observation=observation,
+                        scopes=dict(theorem.scopes),
+                    )
                 )
         return results
 

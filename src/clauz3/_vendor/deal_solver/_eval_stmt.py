@@ -420,9 +420,10 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
         # above), and a trusted call's refusal is never one. Each iteration's
         # refusal is its own proposition, so an iteration that refuses drops its
         # own later facts and givens; a model may also let other iterations
-        # refuse or not. The effects counted on such a path are a superset of a
-        # real prefix's, which is sound for the prefix-closed contracts checked
-        # there, and a completed run has no refusal at all.
+        # refuse or not. One of those models is the real prefix (the later
+        # iterations refuse at their first call), and an obligation must hold
+        # in every model, so the extra ones cost only completeness, for sums of
+        # either sign too. A completed run has no refusal at all.
         if exc.kind == RAISE:
             ctx.expected.add(reached.m_not(ctx=ctx))
         ctx.exceptions.add(exc._replace(cond=reached))

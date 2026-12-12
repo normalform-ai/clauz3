@@ -159,6 +159,10 @@ def _verified_basis(request: dict[str, object]) -> dict[str, object]:
         basis["contract_descriptions"] = contract_descriptions(
             source=source, target=target
         )
+        # Recorded by the proof above, which evaluated each contract.
+        basis["contract_scopes"] = {
+            text: scope for proof in proofs for text, scope in proof.scopes.items()
+        }
         # Reject code changed while snapshotting source.
         layer.profile_source_identity()
         return basis

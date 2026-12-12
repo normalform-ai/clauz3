@@ -346,15 +346,17 @@ class ContractSpec:
     def solve(self, *, ctx: Any) -> BoolSort:
         raise NotImplementedError
 
-    def prefix_closed_part(self) -> ContractSpec | None:
+    def safety_part(self) -> ContractSpec | None:
         """The part of this contract checked on every path, or None.
 
         A safety contract can be asked of the effects performed so far at any
         point of a run, so it is checked on every path, including one that ends
         in an exception or a refused trusted call. ``all``, ``empty``,
-        ``distinct`` and count bounds are also prefix-closed; a sum bound is a
-        running-total bound, whatever the signs of the contributions. The rest
-        is checked on runs that complete normally. ``self`` means the whole
+        ``distinct`` and count upper bounds are also prefix-closed; a sum upper
+        bound is a running-total bound, whatever the signs of the
+        contributions, and a sum lower bound applies on a path once a
+        contribution has lowered the total. The rest is checked on runs that
+        complete normally. ``self`` means the whole
         contract is checked on every path; the default, for contracts not
         known to be safety contracts, is None. See
         ``docs/design/failure-paths.md``.
@@ -385,8 +387,8 @@ class ConjunctionSpec(ContractSpec):
     def solve(self, *, ctx: Any) -> BoolSort:
         return and_expr(*(spec.solve(ctx=ctx) for spec in self.specs), ctx=ctx)
 
-    def prefix_closed_part(self) -> ContractSpec | None:
-        parts = [spec.prefix_closed_part() for spec in self.specs]
+    def safety_part(self) -> ContractSpec | None:
+        parts = [spec.safety_part() for spec in self.specs]
         if all(part is spec for part, spec in zip(parts, self.specs, strict=True)):
             return self
         kept = tuple(part for part in parts if part is not None)
@@ -398,7 +400,7 @@ class NoGuaranteesSpec(ContractSpec):
     def solve(self, *, ctx: Any) -> BoolSort:
         return types.bool.val(True, ctx=ctx)
 
-    def prefix_closed_part(self) -> ContractSpec | None:
+    def safety_part(self) -> ContractSpec | None:
         return self
 
 
@@ -565,7 +567,7 @@ class AllSpec(ContractSpec):
     predicate: LambdaSpec
     fact_filter: LambdaSpec | None = None
 
-    def prefix_closed_part(self) -> ContractSpec | None:
+    def safety_part(self) -> ContractSpec | None:
         return self
 
     def solve(self, *, ctx: Any) -> BoolSort:
@@ -587,7 +589,7 @@ class EmptySpec(ContractSpec):
     relation: Relation
     fact_filter: LambdaSpec | None = None
 
-    def prefix_closed_part(self) -> ContractSpec | None:
+    def safety_part(self) -> ContractSpec | None:
         return self
 
     def solve(self, *, ctx: Any) -> BoolSort:
@@ -606,7 +608,7 @@ class DistinctSpec(ContractSpec):
     key: LambdaSpec
     fact_filter: LambdaSpec | None = None
 
-    def prefix_closed_part(self) -> ContractSpec | None:
+    def safety_part(self) -> ContractSpec | None:
         return self
 
     def solve(self, *, ctx: Any) -> BoolSort:
@@ -1191,14 +1193,20 @@ class ComparisonSpec(ContractSpec):
         # universally quantified by the validity check).
         return types.bool(expr=z3.Implies(z3.And(*axioms), result.expr))
 
-    def prefix_closed_part(self) -> ContractSpec | None:
-        # An upper bound is required of the effects performed so far on every
-        # path, whatever the signs of the contributions: a run that stops
-        # after a charge and before its refund has spent the charge. A count
-        # only grows, so for it this is the same as the bound at the end.
-        if self.op not in ("<=", "<"):
+    def safety_part(self) -> ContractSpec | None:
+        # What decides it is whether stopping early can violate the bound
+        # through an effect that happened, not the operator. An upper bound
+        # can be crossed by any contribution, so it is required of the effects
+        # performed so far on every path, whatever their signs: a run that
+        # stops after a charge and before its refund has spent the charge. A
+        # lower bound is crossed by stopping early only through a negative
+        # contribution; otherwise the run merely fell short, which a lower
+        # bound excuses (``count() >= n``: a count never decreases).
+        if self.op in ("<=", "<"):
+            return self
+        if self.left.selector is None:
             return None
-        return self
+        return LowerBoundAfterDecreaseSpec(self)
 
     def _compare(self, left: ProxySort, right: Any, *, ctx: Any) -> BoolSort:
         if self.op == "<=":
@@ -1210,6 +1218,36 @@ class ComparisonSpec(ContractSpec):
         if self.op == ">":
             return left.m_gt(right, ctx=ctx)
         raise RuntimeError("unreachable")
+
+
+@dataclass(frozen=True)
+class LowerBoundAfterDecreaseSpec(ContractSpec):
+    """A sum lower bound, required on a path once a contribution has lowered the total.
+
+    ``Charge.sum(lambda c: 0 - c.amount) >= -50`` is a spending cap written
+    as a lower bound. On a path that stops early, the effects performed so
+    far must satisfy it as soon as one of them was negative: after
+    ``charge(-10); charge(100)`` a refusal leaves 90 spent. While every
+    contribution so far is non-negative, a total below the bound can only
+    come from stopping before the rest, which a lower bound excuses.
+    """
+
+    bound: ComparisonSpec
+
+    def solve(self, *, ctx: Any) -> BoolSort:
+        selector = self.bound.left.selector
+        assert selector is not None
+        zero = types.int.val(0, ctx=ctx)
+        clauses = []
+        for fact in self.bound.left.relation.facts(ctx):
+            cond = _fact_cond(fact=fact, predicate=self.bound.left.predicate, ctx=ctx)
+            contribution = selector.evaluate(row=fact.args, ctx=ctx)
+            clause = or_expr(
+                cond.m_not(ctx=ctx), contribution.m_ge(zero, ctx=ctx), ctx=ctx
+            )
+            clauses.append(_wrap_with_quantifiers(fact, clause, ctx=ctx))
+        never_decreased = and_expr(*clauses, ctx=ctx)
+        return or_expr(never_decreased, self.bound.solve(ctx=ctx), ctx=ctx)
 
 
 @dataclass(frozen=True)

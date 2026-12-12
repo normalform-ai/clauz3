@@ -82,6 +82,32 @@ def _strings(value: object) -> list[str]:
     return [str(item) for item in value] if isinstance(value, list) else []
 
 
+#: What a guarantee's scope means, shown under its sentence. A guarantee
+#: checked on every path, including one that stops early, has no note.
+SCOPE_NOTES = {
+    "completion": (
+        "Holds if the run completes. A run that stops early (a call refused, "
+        "a check failed) may end without it."
+    ),
+    "partial": (
+        "Part of this holds only if the run completes. The rest also holds "
+        "of a run that stops early, for what it did before it stopped."
+    ),
+}
+
+
+def scope_note(scopes: object, expression: object) -> str | None:
+    """The scope note for one guarantee, if the verified record has one.
+
+    >>> scope_note({"home.locked()": "completion"}, "home.locked()")[:27]
+    'Holds if the run completes.'
+    >>> scope_note({}, "emails.only([])") is None
+    True
+    """
+    scope = scopes.get(str(expression)) if isinstance(scopes, dict) else None
+    return SCOPE_NOTES.get(scope) if isinstance(scope, str) else None
+
+
 def render_guarantees(record: Mapping[str, object]) -> str:
     guarantees = record.get("guarantees")
     docs = record.get("contract_documentation")
@@ -90,6 +116,7 @@ def render_guarantees(record: Mapping[str, object]) -> str:
     descriptions = generated if isinstance(generated, dict) else {}
     identities = record.get("contract_identities")
     identities = identities if isinstance(identities, dict) else {}
+    scopes = record.get("contract_scopes")
     if not isinstance(guarantees, list) or not guarantees:
         return "<li>None declared.</li>"
     items = []
@@ -126,6 +153,8 @@ def render_guarantees(record: Mapping[str, object]) -> str:
             )
         if sentence:
             parts.append(f'<p class="contract-description">{escape(sentence)}</p>')
+        if (note := scope_note(scopes, original)) is not None:
+            parts.append(f'<p class="contract-scope">{escape(note)}</p>')
         if resolved:
             parts.append(
                 '<p class="contract-symbol">Resolved contract: <code>'
