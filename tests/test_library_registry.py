@@ -773,3 +773,16 @@ def test_a_refresh_that_cannot_start_a_thread_can_be_retried(
     thread = registry.refresh_in_background(isolated_store)
     assert thread is not None
     thread.join(5)
+
+
+def test_background_refresh_starts_no_thread_for_a_fresh_copy(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "https://example.invalid/registry.yaml")
+    monkeypatch.setattr(registry, "_download", lambda url: SHARED)
+    repository_sources()
+    assert registry.refresh_in_background(isolated_store / "catalog") is None
+    age_cache(isolated_store, registry.MAX_AGE + 1)
+    thread = registry.refresh_in_background(isolated_store / "catalog")
+    assert thread is not None
+    thread.join(5)

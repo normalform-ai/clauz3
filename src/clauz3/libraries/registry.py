@@ -328,6 +328,16 @@ def stale_note(age: float, *, refresh_failed: bool) -> str:
     )
 
 
+def _cache_files(cache_dir: Path, url: str) -> tuple[Path, Path]:
+    """The cached copy of the registry at ``url`` and its failed-fetch marker."""
+    key = sha256(url.encode()).hexdigest()[:16]
+    return cache_dir / f"registry-{key}.yaml", cache_dir / f"registry-{key}.failed"
+
+
+def _younger_than(path: Path, seconds: float) -> bool:
+    return path.is_file() and time.time() - path.stat().st_mtime < seconds
+
+
 def registry_entries(
     cache_dir: Path, *, fetch: bool = False
 ) -> list[RegistryEntry] | None:
@@ -354,9 +364,7 @@ def registry_entries(
         return parse_registry(path.read_text(encoding="utf-8"), str(path))
     if urlparse(url).scheme != "https":
         raise ManifestError(f"CLAUZ3_REGISTRY_URL must be https, file or a path: {url}")
-    key = sha256(url.encode()).hexdigest()[:16]
-    cache = cache_dir / f"registry-{key}.yaml"
-    failed = cache_dir / f"registry-{key}.failed"
+    cache, failed = _cache_files(cache_dir, url)
     now = time.time()
 
     def cached(*, refresh_failed: bool = False) -> list[RegistryEntry] | None:
@@ -427,6 +435,9 @@ def refresh_in_background(cache_dir: Path) -> threading.Thread | None:
     url = registry_url()
     if url is None or urlparse(url).scheme != "https":
         return None
+    cache, failed = _cache_files(cache_dir, url)
+    if _younger_than(cache, MAX_AGE) or _younger_than(failed, RETRY_AFTER):
+        return None  # Nothing to fetch yet; spare the thread.
     if not _REFRESHING.acquire(blocking=False):
         return None
 
