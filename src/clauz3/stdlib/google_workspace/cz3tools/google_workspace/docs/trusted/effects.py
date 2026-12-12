@@ -44,7 +44,7 @@ def _gog(*args: str, stdin: str = "") -> dict[str, object]:
         ["gog", "docs", *args],
         input=stdin,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=True,
     )
     payload = json.loads(completed.stdout)

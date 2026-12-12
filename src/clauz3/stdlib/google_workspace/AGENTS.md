@@ -113,7 +113,6 @@ from cz3tools.google_workspace.docs.trusted.effects import append_text, create_d
 @clauz3.guarantee(docs.only_new_docs())
 @clauz3.guarantee(docs.only_titles(["Test doc"]))
 @clauz3.guarantee(docs.docs_created_at_most(1))
-@clauz3.guarantee(docs.never_shares())
 def main() -> str:
     doc = create_doc("Test doc")
     append_text(doc, "Created by clauz3.\n")
@@ -129,15 +128,15 @@ docs.only_edit_docs(doc_ids)         # ... or existing docs with these IDs
 docs.no_edits()                      # no append_text or replace_text
 docs.docs_created_at_most(count)     # cap create_doc calls
 docs.only_titles(titles)             # exact created titles
-docs.titles_start_with(prefix)       # created titles start with prefix
-docs.no_text_contains(text)          # banned literal in appended or replaced text
-docs.never_shares()                  # library has no sharing tool (always true)
+docs.titles_start_with(prefix)       # created titles start with prefix (nonempty)
+docs.no_text_contains(text)          # banned literal in each append or replacement
 docs.no_guarantees()                 # explicit null contract
 ```
 
 A program cannot construct `Doc` itself; it is sealed so that `origin`
 proves where a document came from. There is no tool to share, move, copy,
-delete or change permissions on a document.
+delete or change permissions on a document, so no program can share one;
+there is no contract for it because there is nothing to restrict.
 
 ## Maintaining public documentation
 

@@ -5,10 +5,10 @@ forbids every ``Write`` (creating and editing), leaving reads. Edit policies
 read the edited document's sealed ``Doc`` row: ``only_new_docs()`` admits
 only documents ``create_doc`` made in this run, and ``only_edit_docs(ids)``
 also admits the existing documents the guarantee names. Title and count
-policies cover ``create_doc``. ``never_shares()`` records a property of the
-library, true of every program: no tool here can share a document or change
-its permissions. Each
-policy covers only this Docs library.
+policies cover ``create_doc``. There is no sharing contract because there is
+nothing to restrict: no tool here can share a document or change its
+permissions, which the manifest states and the tests pin. Each policy covers
+only this Docs library.
 """
 
 from cz3tools.google_workspace.docs.trusted.events import (
@@ -142,15 +142,21 @@ def only_titles(titles: list[str]) -> ContractSpec:
 def titles_start_with(prefix: str) -> ContractSpec:
     """Require every ``create_doc`` title to start with ``prefix``.
 
-    Matching is case-sensitive. An empty prefix adds no restriction. The rest
-    of the title is unconstrained; combine with ``only_titles`` for exact
-    titles.
+    Matching is case-sensitive. ``prefix`` must be nonempty: an empty one
+    would restrict nothing, so it is refused when the guarantee is built. The
+    rest of the title is unconstrained; combine with ``only_titles`` for
+    exact titles.
     """
+    if not prefix:
+        raise ValueError("titles_start_with needs a nonempty prefix")
     return Create.all(lambda e: e.title.startswith(prefix))
 
 
 @contract(
-    description="No text Google Docs tools write into a document contains {substring}."
+    description=(
+        "No single text that Google Docs tools append, and no replacement they "
+        "write, contains {substring}."
+    )
 )
 def no_text_contains(substring: str) -> ContractSpec:
     """Forbid the literal ``substring`` in any text written into a document.
@@ -158,8 +164,10 @@ def no_text_contains(substring: str) -> ContractSpec:
     Covers the ``text`` of every ``append_text`` call and the ``replacement``
     of every ``replace_text`` call, so a replacement cannot introduce what an
     append may not. Matching is case-sensitive on the original arguments and
-    excludes only this literal, not encoded variants. Titles are covered by
-    the title contracts, not this one.
+    excludes only this literal, not encoded variants. Each call is checked on
+    its own: a document still accumulates writes, so pieces written by
+    separate calls (``"CONFIDEN"`` then ``"TIAL"``) can together form the
+    literal. Titles are covered by the title contracts, not this one.
     """
     return ConjunctionSpec(
         (
@@ -167,24 +175,3 @@ def no_text_contains(substring: str) -> ContractSpec:
             Replace.all(lambda e: substring not in e.replacement),
         )
     )
-
-
-@contract(
-    description=(
-        "The Google Docs tools have no way to share a document or change who "
-        "can access it (a property of the library, not a check of this program)."
-    )
-)
-def never_shares() -> ContractSpec:
-    """Record that this library cannot share a document or change permissions.
-
-    This is a property of the library, not a proof obligation: it holds for
-    every program, so it constrains nothing and must not be used alone as a
-    permit rule's condition. It holds because none of the tools can share:
-    ``create_doc`` makes a document private to the account, and no tool
-    invokes gog's sharing, permission or Drive commands. Stating
-    it records the promise in the approval, and the library's tests pin the
-    tool set and the exact gog commands it runs. It covers this Docs library
-    only: a Drive or other library could still share files.
-    """
-    return core_no_guarantees()

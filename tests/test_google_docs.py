@@ -32,7 +32,7 @@ DOCS = LIBRARY / "cz3tools/google_workspace/docs/trusted"
 CASES = {
     "meeting_notes_pass": (
         Conclusion.OK,
-        "assertion, assertion, assertion, guarantee, guarantee, guarantee, guarantee",
+        "assertion, assertion, assertion, guarantee, guarantee, guarantee",
     ),
     "edit_existing_fail": (Conclusion.FAIL, "guarantee"),
     "one_per_attendee_fail": (Conclusion.FAIL, "guarantee"),

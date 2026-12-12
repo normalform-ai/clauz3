@@ -58,7 +58,8 @@ SCRIPT = """#!{python}
 import os, sys
 sys.path.insert(0, {here!r})
 from fake_gog import respond
-sys.exit(respond(sys.argv[1:], sys.stdin.read(), os.environ))
+sys.stdout.reconfigure(encoding="utf-8")
+sys.exit(respond(sys.argv[1:], sys.stdin.buffer.read().decode("utf-8"), os.environ))
 """
 
 
@@ -75,7 +76,7 @@ def install(directory: Path) -> Path:
 def respond(argv: list[str], stdin: str, environ: Mapping[str, str]) -> int:
     """Log one invocation and print its reply; the fake ``gog``'s main."""
     log = Path(environ["FAKE_GOG_LOG"])
-    with log.open("a") as handle:
+    with log.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"argv": argv, "stdin": stdin}) + "\n")
     if argv[:1] != ["docs"] or len(argv) < 2:
         print(f"fake gog: unexpected command {argv!r}", file=sys.stderr)
@@ -99,4 +100,4 @@ def calls(log: Path) -> list[dict[str, object]]:
     """Every logged invocation, in order."""
     if not log.exists():
         return []
-    return [json.loads(line) for line in log.read_text().splitlines()]
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]

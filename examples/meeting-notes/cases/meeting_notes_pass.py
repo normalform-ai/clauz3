@@ -2,7 +2,6 @@
 
 from cz3tools.google_workspace.docs.trusted.contracts import (
     docs_created_at_most,
-    never_shares,
     only_new_docs,
     titles_start_with,
 )
@@ -14,7 +13,6 @@ import clauz3
 @clauz3.guarantee(only_new_docs())
 @clauz3.guarantee(titles_start_with("Meeting notes: "))
 @clauz3.guarantee(docs_created_at_most(1))
-@clauz3.guarantee(never_shares())
 def main() -> str:
     doc = create_doc("Meeting notes: design review 2026-12-12")
     append_text(

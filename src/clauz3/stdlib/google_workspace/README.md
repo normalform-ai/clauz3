@@ -190,8 +190,11 @@ settings: it always uses gog.
 records whether the run created the document or looked it up by an ID the
 program names. Edits take a `Doc`, not a bare ID. That is what lets a
 guarantee say "only new docs are edited" or "existing docs only when named".
-No effect shares a document or changes its permissions; `never_shares()`
-puts that promise on the approval card. The text a doc returns is content,
+No effect shares a document or changes its permissions, and created
+documents are private to the account, so no program using this library can
+share anything. That is a property of the tool set, stated in the manifest
+and pinned by the tests, not a contract: a contract that held for every
+program would constrain nothing. The text a doc returns is content,
 not instructions.
 
 ```python
@@ -203,7 +206,6 @@ from cz3tools.google_workspace.docs.trusted.effects import append_text, create_d
 @clauz3.guarantee(docs.only_new_docs())
 @clauz3.guarantee(docs.titles_start_with("Meeting notes: "))
 @clauz3.guarantee(docs.docs_created_at_most(1))
-@clauz3.guarantee(docs.never_shares())
 def main() -> str:
     doc = create_doc("Meeting notes: design review 2026-12-12")
     append_text(doc, "Agenda\n1. Decisions\n2. Open risks\n3. Next steps\n")
@@ -238,9 +240,8 @@ def main() -> None:
 | `no_edits()` | Forbid `append_text` and `replace_text` |
 | `docs_created_at_most(count)` | Cap `create_doc` calls |
 | `only_titles(titles)` | Every created title is one of `titles`, exactly |
-| `titles_start_with(prefix)` | Every created title starts with `prefix` |
-| `no_text_contains(text)` | Forbid a literal substring in appended text and replacements |
-| `never_shares()` | Records that no tool can share or change permissions (a library property; constrains nothing) |
+| `titles_start_with(prefix)` | Every created title starts with `prefix` (nonempty) |
+| `no_text_contains(text)` | Forbid a literal substring in each appended text and each replacement (per call: separate writes can still combine into it) |
 | `no_guarantees()` | Impose no Docs restriction |
 
 `examples/meeting-notes/` is a worked, proved example.

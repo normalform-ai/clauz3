@@ -6,8 +6,9 @@ summary: Create new Google Docs, read docs, and append or replace text through g
 description: Create new documents in your Google Drive, read the text of a document you
   name, and append text to or replace text in a document this run created or one you
   name by ID. Reading never changes a document. Contracts can restrict titles, how many
-  documents are created, and which documents may be edited. This library cannot share
-  a document, change its permissions, move, copy or delete it.
+  documents are created, and which documents may be edited. This library has no tool
+  that shares a document, changes its permissions, or moves, copies or deletes it, so
+  no program using it can do any of these; created documents are private to the account.
 requirements:
   setup:
   - id: docs-oauth

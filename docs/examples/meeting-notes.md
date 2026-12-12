@@ -11,7 +11,7 @@ contract.
 
 {{ include_file("examples/meeting-notes/cases/meeting_notes_pass.py") }}
 
-It proves four guarantees:
+It proves three guarantees:
 
 - `only_new_docs()`: every edit targets a document `create_doc` made in this
   run. `Doc` is a sealed row whose `origin` only the trusted effects set, so
@@ -19,8 +19,11 @@ It proves four guarantees:
 - `titles_start_with("Meeting notes: ")`: the title follows the agreed
   pattern. `only_titles([...])` pins exact titles instead.
 - `docs_created_at_most(1)`: one document per run.
-- `never_shares()`: nothing is shared and no permission changes. The library
-  has no tool that could; the guarantee puts that on the approval card.
+
+Nothing is shared and no permission changes, whatever the program says: the
+library has no tool that could, which its manifest states and its tests pin.
+There is no contract for it, because one that holds for every program would
+constrain nothing.
 
 ## Refuted variants
 

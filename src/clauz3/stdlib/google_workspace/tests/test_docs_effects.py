@@ -8,6 +8,7 @@ doctests run here too.
 import ast
 import doctest
 import inspect
+import json
 import os
 import subprocess
 import sys
@@ -178,6 +179,23 @@ class EditTests(FakeGogTestCase):
         self.assertEqual(len(self.argvs()), 2)
 
 
+class EncodingTests(FakeGogTestCase):
+    def test_non_ascii_text_round_trips_as_utf8(self) -> None:
+        os.environ["FAKE_GOG_REPLIES"] = json.dumps(
+            {"create": {"file": {"id": "1x", "name": "Café notes ✓"}}}
+        )
+        # gog's I/O is UTF-8 whatever the locale says.
+        with patch.object(effects.subprocess, "run", wraps=subprocess.run) as run:
+            doc = effects.create_doc("Café notes ✓")
+            effects.append_text(doc, "Ünïcödé agenda — 議題\n")
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["encoding"], "utf-8")
+        self.assertEqual(doc.title, "Café notes ✓")
+        self.assertEqual(
+            fake_gog.calls(self.log)[1]["stdin"], "Ünïcödé agenda — 議題\n"
+        )
+
+
 class FakeGogShapeTests(FakeGogTestCase):
     def test_the_fake_refuses_an_unexpected_argument_shape(self) -> None:
         # The effects' argv is checked exactly, not merely by subcommand.
@@ -208,9 +226,11 @@ class NeverSharesTests(FakeGogTestCase):
         used = {argv[1] for argv in self.argvs()}  # type: ignore[index]
         self.assertEqual(used, ALLOWED_SUBCOMMANDS)
 
-    def test_never_shares_names_the_promise(self) -> None:
-        doc = contracts.never_shares.__doc__ or ""
-        self.assertIn("not a proof obligation", doc)
+    def test_the_manifest_states_the_property(self) -> None:
+        manifest = (
+            HERE.parent / "cz3tools/google_workspace/docs/clauz3.yaml"
+        ).read_text()
+        self.assertIn("no tool\n  that shares a document", manifest)
 
 
 class DescriptionTests(unittest.TestCase):
@@ -227,7 +247,6 @@ class DescriptionTests(unittest.TestCase):
             "only_titles": [["Meeting notes"]],
             "titles_start_with": ["Meeting notes "],
             "no_text_contains": ["secret"],
-            "never_shares": [],
         }
         public = {
             name
@@ -240,10 +259,14 @@ class DescriptionTests(unittest.TestCase):
                 result = describe_call(getattr(contracts, name), args=args, kwargs={})
                 self.assertIsNotNone(result)
 
-    def test_never_shares_says_so_on_the_approval_card(self) -> None:
-        result = describe_call(contracts.never_shares, args=[], kwargs={})
+    def test_an_empty_title_prefix_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "nonempty prefix"):
+            contracts.titles_start_with("")
+
+    def test_no_text_contains_says_it_is_per_call(self) -> None:
+        result = describe_call(contracts.no_text_contains, args=["x"], kwargs={})
         assert result is not None
-        self.assertIn("no way to share", str(result["text"]))
+        self.assertIn("No single text", str(result["text"]))
 
 
 if __name__ == "__main__":
