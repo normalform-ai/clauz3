@@ -40,7 +40,6 @@ from clauz3.approvals.receipts import (
     generate_keypair,
 )
 from clauz3.approvals.rules import compile_program, parse_rules, read_fact_files
-from clauz3.approvals.service import serve_approval_service
 from clauz3.config import ConfigError, configure_repo
 from clauz3.credentials import (
     CredentialError,
@@ -1357,6 +1356,10 @@ def _approval_service(args: argparse.Namespace) -> int:
         decision_token = (
             None if auth_token is None else _resolve_decision_token(auth_token)
         )
+        # Imported here: FastAPI is slow to import, and every proof worker
+        # imports this module.
+        from clauz3.approvals.service import serve_approval_service
+
         serve_approval_service(
             host=args.host,
             port=args.port,
