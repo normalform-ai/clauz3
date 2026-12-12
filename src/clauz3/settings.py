@@ -321,26 +321,42 @@ def setup_problem(statuses: list[SettingStatus]) -> str | None:
     return " ".join(problems) or None
 
 
-def setup_problems(domains: dict[str, Path]) -> dict[str, str]:
-    """Installed libraries that need setup before their effects can run.
+def _read_manifests(
+    domains: dict[str, Path],
+) -> tuple[dict[str, dict[str, Any] | None], dict[str, str]]:
+    """Each library's manifest, and why any cannot be read.
 
-    ``domains`` maps each library name to its installed directory (the one
-    holding ``clauz3.yaml`` and ``trusted/``).
+    A broken manifest is reported for its library, not raised: one library's
+    metadata must not stop the agent listing the others.
     """
     manifests: dict[str, dict[str, Any] | None] = {}
     unreadable: dict[str, str] = {}
     for domain, path in domains.items():
-        # A broken manifest is reported for its library, not raised: one
-        # library's metadata must not stop the agent listing the others.
         try:
             manifests[domain] = read_manifest(path, domain)
         except (ManifestError, OSError) as exc:
-            unreadable[domain] = f"its manifest cannot be read: {exc}"
-    return unreadable | {
+            unreadable[domain] = str(exc)
+    return manifests, unreadable
+
+
+def setup_problems(domains: dict[str, Path]) -> dict[str, str]:
+    """Installed libraries that need setup before their effects can run.
+
+    ``domains`` maps each library name to its installed directory (the one
+    holding ``clauz3.yaml`` and ``trusted/``). A library whose manifest cannot
+    be read is not listed (see :func:`manifest_problems`): its settings are
+    unknown, and its effects may not read any.
+    """
+    return {
         domain: problem
-        for domain, entries in library_statuses(manifests).items()
+        for domain, entries in library_statuses(_read_manifests(domains)[0]).items()
         if (problem := setup_problem(entries))
     }
+
+
+def manifest_problems(domains: dict[str, Path]) -> dict[str, str]:
+    """The libraries among ``domains`` whose manifest cannot be read, and why."""
+    return _read_manifests(domains)[1]
 
 
 def project_setup_problems(project: Path, domains: Iterable[str]) -> dict[str, str]:

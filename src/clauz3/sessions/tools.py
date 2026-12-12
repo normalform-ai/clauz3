@@ -36,7 +36,11 @@ from clauz3.sessions.catalogue import snapshot_catalogue
 from clauz3.sessions.protected import Snapshot
 from clauz3.sessions.runs import BRIDGE_TOKEN_ENV, STATUS_FILE_ENV, Runs
 from clauz3.sessions.skills import SkillDocument
-from clauz3.settings import project_setup_problems, setup_problems
+from clauz3.settings import (
+    manifest_problems,
+    project_setup_problems,
+    setup_problems,
+)
 
 
 def files_digest(path: Path) -> str:
@@ -153,14 +157,21 @@ def create_session_tools(
         matches = [
             text for text in catalogue[view] if query.casefold() in text.casefold()
         ]
-        unavailable = setup_problems(
-            {layer_location(root)[1]: root.parent for root in roots}
-        )
-        warning = started.notice() + "".join(
-            f"Unavailable until the user sets it up: {domain}: {reason} "
-            "Its effects fail at run time until then; do not write programs "
-            "that call them. Ask the user to set it up instead.\n\n"
-            for domain, reason in sorted(unavailable.items())
+        selected = {layer_location(root)[1]: root.parent for root in roots}
+        unavailable = setup_problems(selected)
+        warning = (
+            started.notice()
+            + "".join(
+                f"Warning: {domain}'s manifest cannot be read, so its settings "
+                f"cannot be checked: {reason}\n\n"
+                for domain, reason in sorted(manifest_problems(selected).items())
+            )
+            + "".join(
+                f"Unavailable until the user sets it up: {domain}: {reason} "
+                "Its effects fail at run time until then; do not write programs "
+                "that call them. Ask the user to set it up instead.\n\n"
+                for domain, reason in sorted(unavailable.items())
+            )
         )
         if not matches:
             return warning + "No installed tools match."

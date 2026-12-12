@@ -400,7 +400,8 @@ def installed_domains(project: Path) -> set[str]:
 
 def _domains(tools: Path) -> set[str]:
     return {
-        str(path.parent.relative_to(tools))
+        # POSIX, as manifests and layer_location name nested domains.
+        path.parent.relative_to(tools).as_posix()
         for path in tools.glob("**/trusted")
         if path.is_dir()
     }

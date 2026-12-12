@@ -604,15 +604,16 @@ def test_broken_manifest_is_reported_for_its_library_not_raised(
     manifest_path = project / ".clauz3/cz3tools/acme/clauz3.yaml"
     manifest_path.write_text("schema_version: 1\nname: acme\nunknown: field\n")
     root = project / ".clauz3/cz3tools/acme/trusted"
-    problems = project_setup_problems(project, ["acme"])
-    assert problems["acme"].startswith("its manifest cannot be read:")
+    # Its settings are unknown, so it is not claimed to need setup.
+    assert project_setup_problems(project, ["acme"]) == {}
 
     async def ask() -> str:
         server = create_session_tools(project, [root])
         return str(await server.call_tool("tools", {"query": "ping"}))
 
     listing = asyncio.run(ask())
-    assert "acme: its manifest cannot be read" in listing
+    assert "Warning: acme's manifest cannot be read, so its settings" in listing
+    assert "Unavailable" not in listing
     assert "ping(" in listing
 
 
