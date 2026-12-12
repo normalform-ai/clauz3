@@ -1003,11 +1003,14 @@ def create_approval_app(
                 waiting = records[request_id]
                 expires_at = time.time() + max_wait_seconds
                 waiting["expires_at"] = expires_at
-                waiting.pop("expired_at", None)
                 if profile is not None and waiting.get("history_id"):
-                    # A resubmission after expiry reuses the history row, and
-                    # it is waiting again.
-                    profile.unexpired(str(waiting["history_id"]))
+                    # A resubmission reuses the history row: it is waiting
+                    # again, and was shown only if its card carried over.
+                    shown_at = waiting.get("first_shown_at")
+                    profile.rewait(
+                        str(waiting["history_id"]),
+                        float(shown_at) if isinstance(shown_at, (int, float)) else None,
+                    )
             while True:
                 if generation != workspace_generation:
                     raise HTTPException(409, "Workspace changed; request cancelled")

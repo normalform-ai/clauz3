@@ -140,14 +140,20 @@ class ProfileStore:
         """Note that a request's wait ran out with nobody deciding."""
         self._event(event, "expired", at, replace=True)
 
-    def unexpired(self, event: str) -> None:
-        """Forget an expiry: the request was submitted again and is waiting."""
+    def rewait(self, event: str, shown: float | None) -> None:
+        """A new wait began for this request (a resubmission reuses its row).
+
+        It is no longer expired, and it was shown at ``shown``: carried over
+        from a wait still under way, or ``None`` when this wait starts unseen.
+        """
         with self._connection() as db:
             db.execute(
-                "DELETE FROM request_events WHERE kind='expired' AND history_id IN "
+                "DELETE FROM request_events WHERE history_id IN "
                 "(SELECT id FROM history WHERE id=? AND project=?)",
                 (event, self.project),
             )
+        if shown is not None:
+            self.shown(event, shown)
 
     def _event(self, event: str, kind: str, at: float, *, replace: bool) -> None:
         verb = "INSERT OR REPLACE" if replace else "INSERT OR IGNORE"

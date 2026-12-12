@@ -602,7 +602,7 @@ def test_only_requests_a_page_displays_count_as_shown(
     tmp_path: Path, layer: ApprovedLayer
 ) -> None:
     store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
-    api = waiting_client(store, layer, 8.0)
+    api = waiting_client(store, layer, 5.0)
     seen = request(layer)
     unseen = request(layer, SOURCE.replace('"hello"', '"another message"'))
     # Timing fields belong to the service; a submission cannot preset them.
@@ -655,7 +655,7 @@ def test_a_resubmitted_request_is_waiting_again_not_expired(
 ) -> None:
     """The expiry message says to resubmit; the history must then agree."""
     store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
-    api = waiting_client(store, layer, 8.0)
+    api = waiting_client(store, layer, 5.0)
     payload = request(layer)
 
     def expired() -> object:
@@ -676,8 +676,11 @@ def test_a_resubmitted_request_is_waiting_again_not_expired(
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(api.post, "/requests", json=payload, headers=AGENT)
         eventually(lambda: expired() is None)  # pending again
-        # Shown before it expired, but not during this new wait.
+        # Shown before it expired, but not during this new wait, and the
+        # history agrees with the service.
         assert "first_shown_at" not in await_record(api, payload["request_id"])
+        [event] = objects(store.snapshot()["history"])
+        assert event["shown"] is None
         api.get("/ui/rows", params={"shown": str(payload["request_id"])})
         shown_at = await_record(api, payload["request_id"])["first_shown_at"]
         first_expiry = expires_at()
@@ -692,7 +695,10 @@ def test_a_resubmitted_request_is_waiting_again_not_expired(
         assert expired() is None
         assert second.result(timeout=30).status_code == 503
     assert expired() is not None
-    assert "expired_at" in await_record(api, payload["request_id"])
+    final = await_record(api, payload["request_id"])
+    assert "expired_at" in final
+    [event] = objects(store.snapshot()["history"])
+    assert event["shown"] == final["first_shown_at"] == shown_at
 
 
 def test_request_events_leave_the_history_table_as_older_builds_wrote_it(
@@ -720,9 +726,9 @@ def test_request_events_leave_the_history_table_as_older_builds_wrote_it(
             ("theirs", other.project, 1.0, None, None, "{}"),
         )
     store.expired("theirs", 5.0)  # not this store's project: ignored
-    store.unexpired("theirs")
+    store.rewait("theirs", 5.0)
     other.expired("theirs", 6.0)
-    store.unexpired("theirs")  # nor can this store clear it
+    store.rewait("theirs", None)  # nor can this store clear it
     [event] = objects(store.snapshot()["history"])
     assert (event["shown"], event["expired"]) == (2.0, 4.0)
     [theirs] = objects(other.snapshot()["history"])
@@ -731,3 +737,27 @@ def test_request_events_leave_the_history_table_as_older_builds_wrote_it(
     with closing(sqlite3.connect(store.path)) as db:
         # Only the other project's event is left.
         assert db.execute("SELECT count(*) FROM request_events").fetchone() == (1,)
+
+
+def test_a_new_wait_resets_the_history_events(
+    tmp_path: Path, layer: ApprovedLayer
+) -> None:
+    """Shown, expired, resubmitted: unseen unless its card carried over."""
+    store = ProfileStore(tmp_path / "history.sqlite", project=layer.import_roots[0])
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute(
+            "INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+            ("row", store.project, 1.0, None, None, "{}"),
+        )
+
+    def events() -> tuple[object, object]:
+        [event] = objects(store.snapshot()["history"])
+        return event["shown"], event["expired"]
+
+    store.shown("row", 2.0)
+    store.expired("row", 3.0)
+    store.rewait("row", None)
+    assert events() == (None, None)
+    store.shown("row", 4.0)
+    store.rewait("row", 4.0)  # a second waiter on a card already shown
+    assert events() == (4.0, None)
