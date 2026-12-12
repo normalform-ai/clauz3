@@ -1,0 +1,158 @@
+% Grant reuse: a standing approval that other programs can safely inherit.
+%
+% A snippet for the manuscript (reviewer report v2, point 2), written in its
+% notation: the trace M and projection \Pi (def:trace, def:projection),
+% satisfaction (def:sat), grounding and the proof oracle pr_P (def:grounding,
+% def:oracle), the decision (def:decision), Theorem~\ref{thm:sound} and
+% Corollary~\ref{cor:permit}. It is meant to follow the worked example of
+% Section~\ref{sec:rules}, with the corollary placed after
+% Corollary~\ref{cor:permit} in Section~\ref{sec:rules-compile}. It uses the
+% manuscript's macros \code, \clauz and \mset, and its rules listing style.
+% The implementation is `within` in clauz3.approvals.rules and
+% clauz3.events.Complement; docs/design/rule-language.md, "Grants".
+
+\paragraph{Grants.}
+Corollary~\ref{cor:permit} says that a permitted program's trace satisfies
+the rule's conjunction, and nothing more. A card such as ``every email goes
+to Pat'' remains true of a program that also books a court: the booking is in
+the closed-world trace, but the email predicate says nothing about it. When a
+person approves one program, the card lists every effect it can reach. A
+permit rule, by contrast, approves every program that entails its conjunction,
+including programs its author never saw. The question it must answer is when a
+different program can safely inherit the approval. We answer it by pairing the
+constraint with an independently authorized set of action kinds.
+
+\begin{definition}[Grant]\label{def:grant}
+Fix a trusted layer $T$, and let $\mathit{Id}_T$ be its function identities. A
+\emph{grant} is a pair $(K,\varphi)$ of a finite set $K$ of relations without
+\texttt{where} filters, each an event class or an \code{effect(...)} relation,
+and a ground conjunction $\varphi$ of closed contracts. Write
+$\llbracket K\rrbracket$ for the union of the sets of classes its members
+denote (Definition~\ref{def:projection}). A call $(n,v)$ is \emph{within} $K$
+when
+\[
+ n\in\llbracket K\rrbracket
+ \quad\text{or}\quad
+ \bigl(\pi_n\neq\langle\rangle\ \text{and}\ C_m\in\llbracket K\rrbracket
+   \text{ for every template } (C_m,\phi_m) \text{ of } \pi_n\bigr).
+\]
+The condition depends on $n$ alone, so the calls outside $K$ are those of the
+set of function identities
+\[
+ \overline{K}=\{\,n\in\mathit{Id}_T : \text{calls of } n \text{ are not within } K\,\},
+\]
+which is itself a relation, with the \code{empty} contract
+$\overline{K}\code{.empty()}$; the implementation spells it
+\code{outside(}$K$\code{).empty()}. A rule file declares $K$ on a permit
+rule with \code{within [}$k_1,\dots,k_m$\code{]}, each $k_i$ an event class or
+effect relation of a \code{use} module. Such a rule $r$ \emph{fires} if
+$\mathit{pr}_P(\varphi\wedge\overline{K}\code{.empty()})=\textsf{yes}$ for some
+$\varphi\in\mathcal{G}(r)$, and a program for which it fires \emph{reuses}
+the grant $(K,\varphi)$. A permit rule without \code{within} is the grant
+$(\top,\varphi)$ with $\llbracket\top\rrbracket=\mathit{Id}_T$; then
+$\overline{\top}=\varnothing$, the added conjunct holds trivially, and
+Definition~\ref{def:decision} is unchanged.
+\end{definition}
+
+\noindent A call that declares no events and is not named by an effect
+relation in $K$ is outside $K$: the trace is closed-world, so an action no
+kind covers is never silently allowed.
+
+\begin{lemma}\label{lem:outside}
+For every trace $M$ over $T$,
+$M\models\overline{K}\code{.empty()}$ if and only if every call of $M$ is
+within $K$.
+\end{lemma}
+\begin{proof}
+By Definition~\ref{def:sat}, $M\models\overline{K}\code{.empty()}$ iff no
+occurrence of $\Pi(M)$ has its class in $\overline{K}$. The declared events of
+a call have event classes, and a function identity is below no event class, so
+none of them has its class in $\overline{K}\subseteq\mathit{Id}_T$. The call
+event of $(n,v)$ has class $n$. Hence $\Pi(M){\restriction}\overline{K}$ is the
+multiset of call events of the calls of $M$ whose function is in
+$\overline{K}$, which is empty iff every call of $M$ is within $K$.
+\end{proof}
+
+\begin{corollary}[Grant reuse]\label{cor:grant}
+Assume \textnormal{(A1)--(A4)}, and that every contract in the rule file is a
+supported value-level relation-algebra contract. If the decision for an
+accepted program $P$ is Permit by a rule $r$ with kinds $K$, there is
+$\theta\in\mathit{Sol}(B_r)$ such that every execution covered by
+Theorem~\ref{thm:sound} has a concrete trace $M_\sigma$ that satisfies
+$\varphi_r\theta$ and in which every trusted call is within $K$. Consequently
+the covered traces of \emph{every} program that reuses $(K,\varphi_r\theta)$
+lie in the one set
+\[
+ W(K,\varphi_r\theta)=\{\,M : \text{every call of } M \text{ is within } K,\
+   M\models\varphi_r\theta\,\},
+\]
+which does not depend on the program.
+\end{corollary}
+\begin{proof}
+By Definition~\ref{def:grant},
+$\mathit{pr}_P(\varphi_r\theta\wedge\overline{K}\code{.empty()})=\textsf{yes}$
+for some $\theta\in\mathit{Sol}(B_r)$: every obligation of
+$\langle T,P,\Gamma\cup\{c_1\theta,\dots,c_n\theta,\overline{K}\code{.empty()}\}\rangle$
+is \textsf{OK}. The added conjunct is the \code{empty} primitive over a
+relation of function identities, a closed contract of the kind
+Theorem~\ref{thm:sound} covers, and like the $c_i\theta$ it is
+specification-only, so under (A2) it changes the obligations of $S_p$ and not
+the executed source $S_x$. The proof of Corollary~\ref{cor:permit} applies to
+the conjunction with this extra conjunct: Theorem~\ref{thm:sound}, applied once
+per obligation, gives $M_\sigma\models c_i\theta$ for each $i$ and
+$M_\sigma\models\overline{K}\code{.empty()}$ for every covered execution. By
+Lemma~\ref{lem:outside} every call of $M_\sigma$ is within $K$, so
+$M_\sigma\in W(K,\varphi_r\theta)$. The set $W$ is defined from $K$,
+$\varphi_r\theta$ and the declarations of $T$ only.
+\end{proof}
+
+\noindent By the closed world of Section~\ref{sec:frame}, $M_\sigma$ contains
+every trusted call of the run, so the corollary says the run does nothing at the
+trusted layer's abstraction outside $K$, and nothing inside $K$ that
+$\varphi_r\theta$ forbids. A person who approves a grant therefore judges the
+set $W(K,\varphi)$ once; any program later admitted under the grant stays
+inside it. The corollary adds nothing to Theorem~\ref{thm:sound}: the
+empty-complement check is one more conjunct in the same prover call.
+
+\paragraph{Installing a tool.}
+Let $T'$ extend $T$ with a function $n'$. Whether a call of an existing
+function is within $K$ depends only on its own declarations, so
+$\overline{K}_{T'}\cap\mathit{Id}_T=\overline{K}_T$: installing a tool never
+changes what a grant says about the old ones. If every event class $n'$
+declares lies below a class of $K$, its calls are within $K$, and $\varphi$
+constrains their events, because a relation over an event class selects its
+subclasses. Otherwise, including when $n'$ declares no events, $n'\in\overline{K}_{T'}$:
+a program that can reach a call of $n'$ does not prove
+$\overline{K}_{T'}\code{.empty()}$, the rule does not fire, and the request goes to
+the user. A grant widens only through subclassing of an authorized class,
+which is the trusted layer's own statement that the new action is a kind of the
+old one, and is reviewed as such, like \code{@performs}.
+
+\paragraph{A worked example.}
+An errands layer has event classes $\code{Email}$ (field \code{to}),
+$\code{Booking}$ and, installed later, $\code{Newsletter}\preceq\code{Email}$
+and $\code{Post}$, performed by \code{send\_email}, \code{book\_court},
+\code{send\_newsletter} and \code{post\_message}. The rule
+\begin{lstlisting}[style=rules]
+use mail = cz3tools.errands.trusted.contracts.
+permit email_pat "every email goes to Pat"
+    within [mail.Email] :-
+    proves(mail.only_emails(["pat@example.com"])).
+\end{lstlisting}
+is the grant $(\{\code{Email}\},\ \code{only\_emails}([\text{pat}]))$, with
+$\overline{K}=\{\code{book\_court},\code{post\_message}\}$ once all four tools are
+installed. A program that emails Pat entails both conjuncts and is permitted.
+A program that emails Pat and then books a court still entails
+\code{only\_emails}, but its \code{book\_court} call is reachable, so
+$\overline{K}\code{.empty()}$ fails and the request is Ask; without
+\code{within}, the same rule would permit it. A program that sends Pat the
+newsletter is permitted with no change to the rule, since
+$\code{Newsletter}\preceq\code{Email}$, while a newsletter to anyone else fails
+\code{only\_emails}. A program that calls \code{post\_message} introduces a
+class outside $K$ and is Ask. In the Orca deployment of
+Section~\ref{sec:orca}, the routine-mail rule becomes the grant with
+$K=\{\code{TaskRead},\code{CoordinatorMessage}\}$ and
+$\varphi=\code{only\_report\_types}(\dots)\wedge\code{protocol\_messages\_at\_most}(3)$;
+the six exclusion clauses it carried for hand-offs, inspection, and the
+\code{git} and \code{filesystem} libraries follow from $K$, and so would
+exclusions for any library a session selects in future.

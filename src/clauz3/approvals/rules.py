@@ -14,7 +14,8 @@ A policy has five kinds of statement::
     contact("pat@example.com").                          % a user fact
     facts contact(str) from "contacts.csv" with header.  % user facts from a file
     reachable(A) :- contact(A).                          % a derived relation
-    permit weekend_court "one cheap weekend court" :-    % a decision rule
+    permit weekend_court "one cheap weekend court"       % a decision rule
+        within [tennis.Slots, tennis.Book] :-
         proves(tennis.max_bookings(1),
                tennis.on_days({D | weekend(D)})).
 
@@ -26,6 +27,12 @@ the agent's program) with one kind of contract literal:
 - ``deny`` needs exactly one ``not proves(c1, ..., cn)``: it fires when *some*
   solution's conjunction is not entailed, so it compiles to one
   ``unless_proven`` rule holding every solution's clauses.
+
+A permit's optional ``within [k1, ..., km]`` makes it a standing *grant*: the
+kinds ``ki`` (event classes or effect relations of a ``use`` module) are all a
+program may do, and the ``proves`` conjunction constrains them. The compiled
+rule carries them as ``within``, and the approval service then also proves the
+program makes no call outside them.
 
 A set term ``{X | body}`` becomes the finite list of the ``X`` that satisfy
 ``body``, so a contract over a list (``only_emails([...])``) reads it as a
@@ -117,6 +124,8 @@ class DecisionRule:
     reason: str | None
     atoms: tuple[Atom, ...]
     calls: tuple[ContractCall, ...]
+    # A permit's grant kinds, ``alias.Name`` each, or ``None`` without ``within``.
+    within: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -334,6 +343,12 @@ class _Parser:
         token = self._peek()
         if token is not None and token.kind == "string":
             reason = _string(self._next())
+        within = None
+        if self._at("within"):
+            line = self._next().line
+            if decision != "permit":
+                raise RuleSyntaxError(f"line {line}: only a permit has 'within'")
+            within = self._kinds()
         self._expect(":-")
         atoms: list[Atom] = []
         positive: list[ContractCall] = []
@@ -360,7 +375,24 @@ class _Parser:
                     f"deny {name}: needs exactly one 'not proves(...)' only"
                 )
             calls = negative[0]
-        return DecisionRule(decision, name, reason, tuple(atoms), calls)
+        return DecisionRule(decision, name, reason, tuple(atoms), calls, within)
+
+    def _kinds(self) -> tuple[str, ...]:
+        """``[alias.Name, ...]``: a grant's kinds, possibly none."""
+        self._expect("[")
+        kinds: list[str] = []
+        while not self._at("]"):
+            if kinds:
+                self._expect(",")
+            token = self._name(dotted=True)
+            if token.text.count(".") != 1:
+                raise RuleSyntaxError(
+                    f"line {token.line}: grant kind {token.text!r} must be "
+                    "alias.Name, an event class or effect relation of a 'use' module"
+                )
+            kinds.append(token.text)
+        self._expect("]")
+        return tuple(kinds)
 
     def _proves(self) -> tuple[ContractCall, ...]:
         self._expect("proves")
@@ -560,6 +592,9 @@ def _check(program: RuleProgram) -> None:
         where = f"{rule.decision} {rule.name}"
         check_atoms(rule.atoms, where)
         bound = _atom_variables(rule.atoms)
+        for kind in rule.within or ():
+            if kind.split(".")[0] not in aliases:
+                raise RuleSyntaxError(f"{where}: no 'use' alias for {kind}")
         for call in rule.calls:
             if call.name.split(".")[0] not in aliases:
                 raise RuleSyntaxError(f"{where}: no 'use' alias for {call.name}")
@@ -814,6 +849,7 @@ def compile_program(
         if not instances:
             continue
         reason = {"reason": rule.reason} if rule.reason is not None else {}
+        within = {"within": list(rule.within)} if rule.within is not None else {}
         if rule.decision == "deny":
             conjunction = list(dict.fromkeys(c for key in instances for c in key))
             rules.append(
@@ -831,6 +867,7 @@ def compile_program(
                     "name": _instance_name(rule.name, binding),
                     "decision": "auto_approved",
                     **reason,
+                    **within,
                     "when_proven": list(clauses),
                 }
             )

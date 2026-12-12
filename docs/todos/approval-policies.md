@@ -94,6 +94,7 @@ through, pointing at trusted contract modules) and an ordered list of rules:
       "name": "auto-pass-internal",
       "decision": "auto_approved",
       "reason": "bounded, unique, internal-only email",
+      "within": ["pol.Email"],
       "when_proven": [
         "pol.only(['bob@example.com', 'ann@example.com'])",
         "pol.unique_recipients()",
@@ -132,6 +133,14 @@ address emailed ten thousand times; adding `unique_recipients()` and
 did not prove the count and uniqueness contracts, the rule does not fire and the
 request falls through to a human. The prover, not the policy engine, closes the
 hole.
+
+An `auto_approved` rule may also list `within`, the kinds (event classes or
+effect relations, named through `imports`) of a standing **grant**. The service
+then also proves that the program makes no trusted call outside them, so the
+rule approves only programs that do nothing but send email, here. Without
+`within`, the rule approves a program that entails its clauses whatever else it
+does (sending one email to Bob *and* deleting a file, say), and loading the
+policy prints a warning. See [Grants](../design/rule-language.md#grants-approvals-other-programs-can-reuse).
 
 ## Precedence and fallbacks
 

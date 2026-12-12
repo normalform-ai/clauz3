@@ -1293,6 +1293,8 @@ def _policy_compile(args: argparse.Namespace) -> int:
                 f"{facts.source.path!r} has no rows",
                 file=sys.stderr,
             )
+    for warning in policy.warnings():
+        print(f"warning: {warning}", file=sys.stderr)
     kept = {rule.name.split("[")[0] for rule in policy.rules}
     for rule in program.decisions:
         if rule.name not in kept:

@@ -11,7 +11,8 @@ deny deny_blocked_recipients "the program cannot prove it never emails a blocked
     blocked(A),
     not proves(pol.recipient_at_most(A, 0)).
 
-permit auto_pass_internal "bounded, unique, internal-only email" :-
+permit auto_pass_internal "bounded, unique, internal-only email"
+    within [pol.Email] :-
     proves(pol.only({A | colleague(A)}),
            pol.unique_recipients(),
            pol.at_most(10)).

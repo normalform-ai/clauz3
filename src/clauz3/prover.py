@@ -22,9 +22,11 @@ from clauz3._vendor import deal_solver
 from clauz3._vendor.deal_solver._context import FactInfo
 from clauz3._vendor.deal_solver._proxies import ProxySort
 from clauz3._vendor.deal_solver._proxies._row import row_schema_from_class_def
+from clauz3._vendor.deal_solver._theorem import Constraint
 from clauz3._vendor.deal_solver._types import AstNode
 from clauz3.diagnostics import proof as proof_monitor
 from clauz3.entry_bindings import target_binding_error
+from clauz3.events import Complement, Kind, outside
 from clauz3.guarantees import (
     GuaranteeError,
     guarantee_expressions,
@@ -53,7 +55,7 @@ from clauz3.policy import (
     transitive_calls,
 )
 from clauz3.row import RowSchemaError
-from clauz3.spec import REGISTERED_CONTRACTS
+from clauz3.spec import REGISTERED_CONTRACTS, RelationError
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,23 @@ class ProverConfigError(Exception):
 
 
 class AgentTheorem(deal_solver.Theorem):
+    #: The calls a standing grant does not authorize (``prove_text(grant=...)``),
+    #: or ``None`` when the proof is for no grant. With a grant, the theorem
+    #: has one more obligation: that no such call is reachable.
+    grant: Complement | None = None
+
+    @property
+    def constraints(self) -> Iterator[Constraint]:
+        yield from super().constraints
+        if self.grant is None:
+            return
+        value = self.grant.empty().solve(ctx=self._context)
+        yield self._constraint(
+            f"grant: no {self.grant.describe()}",
+            given=self.assumptions,
+            expected=value.m_not(ctx=self._context),
+        )
+
     def observation(self, *, source: str, source_name: str) -> ProofObservation:
         """Snapshot a successful theorem while its trusted layer is selected."""
         return ProofObservation(
@@ -491,7 +510,16 @@ def prove_text(
     source_name: str = "<string>",
     extra_allowed_imports: Iterable[str] = (),
     capture_observations: bool = False,
+    grant: Sequence[str] | None = None,
 ) -> list[ProofResult]:
+    """Prove the guarantees of ``target`` (every function when ``None``).
+
+    ``grant`` names the kinds of a standing grant, each as ``module.attribute``
+    for an event class or effect relation of the trusted layer. Each proof then
+    also has to show that the program makes no call outside them
+    (:class:`clauz3.events.Complement`): the empty-complement half of a grant,
+    which the approval service adds for a permit rule with ``within`` kinds.
+    """
     _validate_target_binding(
         module=ast.parse(source, filename=source_name),
         path=Path(source_name),
@@ -537,6 +565,15 @@ def prove_text(
         if source == submitted_source:
             locations = None
         results = []
+        complement = None
+        if grant is not None:
+            kinds = [_grant_kind(name) for name in grant]
+            try:
+                complement = outside(*kinds)
+                complement.check_names(effects)
+            except RelationError as exc:
+                # Same type as an unresolvable name: both are policy mistakes.
+                raise ProverConfigError(str(exc)) from exc
         module = astroid.parse(source)
         with proof_monitor.source_scope(module, locations):
             for node in module.body:
@@ -548,6 +585,7 @@ def prove_text(
                 if target is not None and node.name != target:
                     continue
                 theorem = AgentTheorem(node=node)
+                theorem.grant = complement
                 proof = theorem.prove()
                 observation = (
                     theorem.observation(source=source, source_name=source_name)
@@ -559,6 +597,22 @@ def prove_text(
                     ProofResult(name=theorem.name, proof=proof, observation=observation)
                 )
         return results
+
+
+def _grant_kind(name: str) -> Kind:
+    """The attribute ``module.attribute`` names, for :func:`outside` to check.
+
+    The module must already be loaded by the selected trusted layer; the
+    approval service imports every policy module into the program it proves.
+    """
+    module_name, _, attribute = name.rpartition(".")
+    module = sys.modules.get(module_name)
+    if module is None or not hasattr(module, attribute):
+        raise ProverConfigError(
+            f"grant kind {name!r} does not name an attribute of a loaded trusted module"
+        )
+    kind: Kind = getattr(module, attribute)
+    return kind
 
 
 def _inject_required_guarantees(

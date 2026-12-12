@@ -15,8 +15,11 @@ deny avoid_blocked "cannot prove a blocked address is never emailed" :-
     blocked(A),
     not proves(tennis.never_email(A)).
 
-% Permit one weekend court at most $40, emailing only contacts.
-permit weekend_court "one weekend court at most $40, emailing only contacts" :-
+% Permit one weekend court at most $40, emailing only contacts. The grant's
+% kinds (`within`) are everything a program it approves may do: look up free
+% slots, book, and email. A program that also does anything else is asked about.
+permit weekend_court "one weekend court at most $40, emailing only contacts"
+    within [tennis.Slots, tennis.Book, tennis.Email] :-
     proves(tennis.max_bookings(1),
            tennis.max_price(40),
            tennis.on_days({D | weekend(D)}),

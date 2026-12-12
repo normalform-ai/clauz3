@@ -24,6 +24,16 @@ The two decisions are duals over the same primitive:
   block-list entry ``pol.recipient_at_most("ceo@example.com", 0)`` rejects any
   program that cannot prove the CEO is never emailed, including one that reaches
   a data-dependent recipient under weak guarantees.
+
+An ``auto_approved`` rule may also list ``within``: the kinds (event classes or
+effect relations) of a standing *grant*. Its clauses then constrain those kinds,
+and the service adds one more obligation, that the program makes no trusted
+call outside them (:class:`clauz3.events.Complement`). That is what lets the
+rule approve programs other than the one its author had in mind: a program
+that also books a court cannot reuse a grant for email. A rule without
+``within`` still works, with a load-time warning, and approves any program
+that entails its clauses whatever else it does. See "Grants" in
+``docs/design/rule-language.md``.
 """
 
 from __future__ import annotations
@@ -31,6 +41,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import re
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -56,7 +67,7 @@ _CLAUSE_KEY = {
     Decision.AUTO_APPROVED: "when_proven",
     Decision.AUTO_REJECTED: "unless_proven",
 }
-_RULE_KEYS = {"name", "decision", "reason", "asker", *_CLAUSE_KEY.values()}
+_RULE_KEYS = {"name", "decision", "reason", "asker", "within", *_CLAUSE_KEY.values()}
 
 
 class ApprovalPolicyError(Exception):
@@ -73,6 +84,10 @@ class Rule:
     # one of these kinds (clauz3.approvals.asker). For a request without one, an
     # approval rule never applies and a denial always does (_asker_applies).
     askers: tuple[str, ...] | None = None
+    # The kinds of a standing grant, as ``alias.Name`` through the policy's
+    # imports: the program must also make no call outside them. ``None`` for a
+    # rule that is not a grant (every deny rule, and a legacy permit rule).
+    within: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -90,6 +105,35 @@ class ApprovalPolicy:
     # Paths are as given, not resolved, so a repointed symlink is a change.
     # Empty for a policy built from data in memory.
     sources: tuple[tuple[Path, str], ...] = ()
+
+    def warnings(self) -> list[str]:
+        """What the policy admin should know about rules that still load.
+
+        >>> rule = Rule("mail", Decision.AUTO_APPROVED, ("m.only(['pat@x'])",))
+        >>> for warning in ApprovalPolicy((), (rule,)).warnings():
+        ...     print(warning)  # doctest: +NORMALIZE_WHITESPACE
+        permit rule 'mail' has no 'within' kinds: it approves any program that
+        proves its clauses, whatever else the program does
+        >>> ApprovalPolicy((), (replace(rule, within=("m.Email",)),)).warnings()
+        []
+
+        A rule file's permit grounds to one rule per binding, named
+        ``mail[A='pat@x']``; it is warned about once, by its own name:
+
+        >>> pat, sam = (replace(rule, name=f"mail[A='{a}']") for a in "ps")
+        >>> len(ApprovalPolicy((), (pat, sam)).warnings())
+        1
+        """
+        names = dict.fromkeys(
+            rule.name.split("[")[0]
+            for rule in self.rules
+            if rule.decision.approved and rule.within is None
+        )
+        return [
+            f"permit rule {name!r} has no 'within' kinds: it approves any "
+            "program that proves its clauses, whatever else the program does"
+            for name in names
+        ]
 
 
 @dataclass(frozen=True)
@@ -116,7 +160,7 @@ def load_approval_policy(path: Path) -> ApprovalPolicy:
     from clauz3.approvals.rules import RULES_SUFFIX, load_rule_policy
 
     if path.suffix.lower() == RULES_SUFFIX:
-        return load_rule_policy(path)
+        return _warned(load_rule_policy(path))
     try:
         data = path.read_bytes()
         raw = json.loads(data)
@@ -124,10 +168,18 @@ def load_approval_policy(path: Path) -> ApprovalPolicy:
         raise ApprovalPolicyError(f"approval policy not found: {path}") from exc
     except json.JSONDecodeError as exc:
         raise ApprovalPolicyError(f"invalid approval policy {path}: {exc}") from exc
-    return replace(
-        approval_policy_from_dict(raw),
-        sources=((path.absolute(), hashlib.sha256(data).hexdigest()),),
+    return _warned(
+        replace(
+            approval_policy_from_dict(raw),
+            sources=((path.absolute(), hashlib.sha256(data).hexdigest()),),
+        )
     )
+
+
+def _warned(policy: ApprovalPolicy) -> ApprovalPolicy:
+    for warning in policy.warnings():
+        print(f"approval policy: warning: {warning}", file=sys.stderr)
+    return policy
 
 
 def check_policy_unchanged(policy: ApprovalPolicy) -> None:
@@ -161,10 +213,16 @@ def approval_policy_from_dict(data: object) -> ApprovalPolicy:
     raw_rules = data.get("rules", [])
     if not isinstance(raw_rules, list):
         raise ApprovalPolicyError("approval policy 'rules' must be a list")
-    return ApprovalPolicy(
-        imports=_imports_from_dict(data.get("imports", {})),
-        rules=tuple(_rule_from_dict(item) for item in raw_rules),
-    )
+    imports = _imports_from_dict(data.get("imports", {}))
+    rules = tuple(_rule_from_dict(item) for item in raw_rules)
+    aliases = {alias for alias, _ in imports}
+    for rule in rules:
+        for kind in rule.within or ():
+            if kind.partition(".")[0] not in aliases:
+                raise ApprovalPolicyError(
+                    f"rule {rule.name!r} 'within' kind {kind!r} has no import alias"
+                )
+    return ApprovalPolicy(imports=imports, rules=rules)
 
 
 def evaluate_policy(
@@ -244,6 +302,7 @@ def _evaluate_rules(
                 target=target,
                 trusted_roots=trusted_roots,
                 import_roots=import_roots,
+                within=rule.within,
             )
             if entailed is None:
                 undetermined = True
@@ -270,11 +329,13 @@ def _entails_all(
     target: str,
     trusted_roots: list[Path],
     import_roots: list[Path],
+    within: tuple[str, ...] | None = None,
 ) -> bool | None:
     """Whether ``program`` entails every clause, or ``None`` if undeterminable.
 
     Entailment of a conjunction is entailment of each conjunct, so all clauses
-    are conjoined and the target is proved once.
+    are conjoined and the target is proved once. With ``within`` kinds, the
+    same proof also has to show that no call falls outside them.
     """
 
     try:
@@ -291,7 +352,7 @@ def _entails_all(
                 trusted_roots=trusted_roots,
                 import_paths=import_roots,
             )
-            if not clauses:
+            if not clauses and within is None:
                 return True
             augmented = _conjoin(
                 program,
@@ -305,6 +366,7 @@ def _entails_all(
                 import_paths=import_roots,
                 trusted_roots=trusted_roots,
                 source_name="<approval-policy>",
+                grant=None if within is None else _grant_names(within, imports),
             )
     except Exception as exc:
         print(
@@ -315,6 +377,22 @@ def _entails_all(
     if not proofs:
         return None
     return all(result.ok for result in proofs)
+
+
+def _grant_names(
+    within: tuple[str, ...], imports: tuple[tuple[str, str], ...]
+) -> list[str]:
+    """Expand ``alias.Name`` kinds to the ``module.Name`` the prover resolves.
+
+    >>> _grant_names(("t.Book",), (("t", "cz3tools.tennis.trusted.contracts"),))
+    ['cz3tools.tennis.trusted.contracts.Book']
+    """
+    modules = dict(imports)
+    names = []
+    for kind in within:
+        alias, _, attribute = kind.partition(".")
+        names.append(f"{modules[alias]}.{attribute}")
+    return names
 
 
 def _conjoin(
@@ -425,7 +503,38 @@ def _rule_from_dict(item: object) -> Rule:
         clauses=tuple(_clause(name, raw) for raw in raw_clauses),
         reason=reason,
         askers=_askers(name, item.get("asker")),
+        within=_within(name, decision, item.get("within")),
     )
+
+
+def _within(
+    rule_name: str, decision: Decision, value: object
+) -> tuple[str, ...] | None:
+    """A permit rule's grant kinds, each ``alias.Name``; ``None`` when absent.
+
+    A deny rule cannot have them: a grant says what a program may do, and a
+    deny rule's ``unless_proven`` already says what it must not.
+
+    >>> _within("r", Decision.AUTO_APPROVED, ["mail.Email", "cal.Book"])
+    ('mail.Email', 'cal.Book')
+    >>> _within("r", Decision.AUTO_APPROVED, None) is None
+    True
+    """
+    if value is None:
+        return None
+    if not decision.approved:
+        raise ApprovalPolicyError(f"rule {rule_name!r}: only a permit has 'within'")
+    if not isinstance(value, list) or not all(
+        isinstance(kind, str) and _KIND.fullmatch(kind) for kind in value
+    ):
+        raise ApprovalPolicyError(
+            f"rule {rule_name!r} 'within' must be a list of 'alias.Name' kinds"
+        )
+    return tuple(value)
+
+
+#: A grant kind: an import alias and one attribute of that module.
+_KIND = re.compile(r"[A-Za-z_]\w*\.[A-Za-z_]\w*")
 
 
 def _asker_applies(askers: tuple[str, ...], asker: str | None, *, deny: bool) -> bool:

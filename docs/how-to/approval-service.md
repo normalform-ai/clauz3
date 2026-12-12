@@ -163,6 +163,13 @@ Command-line arguments:
 Without `--policy`, decisions come from the user through the UI or decision API.
 The service does not import code from the request's roots in this mode.
 
+An `auto_approved` rule should list `within`, the kinds a program it approves
+may perform (`"within": ["pol.Email"]`, or `within [pol.Email]` in a `.rules`
+file). The service then also proves that the program makes no call outside
+them, so the rule cannot approve a program that does something else as well. A
+permit rule without `within` still loads, with a warning. See
+[Grants](../design/rule-language.md#grants-approvals-other-programs-can-reuse).
+
 By default the service uses two separate credentials:
 
 | Credential | Held by | Authorizes |
