@@ -44,7 +44,9 @@ def load_tests(
 
 class FakeGogTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        directory = Path(tempfile.mkdtemp(prefix="fake-gog-"))
+        temporary = tempfile.TemporaryDirectory(prefix="fake-gog-")
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
         self.log = fake_gog.install(directory)
         path = str(directory) + os.pathsep + os.environ.get("PATH", "")
         patcher = patch.dict(
@@ -174,6 +176,13 @@ class EditTests(FakeGogTestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             effects.append_text(doc, "text")
         self.assertEqual(len(self.argvs()), 2)
+
+
+class FakeGogShapeTests(FakeGogTestCase):
+    def test_the_fake_refuses_an_unexpected_argument_shape(self) -> None:
+        # The effects' argv is checked exactly, not merely by subcommand.
+        with self.assertRaises(subprocess.CalledProcessError):
+            effects._gog("write", "--no-input", "--json", "--", "1newDocId")
 
 
 class NeverSharesTests(FakeGogTestCase):

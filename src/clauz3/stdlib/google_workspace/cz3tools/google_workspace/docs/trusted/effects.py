@@ -64,13 +64,17 @@ def _file_fields(payload: dict[str, object]) -> tuple[str, str, str]:
 
     >>> _file_fields({"file": {"id": "1abc", "name": "Notes"}})
     ('1abc', 'Notes', '')
+    >>> _file_fields({"file": {"name": "Notes"}})
+    Traceback (most recent call last):
+    ...
+    ValueError: gog did not report the document
     >>> _file_fields({"documentId": "1abc"})
     Traceback (most recent call last):
     ...
     ValueError: gog did not report the document
     """
     file = payload.get("file")
-    if not isinstance(file, dict):
+    if not isinstance(file, dict) or "id" not in file or "name" not in file:
         raise ValueError("gog did not report the document")
     return str(file["id"]), str(file["name"]), str(file.get("webViewLink") or "")
 

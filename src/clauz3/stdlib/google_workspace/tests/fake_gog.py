@@ -14,7 +14,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-#: What gog v0.11 prints in ``--json`` mode for each Docs subcommand used.
+#: What gog v0.11.0 prints in ``--json`` mode for each Docs subcommand used.
 REPLIES: dict[str, object] = {
     "create": {
         "file": {
@@ -41,6 +41,17 @@ REPLIES: dict[str, object] = {
         "replace": "Risks and blockers",
         "replacements": 1,
     },
+}
+
+#: The exact flags before ``--`` and the number of positional arguments after
+#: it that each subcommand accepts, as the effects emit them. Any other shape
+#: is refused, so a wrong flag or argument order fails the tests.
+SHAPES: dict[str, tuple[list[str], int]] = {
+    "create": (["--no-input", "--json"], 1),
+    "info": (["--no-input", "--json"], 1),
+    "cat": (["--no-input", "--json"], 1),
+    "write": (["--no-input", "--json", "--file=-"], 1),
+    "find-replace": (["--no-input", "--json", "--match-case"], 3),
 }
 
 SCRIPT = """#!{python}
@@ -70,6 +81,12 @@ def respond(argv: list[str], stdin: str, environ: Mapping[str, str]) -> int:
         print(f"fake gog: unexpected command {argv!r}", file=sys.stderr)
         return 2
     command = argv[1]
+    flags, positionals = SHAPES[command]
+    if argv[2:] != [*flags, "--", *argv[len(flags) + 3 :]] or (
+        len(argv) - len(flags) - 3 != positionals
+    ):
+        print(f"fake gog: unexpected arguments {argv!r}", file=sys.stderr)
+        return 2
     if environ.get("FAKE_GOG_FAIL") == command:
         print(f"fake gog: {command} failed", file=sys.stderr)
         return 1
