@@ -11,12 +11,16 @@ goes to a person.
 
 from __future__ import annotations
 
+import doctest
 import textwrap
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
+from clauz3 import events
 from clauz3._vendor.deal_solver import Conclusion
+from clauz3.approvals import policy
 from clauz3.approvals.authority import ApprovedLayer
 from clauz3.approvals.policy import (
     ApprovalPolicyError,
@@ -269,14 +273,16 @@ deny no_pat :- blocked(A), not proves(mail.only_emails(["sam@example.com"])).
 # --- the prover-side contract ------------------------------------------------
 
 
-def _prove(layer: tuple[Path, str], body: str, **options: object) -> Conclusion:
+def _prove(
+    layer: tuple[Path, str], body: str, grant: Sequence[str] | None = None
+) -> Conclusion:
     package, pkg = layer
     results = prove_text(
         _program(pkg, body),
         trusted_roots=[package],
         import_paths=[package.parent],
         source_name="<program>",
-        **options,  # type: ignore[arg-type]
+        grant=grant,
     )
     assert len(results) == 1
     return results[0].proof.conclusion
@@ -329,9 +335,28 @@ def test_the_complement_is_also_an_ordinary_contract(layer: tuple[Path, str]) ->
     assert results[0].proof.conclusion == Conclusion.FAIL
 
 
-def test_outside_refuses_the_unbounded_effect_relation() -> None:
-    with pytest.raises(RelationError, match="cannot be a grant kind"):
-        outside(effect())
+@pytest.mark.parametrize("kind", [effect(), Event])
+def test_outside_refuses_unbounded_kinds(kind: object) -> None:
+    with pytest.raises(RelationError, match="cannot be grant kinds"):
+        outside(kind)  # type: ignore[arg-type]
+
+
+def test_a_misspelt_effect_kind_is_a_configuration_error(
+    layer: tuple[Path, str],
+) -> None:
+    """Refused before proving, so the policy reports it instead of a SKIP."""
+    package, pkg = layer
+    contracts = package / "contracts.py"
+    contracts.write_text(contracts.read_text() + "\nTypo = effect('lokup')\n")
+    with pytest.raises(ProverConfigError, match="lokup"):
+        _prove(layer, "pass", grant=[f"{pkg}.contracts.Typo"])
+
+
+@pytest.mark.parametrize("module", [events, policy])
+def test_doctests(module: object) -> None:
+    result = doctest.testmod(module)  # type: ignore[arg-type]
+    assert result.attempted > 0
+    assert result.failed == 0
 
 
 def test_outside_refuses_a_filtered_relation() -> None:

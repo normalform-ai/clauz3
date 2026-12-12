@@ -455,12 +455,14 @@ class Complement(Relation):
                     f"not {kind!r}"
                 )
         if any(
-            isinstance(kind, spec.EffectRelation) and not kind.names for kind in kinds
+            (isinstance(kind, spec.EffectRelation) and not kind.names) or kind is Event
+            for kind in kinds
         ):
-            # ``effect()`` covers every trusted call, so the grant would be
-            # unbounded; a permit without ``within`` says so, and warns.
+            # ``effect()`` covers every trusted call and ``Event`` every tool
+            # that declares events, now and later, so the grant would be
+            # (nearly) unbounded; a permit without ``within`` says so, and warns.
             raise RelationError(
-                "effect() covers every trusted call and cannot be a grant kind; "
+                "effect() and Event cover every tool and cannot be grant kinds; "
                 "name the effects or event classes the grant authorizes"
             )
         self.kinds = kinds
@@ -496,12 +498,18 @@ class Complement(Relation):
             for event in events
         )
 
+    def check_names(self, signatures: Mapping[str, tuple[str, ...]]) -> None:
+        """Refuse an effect kind that names no trusted effect of the layer.
+
+        A misspelt effect would authorize nothing; say so rather than send
+        every request to a person without a reason.
+        """
+        for effect in self._effects:
+            effect.check_names(signatures)
+
     def facts(self, ctx: Any) -> list[Any]:
         if spec._EFFECT_SIGNATURES is not None:
-            # A misspelt effect would authorize nothing; say so rather than
-            # sending every request to a person without a reason.
-            for effect in self._effects:
-                effect.check_names(spec._EFFECT_SIGNATURES)
+            self.check_names(spec._EFFECT_SIGNATURES)
         return [fact for fact in ctx.facts if self.excludes(fact.qualified_name)]
 
 

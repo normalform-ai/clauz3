@@ -570,6 +570,7 @@ def prove_text(
             kinds = [_grant_kind(name) for name in grant]
             try:
                 complement = outside(*kinds)
+                complement.check_names(effects)
             except RelationError as exc:
                 # Same type as an unresolvable name: both are policy mistakes.
                 raise ProverConfigError(str(exc)) from exc
