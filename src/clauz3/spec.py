@@ -7,6 +7,7 @@ import inspect
 import itertools
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
@@ -302,6 +303,9 @@ class _ContractSolver:
             ) from exc
         if not isinstance(result, ContractSpec):
             raise UnsupportedError("contract helper must return ContractSpec")
+        captured = _CAPTURED.get()
+        if captured is not None:
+            captured.append(result)
         try:
             return result.solve(ctx=ctx)
         except (UnsupportedError, z3.Z3Exception):
@@ -333,6 +337,33 @@ class ContractSpec:
     def solve(self, *, ctx: Any) -> BoolSort:
         raise NotImplementedError
 
+    def prefix_closed_part(self) -> ContractSpec | None:
+        """The part of this contract checked on every path, or None.
+
+        A contract is prefix-closed when deleting a suffix of a trace that
+        satisfies it cannot falsify it. Such a contract is checked on every
+        path, including one that ends in an exception or a refused trusted call
+        with the effects that happened before it. The rest is checked on runs
+        that complete normally. ``self`` means the whole contract is
+        prefix-closed; the default, for contracts not known to be, is None.
+        See ``docs/design/failure-paths.md``.
+        """
+        return None
+
+
+_CAPTURED: ContextVar[list[ContractSpec] | None] = ContextVar("_CAPTURED", default=None)
+
+
+@contextmanager
+def capture_contracts() -> Iterator[list[ContractSpec]]:
+    """Collect the contracts that guarantee evaluation solves, in order."""
+    captured: list[ContractSpec] = []
+    token = _CAPTURED.set(captured)
+    try:
+        yield captured
+    finally:
+        _CAPTURED.reset(token)
+
 
 @dataclass(frozen=True)
 class ConjunctionSpec(ContractSpec):
@@ -343,11 +374,21 @@ class ConjunctionSpec(ContractSpec):
     def solve(self, *, ctx: Any) -> BoolSort:
         return and_expr(*(spec.solve(ctx=ctx) for spec in self.specs), ctx=ctx)
 
+    def prefix_closed_part(self) -> ContractSpec | None:
+        parts = [spec.prefix_closed_part() for spec in self.specs]
+        if all(part is spec for part, spec in zip(parts, self.specs, strict=True)):
+            return self
+        kept = tuple(part for part in parts if part is not None)
+        return ConjunctionSpec(kept) if kept else None
+
 
 @dataclass(frozen=True)
 class NoGuaranteesSpec(ContractSpec):
     def solve(self, *, ctx: Any) -> BoolSort:
         return types.bool.val(True, ctx=ctx)
+
+    def prefix_closed_part(self) -> ContractSpec | None:
+        return self
 
 
 class Relation:
@@ -513,6 +554,9 @@ class AllSpec(ContractSpec):
     predicate: LambdaSpec
     fact_filter: LambdaSpec | None = None
 
+    def prefix_closed_part(self) -> ContractSpec | None:
+        return self
+
     def solve(self, *, ctx: Any) -> BoolSort:
         clauses = []
         for fact in self.relation.facts(ctx):
@@ -532,6 +576,9 @@ class EmptySpec(ContractSpec):
     relation: Relation
     fact_filter: LambdaSpec | None = None
 
+    def prefix_closed_part(self) -> ContractSpec | None:
+        return self
+
     def solve(self, *, ctx: Any) -> BoolSort:
         clauses = []
         for fact in self.relation.facts(ctx):
@@ -547,6 +594,9 @@ class DistinctSpec(ContractSpec):
     relation: Relation
     key: LambdaSpec
     fact_filter: LambdaSpec | None = None
+
+    def prefix_closed_part(self) -> ContractSpec | None:
+        return self
 
     def solve(self, *, ctx: Any) -> BoolSort:
         clauses = []
@@ -1130,6 +1180,16 @@ class ComparisonSpec(ContractSpec):
         # universally quantified by the validity check).
         return types.bool(expr=z3.Implies(z3.And(*axioms), result.expr))
 
+    def prefix_closed_part(self) -> ContractSpec | None:
+        # An upper bound survives deleting a suffix only when the deleted
+        # contributions are non-negative: always for a count, and for a sum on
+        # the paths where every contribution so far is.
+        if self.op not in ("<=", "<"):
+            return None
+        if self.left.selector is None:
+            return self
+        return NonNegativeSumBoundSpec(self)
+
     def _compare(self, left: ProxySort, right: Any, *, ctx: Any) -> BoolSort:
         if self.op == "<=":
             return left.m_le(right, ctx=ctx)
@@ -1140,6 +1200,35 @@ class ComparisonSpec(ContractSpec):
         if self.op == ">":
             return left.m_gt(right, ctx=ctx)
         raise RuntimeError("unreachable")
+
+
+@dataclass(frozen=True)
+class NonNegativeSumBoundSpec(ContractSpec):
+    """An upper bound on a sum, required where every contribution is non-negative.
+
+    On such a path the running total only grows, so a bound on the effects
+    so far follows from the bound on any extension. A path with a negative
+    contribution is left to the normal-completion check.
+    """
+
+    bound: ComparisonSpec
+
+    def solve(self, *, ctx: Any) -> BoolSort:
+        selector = self.bound.left.selector
+        assert selector is not None
+        zero = types.int.val(0, ctx=ctx)
+        clauses = []
+        for fact in self.bound.left.relation.facts(ctx):
+            cond = _fact_cond(fact=fact, predicate=self.bound.left.predicate, ctx=ctx)
+            contribution = selector.evaluate(row=fact.args, ctx=ctx)
+            clause = or_expr(
+                cond.m_not(ctx=ctx), contribution.m_ge(zero, ctx=ctx), ctx=ctx
+            )
+            clauses.append(_wrap_with_quantifiers(fact, clause, ctx=ctx))
+        non_negative = and_expr(*clauses, ctx=ctx)
+        return types.bool(
+            expr=z3.Implies(non_negative.expr, self.bound.solve(ctx=ctx).expr)
+        )
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ import z3
 from clauz3.diagnostics import proof as proof_monitor
 
 from .._exceptions import UnsupportedError
-from ._funcs import and_expr, or_expr
+from ._funcs import and_expr, or_expr, random_name
 from ._none import NoneSort
 from ._proxy import ProxySort
 from ._registry import types
@@ -132,7 +132,7 @@ class FuncSort(ProxySort):
     ) -> ProxySort:
         from .._eval_contracts import eval_contracts
         from .._eval_stmt import eval_func
-        from .._context import ExceptionInfo, FactInfo
+        from .._context import FactInfo
 
         trusted, markers = _trusted_boundary(node=node, ctx=ctx)
         bound_args = _bind_args(
@@ -198,6 +198,16 @@ class FuncSort(ProxySort):
                     ),
                 )
                 ctx.expected.add(expected)
+            # The call is also an end point of the path. A failed precondition
+            # stops it before it runs, and a trusted call may refuse at run
+            # time. Either way the call has no effect and returns nothing, so
+            # its fact, its postcondition and everything after it are
+            # conditional on neither happening (``ctx.interrupted`` now
+            # includes both). This is what keeps a postcondition, or a later
+            # call's, from discharging this call's own precondition.
+            _add_call_aborts(
+                node=node, pre=contracts.pre, quantifiers=active_quantifiers, ctx=ctx,
+            )
             materialized = _materialize_trusted_return(
                 node=node,
                 bound_args=bound_args,
@@ -245,6 +255,13 @@ class FuncSort(ProxySort):
         for value in bound_args.values():
             ctx.ownership.share(value)
 
+        # Python checks the precondition on entry, before the body runs. A
+        # failure ends the path there, so the body's givens, facts and
+        # obligations are all conditional on the precondition holding, and
+        # cannot be used to discharge it.
+        pre = eval_contracts(func=node, ctx=func_ctx, completed=False).pre
+        _add_precondition_abort(node=node, pre=pre, ctx=func_ctx)
+
         # call the function
         eval_func(node=node, ctx=func_ctx)
         result = func_ctx.return_value
@@ -285,19 +302,14 @@ class FuncSort(ProxySort):
             ctx.expected.add(expected)
         for exc in func_ctx.exceptions.layer:
             ctx.exceptions.add(
-                ExceptionInfo(
-                    name=exc.name,
-                    names=exc.names,
-                    cond=and_expr(live, exc.cond.m_bool(ctx=ctx), ctx=ctx),
-                    message=exc.message,
-                )
+                exc._replace(cond=and_expr(live, exc.cond.m_bool(ctx=ctx), ctx=ctx))
             )
 
         # we ask pre-conditions to be true
         # and promise post-condition to be true
         contracts = eval_contracts(func=node, ctx=func_ctx, completed=True)
         ctx.expected.add(
-            or_expr(entry_interrupted, and_expr(*contracts.pre, ctx=ctx), ctx=ctx)
+            or_expr(entry_interrupted, and_expr(*pre, ctx=ctx), ctx=ctx)
         )
         ctx.given.add(
             or_expr(entry_interrupted, and_expr(*contracts.post, ctx=ctx), ctx=ctx)
@@ -307,6 +319,56 @@ class FuncSort(ProxySort):
             # No `return` on any path: the call evaluates to None, not False.
             return NoneSort()
         return result
+
+
+def _add_precondition_abort(node: astroid.FunctionDef, pre, ctx: Context) -> None:
+    """Record that ``node``'s call stops here when its precondition fails.
+
+    The precondition is already an obligation on ``ctx.expected``; this entry
+    only makes the failure interrupt the path, so nothing after it is assumed
+    on a path where the call was refused.
+    """
+    from .._context import ExceptionInfo
+    from .._context._layer import PRECONDITION
+
+    holds = and_expr(*pre, ctx=ctx)
+    if z3.is_true(z3.simplify(holds.expr)):
+        return
+    ctx.exceptions.add(ExceptionInfo(
+        name='PreContractError',
+        names={'PreContractError'},
+        cond=and_expr(ctx.interrupted.m_not(ctx=ctx), holds.m_not(ctx=ctx), ctx=ctx),
+        message='precondition of ' + node.name,
+        kind=PRECONDITION,
+    ))
+
+
+def _add_call_aborts(node: astroid.FunctionDef, pre, quantifiers: tuple, ctx: Context) -> None:
+    """Record the two ways a trusted call can end the path without returning.
+
+    The refusal is a fresh proposition, free in every model: the prover does
+    not know when a trusted call fails, only that it may. Inside a loop it is
+    a function of the loop indices, so each iteration can refuse on its own.
+    """
+    from .._context import ExceptionInfo
+    from .._context._layer import REFUSAL, REFUSAL_PREFIX
+
+    _add_precondition_abort(node=node, pre=pre, ctx=ctx)
+    name = REFUSAL_PREFIX + node.name
+    bound_vars = [quantifier.bound_var for quantifier in quantifiers]
+    if bound_vars:
+        flag = z3.Function(
+            random_name(name), *[var.sort() for var in bound_vars], z3.BoolSort(ctx=ctx.z3_ctx),
+        )(*bound_vars)
+    else:
+        flag = z3.FreshBool(name, ctx=ctx.z3_ctx)
+    ctx.exceptions.add(ExceptionInfo(
+        name='TrustedCallRefused',
+        names={'TrustedCallRefused'},
+        cond=and_expr(ctx.interrupted.m_not(ctx=ctx), types.bool(flag), ctx=ctx),
+        message=node.name + ' refused',
+        kind=REFUSAL,
+    ))
 
 
 def _active_quantifiers(ctx: "Context") -> tuple:
