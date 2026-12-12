@@ -137,12 +137,21 @@
     let input;
     if (status.choices?.length) {
       input = document.createElement("select");
+      // An environment value is not echoed; never pre-select something else.
+      if (status.source === "environment") {
+        const option = text("option", "Set in environment");
+        option.value = "";
+        input.append(option);
+      }
       for (const choice of status.choices) {
         const option = text("option", choice);
         option.value = choice;
         input.append(option);
       }
-      input.value = status.value || status.default || status.choices[0];
+      input.value =
+        status.source === "environment"
+          ? ""
+          : status.value || status.default || status.choices[0];
     } else {
       input = document.createElement("input");
       input.type = status.secret ? "password" : status.format === "url" ? "url" : "text";

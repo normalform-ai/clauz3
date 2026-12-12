@@ -710,3 +710,54 @@ def test_agent_is_told_of_a_library_change_made_during_its_turn(
         assert "do not ask them to install a library that is already installed" in (
             text
         )
+
+
+def test_session_tools_tolerate_a_symlinked_file_in_an_authored_layer(
+    tmp_path: Path,
+) -> None:
+    """Authored layers may link files; the change baseline must not refuse them."""
+    project = tmp_path / "authored"
+    trusted = project / "cz3tools" / "acme" / "trusted"
+    trusted.mkdir(parents=True)
+    (project / "shared.py").write_text("VALUE = 1\n")
+    (trusted / "common.py").symlink_to(project / "shared.py")
+    (trusted / "effects.py").write_text(EFFECTS)
+    (trusted.parent / "clauz3.yaml").write_text(yaml.safe_dump(manifest()))
+
+    async def ask() -> str:
+        server = create_session_tools(project, [trusted])
+        return str(await server.call_tool("tools", {"query": "ping"}))
+
+    text = asyncio.run(ask())
+    assert "ping(" in text
+    assert "Library change pending" not in text
+
+
+def test_values_saved_as_credentials_are_never_echoed(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """ACME_URL is a non-secret setting, but a value saved with `clauz3
+    credentials set` (or an environment value) stays write-only."""
+    monkeypatch.chdir(project)
+    stdin(monkeypatch, "https://from-credentials.example\n")
+    assert cli_main(["credentials", "set", "ACME_URL"]) == 0
+    url = WorkspaceLibraries(project, tmp_path / "state", []).snapshot()["settings"][
+        "acme"
+    ][0]
+    assert (url["state"], url["source"]) == ("set", "store")
+    assert "value" not in url
+    capsys.readouterr()
+    monkeypatch.setenv("ACME_KEY", SECRET)
+    assert cli_main(["settings", "list", "acme"]) == 0
+    out = capsys.readouterr().out
+    assert "ACME_URL [required]: set (store)\n" in out
+    assert "ACME_KEY [secret, optional]: set (environment)\n" in out
+    assert "from-credentials" not in out and SECRET not in out
+    # Saving it as a setting makes it displayable again.
+    stdin(monkeypatch, "https://as-setting.example\n")
+    assert cli_main(["settings", "set", "acme", "ACME_URL"]) == 0
+    assert cli_main(["settings", "list", "acme"]) == 0
+    assert "= https://as-setting.example" in capsys.readouterr().out

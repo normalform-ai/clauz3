@@ -1339,7 +1339,7 @@ def _settings_list(args: argparse.Namespace) -> int:
             )
             state: str = status["state"]
             if state == "set":
-                shown = "" if status["secret"] else f" = {status.get('value', '')}"
+                shown = f" = {status['value']}" if "value" in status else ""
                 state = f"set ({status['source']}){shown}"
             print(f"  {status['name']} [{kind}]: {state}")
             print(f"    {status['description']}")

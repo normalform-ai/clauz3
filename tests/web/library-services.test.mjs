@@ -221,3 +221,19 @@ test("settings with choices render a select defaulting to the manifest default",
   assert.equal(select.value, "adapter");
   assert.ok(page.all().find(n => n.textContent === "Using default"));
 });
+
+test("a choice set in the environment is not replaced by the default on screen", async () => {
+  const page = settingsPage({
+    catalog: [searchLibrary], installed: ["web_search"], active: [], selected: [],
+    settings: { web_search: [searchStatus({
+      name: "CLAUZ3_SEARCH_BACKEND", required: false, format: "text",
+      choices: ["adapter", "searxng"], default: "adapter", state: "set", source: "environment",
+    })] },
+    setup: {},
+  }, () => assert.fail("nothing to save"));
+  await page.document.listeners["clauz3:libraries"]();
+  const select = page.byLabel("Value for CLAUZ3_SEARCH_BACKEND");
+  assert.equal(select.value, "");
+  assert.equal(select.children[0].textContent, "Set in environment");
+  assert.equal(await page.byLabel("Save CLAUZ3_SEARCH_BACKEND").listeners.click(), undefined);
+});

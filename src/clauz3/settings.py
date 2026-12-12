@@ -165,15 +165,19 @@ def setting_status(
     setting: Setting,
     stored: dict[str, str] | None = None,
     store_error: str | None = None,
+    displayable: set[str] | frozenset[str] = frozenset(),
 ) -> SettingStatus:
     """The state of one setting, resolving environment, store, then default.
 
-    ``stored`` is the host store's contents, read once by the caller.
+    ``stored`` is the host store's contents, read once by the caller, and
+    ``displayable`` the names it saved as non-secret settings: only those
+    stored values (and defaults) are ever echoed.
 
     >>> s = Setting("CLAUZ3_DOCTEST_URL", "Endpoint", format="url", required=True)
     >>> setting_status("lib", s, {})["state"]
     'missing'
-    >>> status = setting_status("lib", s, {"CLAUZ3_DOCTEST_URL": "ftp://x"})
+    >>> status = setting_status("lib", s, {"CLAUZ3_DOCTEST_URL": "ftp://x"},
+    ...     displayable={"CLAUZ3_DOCTEST_URL"})
     >>> status["state"], status["source"], status["problem"][:54]
     ('invalid', 'store', 'CLAUZ3_DOCTEST_URL must be an http:// or https:// URL.')
     >>> key = Setting("CLAUZ3_DOCTEST_KEY", "Key", secret=True)
@@ -209,9 +213,12 @@ def setting_status(
             )
         return status
     status["source"] = source
-    # The environment is the operator's own; only values saved for (or
-    # declared by) this library are echoed, and never a secret.
-    if not setting.secret and source != "environment":
+    # Only defaults and values saved as non-secret settings are echoed: the
+    # environment is the operator's own, and a value saved any other way (a
+    # secret, or with clauz3 credentials set) stays write-only.
+    if not setting.secret and (
+        source == "default" or (source == "store" and setting.name in displayable)
+    ):
         status["value"] = value
     if problem := setting.problem(value):
         status["state"] = "invalid"
@@ -240,12 +247,16 @@ def _resolve(
     return None, "none"
 
 
-def _store() -> tuple[dict[str, str], str | None]:
-    """The host store, or why it cannot be read (statuses must not fail)."""
+def _store() -> tuple[dict[str, str], set[str], str | None]:
+    """The host store, its displayable names, or why it cannot be read.
+
+    Statuses must not fail, so the error is returned, not raised.
+    """
     try:
-        return stored_credentials(), None
+        values, displayable = stored_credentials()
     except CredentialError as exc:
-        return {}, str(exc)
+        return {}, set(), str(exc)
+    return values, displayable, None
 
 
 def secret_names(manifests: Iterable[dict[str, Any] | None]) -> set[str]:
@@ -271,7 +282,7 @@ def library_statuses(
     A name is treated as secret if ``manifests`` or any manifest in ``known``
     (every other library the caller knows of) declares it secret.
     """
-    stored, error = _store()
+    stored, displayable, error = _store()
     secrets = secret_names([*manifests.values(), *known])
     return {
         library: [
@@ -280,6 +291,7 @@ def library_statuses(
                 replace(setting, secret=True) if setting.name in secrets else setting,
                 stored,
                 error,
+                displayable,
             )
             for setting in declared_settings(manifest)
         ]
@@ -354,7 +366,7 @@ def save_setting(library: str, setting: Setting, value: str) -> None:
         raise SettingError(f"enter a value for {setting.name}")
     if problem := setting.problem(cleaned):
         raise SettingError(problem)
-    set_credential(setting.name, cleaned)
+    set_credential(setting.name, cleaned, displayable=not setting.secret)
 
 
 def clear_setting(setting: Setting) -> bool:
@@ -379,7 +391,7 @@ def get_setting(module_file: str, name: str) -> str | None:
     """
     library, directory = _module_library(module_file)
     setting = find_setting(read_manifest(directory, library), library, name)
-    stored, error = _store()
+    stored, _, error = _store()
     value, source = _resolve(setting, stored, error)
     if error is not None and source != "environment":
         raise SettingError(error)

@@ -10,6 +10,7 @@ launcher, and the tool schema provides no flags or environment overrides.
 
 import argparse
 import asyncio
+import hashlib
 import hmac
 import json
 import os
@@ -30,13 +31,31 @@ from clauz3.libraries.discovery import (
 )
 from clauz3.libraries.health import library_problems
 from clauz3.libraries.layout import layer_location
-from clauz3.libraries.workspace import tree_hash
 from clauz3.sessions.authoring import builtin_documents
 from clauz3.sessions.catalogue import snapshot_catalogue
 from clauz3.sessions.protected import Snapshot
 from clauz3.sessions.runs import BRIDGE_TOKEN_ENV, STATUS_FILE_ENV, Runs
 from clauz3.sessions.skills import SkillDocument
 from clauz3.settings import project_setup_problems, setup_problems
+
+
+def files_digest(path: Path) -> str:
+    """A digest of a library's files that tolerates symbolic links.
+
+    An authored layer may link files (the prover covers symlinked layers),
+    so a link is recorded by its target path rather than refused, as
+    :func:`clauz3.libraries.workspace.tree_hash` must for library changes.
+    """
+    digest = hashlib.sha256()
+    for file in sorted(path.rglob("*")):
+        if "__pycache__" in file.parts or file.suffix == ".pyc":
+            continue
+        digest.update(str(file.relative_to(path)).encode() + b"\0")
+        if file.is_symlink():
+            digest.update(b"link:" + os.readlink(file).encode() + b"\0")
+        elif file.is_file():
+            digest.update(file.read_bytes() + b"\0")
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -61,7 +80,7 @@ class LibraryBaseline:
             cwd,
             tuple(roots),
             frozenset(installed_domains(cwd)),
-            tuple(tree_hash(root.parent) for root in roots),
+            tuple(files_digest(root.parent) for root in roots),
         )
 
     def changes(self) -> list[str]:
@@ -81,7 +100,7 @@ class LibraryBaseline:
                 for domain, root, files in zip(
                     selected, self.roots, self.files, strict=True
                 )
-                if domain in now and tree_hash(root.parent) != files
+                if domain in now and files_digest(root.parent) != files
             ),
         ]
 
