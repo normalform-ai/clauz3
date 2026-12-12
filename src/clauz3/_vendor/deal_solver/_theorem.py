@@ -283,9 +283,9 @@ class Theorem:
         call that refuses. The second value is what must hold of the effects
         on every path, including those: True when all of it must, False when
         nothing must. A plain theorem knows nothing of the guarantee's
-        structure, so it checks the guarantee on completing runs only.
+        structure, so it takes the strongest reading: all of it, everywhere.
         """
-        return eval_expr(node=guarantee, ctx=self._context), False
+        return eval_expr(node=guarantee, ctx=self._context), True
 
     def _guarantee_obligation(self, constraint: BoolSort, prefix: BoolSort | bool) -> BoolSort:
         """Require ``prefix`` on every path and ``constraint`` where the run completes."""

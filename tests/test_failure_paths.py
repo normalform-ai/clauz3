@@ -32,6 +32,7 @@ import z3
 
 from clauz3 import spec
 from clauz3._vendor.deal_solver import Conclusion
+from clauz3._vendor.deal_solver._proxies import BoolSort
 from clauz3.prover import ProofResult, prove_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +79,24 @@ def only_and_at_least(addresses: list[str], count: int) -> ContractSpec:
     """A conjunction with one prefix-closed and one non-prefix-closed part."""
     every = Email.all(lambda e: e.addr in addresses)
     return ConjunctionSpec((every, Email.count() >= count))
+
+
+@contract
+def at_most(count: int) -> ContractSpec:
+    """At most this many emails."""
+    return Email.count() <= count
+
+
+@contract
+def unique_recipients() -> ContractSpec:
+    """No address is emailed twice."""
+    return Email.distinct(lambda e: e.addr)
+
+
+@contract
+def none() -> ContractSpec:
+    """No email at all."""
+    return Email.empty()
 '''
 
 EFFECTS = '''
@@ -477,16 +496,7 @@ def test_a_refusal_before_a_break_stops_the_loop(tmp_path: Path) -> None:
     package = tmp_path / pkg
     package.mkdir()
     (package / "__init__.py").write_text("")
-    (package / "contracts.py").write_text(
-        CONTRACTS.format(pkg=pkg)
-        + '''
-
-@contract
-def at_most(count: int) -> ContractSpec:
-    """At most this many emails."""
-    return Email.count() <= count
-'''
-    )
+    (package / "contracts.py").write_text(CONTRACTS.format(pkg=pkg))
     (package / "effects.py").write_text(
         EFFECTS
         + '''
@@ -718,3 +728,149 @@ send_email("bob@example.com", "hello")
     result = _prove(tmp_path / "uncaptured", body, "at_least(1)")
     assert result.proof.conclusion is Conclusion.FAIL
     assert result.proof.description == "guarantee"
+
+
+def test_a_spend_with_a_refund_after_a_failure_is_checked(tmp_path: Path) -> None:
+    """The review's case: charges of -10 and 100, then a refusal, then -60.
+
+    A completing run spends 30, within 50. A run that stops at the refusing
+    call has spent 90. The bound is checked on the effects performed up to
+    the failure, whatever their signs; it used to be exempt on any path with
+    a negative contribution.
+    """
+
+    body = """
+charge(-10)
+charge(100)
+assert_non_negative(5)
+charge(-60)
+"""
+    result = _prove(tmp_path, body, "spend_at_most(50)")
+    assert result.proof.conclusion is Conclusion.FAIL
+    assert result.proof.description == "guarantee"
+
+
+def test_a_spend_within_the_bound_at_every_point_proves(tmp_path: Path) -> None:
+    """The control: every prefix of the charges stays within 50.
+
+    A refund cannot rescue a prefix it does not belong to: the refund itself
+    may refuse. So the bound holds only when the running total stays under
+    it at each call, as here (-10, 50, 50, -10).
+    """
+
+    body = """
+charge(-10)
+charge(60)
+assert_non_negative(5)
+charge(-60)
+"""
+    result = _prove(tmp_path, body, "spend_at_most(50)")
+    assert result.proof.conclusion is Conclusion.OK
+
+
+#: Two sends on the path the later check would have ruled out.
+LEAKED_SENDS = """
+addr = lookup_address()
+send_email(addr, "first")
+if addr != "bob@example.com":
+    send_email(addr, "second")
+send_verified(addr, "check")
+"""
+
+#: A send only on the path the later check would have ruled out.
+LEAKED_SEND = """
+addr = lookup_address()
+if addr != "bob@example.com":
+    send_email(addr, "first")
+send_verified(addr, "check")
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "guarantee"),
+    [
+        (LEAKED_SENDS, "at_most(1)"),
+        (LEAKED_SENDS, "unique_recipients()"),
+        (LEAKED_SEND, "none()"),
+    ],
+    ids=["count", "distinct", "empty"],
+)
+def test_prefix_closed_contracts_are_checked_before_a_refusal(
+    tmp_path: Path, body: str, guarantee: str
+) -> None:
+    """``send_verified`` refuses any address but Bob's, after the sends.
+
+    Its ``ensures`` used to rule out the paths that send to someone else, so
+    each contract proved. A run with another address performs those sends and
+    then fails.
+    """
+
+    result = _prove(tmp_path, body, guarantee)
+    assert result.proof.conclusion is Conclusion.FAIL
+    assert result.proof.description == "guarantee"
+
+
+@pytest.mark.parametrize(
+    "guarantee",
+    ["at_most(1)", "unique_recipients()", "none()"],
+    ids=["count", "distinct", "empty"],
+)
+def test_prefix_closed_contracts_prove_after_the_check(
+    tmp_path: Path, guarantee: str
+) -> None:
+    """The control: the check runs first, so its ``ensures`` is a fact."""
+
+    body = """
+addr = lookup_address()
+send_verified(addr, "check")
+if addr != "bob@example.com":
+    send_email(addr, "first")
+    send_email(addr, "second")
+"""
+    assert _prove(tmp_path, body, guarantee).proof.conclusion is Conclusion.OK
+
+
+@pytest.mark.parametrize(
+    ("order", "conclusion"),
+    [("send-then-check", Conclusion.FAIL), ("check-then-send", Conclusion.OK)],
+)
+def test_a_refusal_in_an_unrolled_loop(
+    tmp_path: Path, order: str, conclusion: Conclusion
+) -> None:
+    """``range(2)`` is unrolled: each copy of the body has its own refusal."""
+
+    calls = (
+        ['send_email(addr, "hi")', 'send_verified(addr, "check")']
+        if order == "send-then-check"
+        else ['send_verified(addr, "check")', 'send_email(addr, "hi")']
+    )
+    body = "for i in range(2):\n    addr = lookup_address()\n" + "".join(
+        f"    {call}\n" for call in calls
+    )
+    result = _prove(tmp_path, body, 'only(["bob@example.com"])')
+    assert result.proof.conclusion is conclusion
+
+
+def test_an_encoding_fault_in_the_every_path_part_is_a_skip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The part checked on every path is encoded like the whole contract.
+
+    An ordinary exception while encoding it becomes a refusal (SKIP), not a
+    traceback out of ``prove_text``.
+    """
+
+    class Broken(spec.ContractSpec):
+        def solve(self, *, ctx: object) -> BoolSort:
+            raise ValueError("cannot encode this")
+
+    def broken_part(self: spec.ConjunctionSpec) -> spec.ContractSpec:
+        return Broken()
+
+    monkeypatch.setattr(spec.ConjunctionSpec, "prefix_closed_part", broken_part)
+    body = 'send_email("bob@example.com", "hello")'
+    result = _prove(tmp_path, body, 'only_and_at_least(["bob@example.com"], 1)')
+    assert result.proof.conclusion is Conclusion.SKIP
+    assert "could not be encoded: ValueError: cannot encode this" in str(
+        result.proof.error
+    )

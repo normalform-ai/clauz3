@@ -306,18 +306,27 @@ class _ContractSolver:
         captured = _CAPTURED.get()
         if captured is not None:
             captured.append(result)
-        try:
-            return result.solve(ctx=ctx)
-        except (UnsupportedError, z3.Z3Exception):
-            raise
-        except Exception as exc:
-            # Encoding faults (row fields, lambda compilation, substitution)
-            # arise here rather than in the helper body; contain them the
-            # same way so no proof ends in a traceback (#133).
-            raise UnsupportedError(
-                f"contract helper {func.__module__}.{func.__qualname__} could "
-                f"not be encoded: {type(exc).__name__}: {exc}"
-            ) from exc
+        return solve_contract(
+            result, ctx=ctx, helper=f"{func.__module__}.{func.__qualname__}"
+        )
+
+
+def solve_contract(contract: ContractSpec, *, ctx: Any, helper: str) -> BoolSort:
+    """Encode ``contract``, turning an encoding fault into a refusal.
+
+    Encoding faults (row fields, lambda compilation, substitution) are
+    ordinary Python exceptions; contain them so no proof ends in a traceback
+    (#133). ``helper`` names the contract helper in the message.
+    """
+    try:
+        return contract.solve(ctx=ctx)
+    except (UnsupportedError, z3.Z3Exception):
+        raise
+    except Exception as exc:
+        raise UnsupportedError(
+            f"contract helper {helper} could not be encoded: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def _unwrap_proxy_arg(value: Any) -> Any:
@@ -340,13 +349,15 @@ class ContractSpec:
     def prefix_closed_part(self) -> ContractSpec | None:
         """The part of this contract checked on every path, or None.
 
-        A contract is prefix-closed when deleting a suffix of a trace that
-        satisfies it cannot falsify it. Such a contract is checked on every
-        path, including one that ends in an exception or a refused trusted call
-        with the effects that happened before it. The rest is checked on runs
-        that complete normally. ``self`` means the whole contract is
-        prefix-closed; the default, for contracts not known to be, is None.
-        See ``docs/design/failure-paths.md``.
+        A safety contract can be asked of the effects performed so far at any
+        point of a run, so it is checked on every path, including one that ends
+        in an exception or a refused trusted call. ``all``, ``empty``,
+        ``distinct`` and count bounds are also prefix-closed; a sum bound is a
+        running-total bound, whatever the signs of the contributions. The rest
+        is checked on runs that complete normally. ``self`` means the whole
+        contract is checked on every path; the default, for contracts not
+        known to be safety contracts, is None. See
+        ``docs/design/failure-paths.md``.
         """
         return None
 
@@ -1181,14 +1192,13 @@ class ComparisonSpec(ContractSpec):
         return types.bool(expr=z3.Implies(z3.And(*axioms), result.expr))
 
     def prefix_closed_part(self) -> ContractSpec | None:
-        # An upper bound survives deleting a suffix only when the deleted
-        # contributions are non-negative: always for a count, and for a sum on
-        # the paths where every contribution so far is.
+        # An upper bound is required of the effects performed so far on every
+        # path, whatever the signs of the contributions: a run that stops
+        # after a charge and before its refund has spent the charge. A count
+        # only grows, so for it this is the same as the bound at the end.
         if self.op not in ("<=", "<"):
             return None
-        if self.left.selector is None:
-            return self
-        return NonNegativeSumBoundSpec(self)
+        return self
 
     def _compare(self, left: ProxySort, right: Any, *, ctx: Any) -> BoolSort:
         if self.op == "<=":
@@ -1200,35 +1210,6 @@ class ComparisonSpec(ContractSpec):
         if self.op == ">":
             return left.m_gt(right, ctx=ctx)
         raise RuntimeError("unreachable")
-
-
-@dataclass(frozen=True)
-class NonNegativeSumBoundSpec(ContractSpec):
-    """An upper bound on a sum, required where every contribution is non-negative.
-
-    On such a path the running total only grows, so a bound on the effects
-    so far follows from the bound on any extension. A path with a negative
-    contribution is left to the normal-completion check.
-    """
-
-    bound: ComparisonSpec
-
-    def solve(self, *, ctx: Any) -> BoolSort:
-        selector = self.bound.left.selector
-        assert selector is not None
-        zero = types.int.val(0, ctx=ctx)
-        clauses = []
-        for fact in self.bound.left.relation.facts(ctx):
-            cond = _fact_cond(fact=fact, predicate=self.bound.left.predicate, ctx=ctx)
-            contribution = selector.evaluate(row=fact.args, ctx=ctx)
-            clause = or_expr(
-                cond.m_not(ctx=ctx), contribution.m_ge(zero, ctx=ctx), ctx=ctx
-            )
-            clauses.append(_wrap_with_quantifiers(fact, clause, ctx=ctx))
-        non_negative = and_expr(*clauses, ctx=ctx)
-        return types.bool(
-            expr=z3.Implies(non_negative.expr, self.bound.solve(ctx=ctx).expr)
-        )
 
 
 @dataclass(frozen=True)

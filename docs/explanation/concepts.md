@@ -257,7 +257,7 @@ Same obligation, two enforcement points. The static obligation is discharged
 using only what holds before the call: the call's own postcondition, and those
 of later calls, are not assumed. Every trusted call may also refuse at run
 time, so contracts that survive cutting a run short (`all`, `empty`,
-`distinct`, upper bounds on `count` and non-negative `sum`) are checked on
+`distinct`, and upper bounds on `count` and `sum`) are checked on
 paths that stop early too, with the effects that already happened; see
 [failure paths](../design/failure-paths.md). See
 [the email example](../examples/email.md#the-runtime-layer) for the full worked

@@ -29,20 +29,20 @@ $\textit{done}$ for $\neg\bigvee_k a_k$: no trusted call stopped the run. A
 every guarantee is still checked on its path; an undeclared one remains an
 obligation.
 
-Call a contract \emph{prefix-closed} when deleting a suffix of a trace that
-satisfies it cannot falsify it. The contracts \code{all(p)}, \code{empty()},
-\code{distinct(k)}, and \code{count() <= n} are prefix-closed, and so is
-\code{sum(s) <= n} on a trace whose contributions are non-negative. For a
-contract $C$ with prefix-closed part $C_{\mathrm{pc}}$ (a conjunction keeps
-its prefix-closed conjuncts; \code{sum(s) <= n} contributes
-$\bigwedge_f (c_f\Rightarrow s_f\ge 0)\Rightarrow\sum\le n$), the obligation
-becomes
+Call a contract a \emph{safety} contract when it can be asked of the effects
+performed so far at any point of a run. The contracts \code{all(p)},
+\code{empty()}, \code{distinct(k)}, \code{count() <= n} and
+\code{sum(s) <= n} are; the first four are also prefix-closed (deleting a
+suffix of a trace that satisfies them cannot falsify them), and the sum bound
+is a running-total bound, which with refunds is a stronger requirement than
+the bound at the end. For a contract $C$ with safety part $C_{\mathrm{pc}}$ (a
+conjunction keeps its safety conjuncts), the obligation becomes
 \[
   G\wedge\neg\bigl(\llbracket C_{\mathrm{pc}}\rrbracket \wedge
   (\textit{done}\Rightarrow\llbracket C\rrbracket)\bigr)
   \ \text{ unsatisfiable,}
 \]
-which is $G\wedge\neg\llbracket C\rrbracket$ for a prefix-closed $C$, now over
+which is $G\wedge\neg\llbracket C\rrbracket$ for a safety contract $C$, now over
 every path. Since refusals make $G$ satisfiable by construction, the canary
 checks $G$ with every $r_k$ fixed to false instead. Theorem~\ref{thm:sound}
 is unaffected: a completing run makes $\textit{done}$ true.
@@ -68,9 +68,8 @@ postcondition of $k$ or of a later call is used.
 \end{proof}
 
 \begin{corollary}[Effects before a failure]\label{cor:prefix}
-Let $C$ be a prefix-closed value-level contract whose obligation is
-\textsf{OK}, where a \code{sum(s) <= n} counts as prefix-closed only for runs
-whose reachable contributions are non-negative. Assume \textnormal{(A1)--(A4)}
+Let $C$ be a safety value-level contract whose obligation is \textsf{OK},
+including \code{sum(s) <= n} with contributions of either sign. Assume \textnormal{(A1)--(A4)}
 and that a refusing call performs no effect (no partially applied trusted
 boundary). Then every execution that satisfies the target's preconditions and
 either completes normally or stops at a \code{raise}, a failed
@@ -86,18 +85,19 @@ Lemma~\ref{lem:rep} holds of the interrupted trace, with (A3) read for
 executions that stop at an end point. By the \texttt{unsat} verdict the
 valuation satisfies $\llbracket C_{\mathrm{pc}}\rrbracket$, which is
 $\llbracket C\rrbracket$, and Lemma~\ref{lem:encoding} gives
-$M_\sigma\models C$ for the interrupted trace. For a sum the encoded part is
-the implication from non-negative contributions, whose antecedent is the
-hypothesis.
+$M_\sigma\models C$ for the interrupted trace. The argument checks the stopped
+run's own trace and never uses prefix-closedness; that property only explains
+why a lower bound, which any early stop falsifies, is left out.
 \end{proof}
 
 \noindent In a loop frame that can \code{break}, the stop Skolem is the first
 iteration that breaks or aborts, so later iterations are out of bounds. In a
 frame without one the solver may let iterations other than the aborting one
 refuse or not, so the effects it counts are every iteration's
-effects up to that iteration's own end point: a superset of a real prefix's.
-For the prefix-closed contracts checked there this costs only completeness.
-Existential joins, lower bounds, sums that rely on cancellation, and
-final-state fluent claims are not prefix-closed; they are checked, as
+effects up to that iteration's own end point. The model in which the
+iterations after the aborting one refuse at their first call is the real
+prefix, so the extra models cost only completeness, for contributions of
+either sign. Existential joins, lower bounds and final-state fluent claims are
+not safety contracts; they are checked, as
 before, on runs that complete and on paths through a declared \code{raise},
 but not where a trusted call refuses.

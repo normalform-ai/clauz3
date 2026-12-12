@@ -130,7 +130,8 @@ class AgentTheorem(deal_solver.Theorem):
             return value, False
         if part is captured[0]:
             return value, True
-        return value, part.solve(ctx=self._context)
+        helper = f"{type(part).__name__} (part checked on every path)"
+        return value, spec.solve_contract(part, ctx=self._context, helper=helper)
 
     @staticmethod
     def get_contracts(func: astroid.FunctionDef) -> Iterator[deal_solver.Contract]:

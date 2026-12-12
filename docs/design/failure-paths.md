@@ -70,16 +70,16 @@ Obligations are then:
 - **Raises**, unchanged: a reachable `raise` fails the proof, unless the
   target declares it with `@deal.raises` (possible through `prove_text`, not
   for agent code, which `validate_untrusted_source` refuses). A declared raise
-  is a way the program really ends, so every guarantee, prefix-closed or not,
+  is a way the program really ends, so every guarantee, safety contract or not,
   is checked on its path, as before this change.
 - **Refusals** are not obligations. $r_k$ is free.
 - **Guarantees.** Write $\mathit{done}$ for "no trusted call stopped the
   run", the negation of the disjunction of the abort terms $a_k$. Raise
   conditions are not in it (see above). For a
-  contract $C$ with prefix-closed part $C_\mathrm{pc}$ (below), the obligation
+  contract $C$ with safety part $C_\mathrm{pc}$ (below), the obligation
   is that
   $$G \wedge \neg\bigl(\llbracket C_\mathrm{pc}\rrbracket \wedge (\mathit{done} \Rightarrow \llbracket C\rrbracket)\bigr)$$
-  is unsatisfiable. When $C$ is prefix-closed this is just
+  is unsatisfiable. When $C$ is a safety contract this is just
   $G \wedge \neg\llbracket C\rrbracket$, now over all paths, including those
   that stop early with the effects so far.
 
@@ -91,24 +91,35 @@ whole guarantee must hold on every path, the strongest reading and the one
 
 ### Which contracts are checked on failure paths
 
-A contract is *prefix-closed* when deleting a suffix of a trace that satisfies
-it cannot falsify it. `ContractSpec.prefix_closed_part()` says which part of a
-contract is:
+A contract is checked on every path when it is a *safety* contract: one that
+says "nothing bad has happened yet" of the effects so far, and so can be
+asked of a run at any point. `ContractSpec.prefix_closed_part()` says which
+part of a contract is (the name is historical: all of them except the sum
+bound are also prefix-closed, meaning that deleting a suffix of a trace that
+satisfies them cannot falsify them):
 
 | contract | on failure paths |
 |---|---|
 | `all(p)`, `empty()`, `distinct(k)` (with or without `where`) | checked |
 | `count() <= n`, `count() < n` | checked |
-| `sum(s) <= n`, `sum(s) < n` | checked on paths where every contribution so far is non-negative |
-| a conjunction | its prefix-closed conjuncts are checked |
+| `sum(s) <= n`, `sum(s) < n` | checked, against the effects performed so far, whatever their signs |
+| a conjunction | its checked conjuncts are checked |
 | `count() >= n`, `sum(s) >= n`, `shares_value`, fluents, anything else | normal completion only |
 
 A lower bound is the clearest non-example: `count() >= 1` cannot hold of a
 run that stops before its first email. Those contracts keep the
-normal-completion reading of Theorem 1. A sum with a negative contribution is
-not monotone along the trace, so the encoding checks the bound only on paths
-where every contribution so far is non-negative,
-$\bigwedge_f (c_f \Rightarrow s_f \ge 0) \Rightarrow \sum \le n$.
+normal-completion reading of Theorem 1.
+
+A sum bound is a running-total bound. With refunds it is not prefix-closed:
+`charge(-10); charge(100); charge(-60)` ends at 30 but passes through 90.
+Every trusted call may refuse, the refund included, so a run can stop at 90,
+and the money is spent. The bound is therefore required at every end point
+of the path, of the effects performed by then, whatever their signs. An
+earlier version exempted any path with a negative contribution so far, and
+proved that program against `spend_at_most(50)`
+(`test_a_spend_with_a_refund_after_a_failure_is_checked`). A program whose
+total dips above the bound before a refund now fails, even when every run
+that completes would satisfy it.
 
 ### Loops
 
@@ -125,9 +136,10 @@ index, as before.
 A loop without `break` has no stop index. On a path where iteration $m$
 refuses, the solver may then let the other iterations refuse or not, so the
 effects it counts are every iteration's effects up to its own end point. That
-is a superset of a real prefix's effects. It is sound for the prefix-closed
-contracts checked there and can only cost completeness. A model in which the
-iterations after $m$ refuse at their first trusted call is the real prefix.
+may include more effects than a real prefix. A model in which the iterations
+after $m$ refuse at their first trusted call is the real prefix, and the
+obligation must hold in every model, so the extra models cost only
+completeness, for sums with contributions of either sign as well.
 `raise` inside a symbolic loop is still an obligation; a failed precondition
 is the quantified body obligation; a refusal is lifted as
 $\exists i.\ \mathit{bounds}(i) \wedge a_k(i)$ and ends the path after the
@@ -171,10 +183,9 @@ models $G$, and by (A3) it makes $c_k \wedge \neg\mathit{pre}_k$ true. That
 contradicts the `unsat` verdict, which (A4) makes reliable. The argument never
 uses a postcondition of $k$ or of a later call.
 
-**Corollary (Effects before a failure).** Let $C$ be a prefix-closed
-value-level contract (`all(p)`, `empty()`, `distinct(k)`, `count() <= n`, or
-`sum(s) <= n` when every reachable contribution is non-negative) whose
-obligation is `OK`. Assume (A1)–(A4) and that a refusing call performs no
+**Corollary (Effects before a failure).** Let $C$ be a safety value-level
+contract (`all(p)`, `empty()`, `distinct(k)`, `count() <= n`, or
+`sum(s) <= n`, with contributions of either sign) whose obligation is `OK`. Assume (A1)–(A4) and that a refusing call performs no
 effect. Then every execution that satisfies the target's preconditions and
 either completes normally or stops at a `raise`, a failed `requires`, or a
 refusing trusted call has a trace satisfying $C$. No normally completing
@@ -189,11 +200,15 @@ ended it. So Lemma 1 (representation) holds of the interrupted trace, with
 (A3) extended to executions that stop at an end point. The obligation is
 `unsat`, so the valuation satisfies $\llbracket C_\mathrm{pc}\rrbracket =
 \llbracket C\rrbracket$. Lemma 2 (contract-compiler soundness) gives
-$E_\sigma(F) \models C$, and $E_\sigma(F)$ is the run's trace. For the sum
-case the encoded part is the implication from non-negative contributions; the
-hypothesis discharges its antecedent. $\square$
+$E_\sigma(F) \models C$, and $E_\sigma(F)$ is the run's trace. $\square$
 
-Non-prefix-closed contracts keep their previous reading exactly: the
+The argument never uses prefix-closedness: it checks the stopped run's own
+trace, because that trace is the fact set of a model of $G$. Prefix-closedness
+only explains which contracts can sensibly be asked of every path. A lower
+bound cannot, since a run that stops early falsifies it however good the
+program.
+
+The other contracts keep their previous reading exactly: the
 obligation conjoins $\mathit{done} \Rightarrow \llbracket C\rrbracket$, a
 completing run makes $\mathit{done}$ true, and so does a run ending at a
 declared `raise`.
@@ -237,6 +252,6 @@ Mechanising the statements above would need:
    call; `StopIndex.lean`'s stop Skolem becomes the first iteration that
    breaks *or* aborts); the representation lemma for `.abort`
    runs; a lemma that `enc` of the prefix part is `enc` of the contract for
-   prefix-closed `C`; then `soundness_prefix` and `pre_reached` as above. The
+   safety contracts `C`; then `soundness_prefix` and `pre_reached` as above. The
    existing `soundness` follows from the new obligation by specialising to
    `.norm` runs, so it should survive with a changed `Proves`.
