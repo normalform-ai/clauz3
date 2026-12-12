@@ -1,4 +1,4 @@
-"""Docs runtime tests against a fake ``gog`` first on PATH; Google is never called.
+"""Docs runtime tests against an in-process fake ``gog``; Google is never called.
 
 The suite is unittest, like the Gmail one, because ``clauz3 test`` runs it
 from an installed wheel where pytest may be absent. The effects module's
@@ -47,15 +47,15 @@ class FakeGogTestCase(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory(prefix="fake-gog-")
         self.addCleanup(temporary.cleanup)
-        directory = Path(temporary.name)
-        self.log = fake_gog.install(directory)
-        path = str(directory) + os.pathsep + os.environ.get("PATH", "")
-        patcher = patch.dict(
-            os.environ,
-            {"PATH": path, "FAKE_GOG_LOG": str(self.log)},
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.log = Path(temporary.name) / "gog.log"
+        environment = patch.dict(os.environ, {"FAKE_GOG_LOG": str(self.log)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        # Answer gog in process: no executable is looked up, so the real gog
+        # cannot be reached however PATH or the platform resolves commands.
+        runner = patch.object(effects.subprocess, "run", fake_gog.run)
+        runner.start()
+        self.addCleanup(runner.stop)
         for name in ("FAKE_GOG_REPLIES", "FAKE_GOG_FAIL"):
             os.environ.pop(name, None)
 
@@ -184,12 +184,9 @@ class EncodingTests(FakeGogTestCase):
         os.environ["FAKE_GOG_REPLIES"] = json.dumps(
             {"create": {"file": {"id": "1x", "name": "Café notes ✓"}}}
         )
-        # gog's I/O is UTF-8 whatever the locale says.
-        with patch.object(effects.subprocess, "run", wraps=subprocess.run) as run:
-            doc = effects.create_doc("Café notes ✓")
-            effects.append_text(doc, "Ünïcödé agenda — 議題\n")
-        for call in run.call_args_list:
-            self.assertEqual(call.kwargs["encoding"], "utf-8")
+        # fake_gog.run refuses any encoding but UTF-8, whatever the locale.
+        doc = effects.create_doc("Café notes ✓")
+        effects.append_text(doc, "Ünïcödé agenda — 議題\n")
         self.assertEqual(doc.title, "Café notes ✓")
         self.assertEqual(
             fake_gog.calls(self.log)[1]["stdin"], "Ünïcödé agenda — 議題\n"
@@ -258,6 +255,10 @@ class DescriptionTests(unittest.TestCase):
             with self.subTest(name=name):
                 result = describe_call(getattr(contracts, name), args=args, kwargs={})
                 self.assertIsNotNone(result)
+
+    def test_an_empty_banned_substring_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "nonempty substring"):
+            contracts.no_text_contains("")
 
     def test_an_empty_title_prefix_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "nonempty prefix"):

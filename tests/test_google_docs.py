@@ -10,6 +10,7 @@ auto-approval, because reads are their own event class.
 import importlib.util
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -74,6 +75,8 @@ def test_example_creates_one_doc_and_appends_the_agenda(
         "PATH", os.pathsep.join([str(tmp_path), str(Path(sys.executable).parent)])
     )
     monkeypatch.setenv("FAKE_GOG_LOG", str(log))
+    # Only the shim (and Python) is on PATH, so the real gog cannot run.
+    assert shutil.which("gog") == str(tmp_path / "gog")
     monkeypatch.setenv(
         "FAKE_GOG_REPLIES",
         json.dumps(

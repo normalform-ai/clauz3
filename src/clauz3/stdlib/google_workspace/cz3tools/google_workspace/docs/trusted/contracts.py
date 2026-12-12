@@ -168,7 +168,11 @@ def no_text_contains(substring: str) -> ContractSpec:
     its own: a document still accumulates writes, so pieces written by
     separate calls (``"CONFIDEN"`` then ``"TIAL"``) can together form the
     literal. Titles are covered by the title contracts, not this one.
+    ``substring`` must be nonempty: every text contains the empty string, so
+    it is refused when the guarantee is built.
     """
+    if not substring:
+        raise ValueError("no_text_contains needs a nonempty substring")
     return ConjunctionSpec(
         (
             Append.all(lambda e: substring not in e.text),
