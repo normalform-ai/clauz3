@@ -187,9 +187,14 @@ def _decide(layer: tuple[Path, str], rules: str, body: str) -> str | None:
     ],
 )
 def test_a_grant_is_reused_only_within_its_kinds(
-    layer: tuple[Path, str], body: str, expected: str | None
+    layer: tuple[Path, str],
+    body: str,
+    expected: str | None,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert _decide(layer, GRANT, body) == expected
+    # An Ask must come from a failed obligation, not a swallowed error.
+    assert "could not evaluate" not in capsys.readouterr().err
 
 
 def test_without_kinds_the_booking_rides_along(
@@ -267,6 +272,8 @@ def _prove(layer: tuple[Path, str], body: str, **options: object) -> Conclusion:
         (f'send_email("{PAT}", "hi")\nbook_court("sunday")', Conclusion.FAIL),
         ('for d in ["sat", "sun"]:\n    book_court(d)', Conclusion.FAIL),
         ('send_newsletter("x")', Conclusion.OK),
+        ('post_message("#general", "hi")', Conclusion.FAIL),
+        ('lookup("pat")', Conclusion.FAIL),
     ],
 )
 def test_prove_text_grant_adds_the_empty_complement_obligation(
@@ -281,6 +288,14 @@ def test_a_grant_naming_nothing_loaded_is_a_configuration_error(
 ) -> None:
     with pytest.raises(ProverConfigError, match="does not name an attribute"):
         _prove(layer, "pass", grant=["no.such.Kind"])
+
+
+def test_a_grant_kind_that_is_not_a_relation_is_a_configuration_error(
+    layer: tuple[Path, str],
+) -> None:
+    _, pkg = layer
+    with pytest.raises(ProverConfigError, match="authorizes event classes"):
+        _prove(layer, "pass", grant=[f"{pkg}.contracts.only_emails"])
 
 
 def test_the_complement_is_also_an_ordinary_contract(layer: tuple[Path, str]) -> None:

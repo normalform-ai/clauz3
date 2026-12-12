@@ -513,7 +513,9 @@ permit email_pat "every email goes to Pat" within [mail.Email] :-
 Each kind is `alias.Name` (static rule 5): an attribute of a `use` module
 that is an event class or an effect relation. It is resolved when a request is
 proved, in the selected trusted layer, like a clause; a name that is neither
-makes the rule undetermined, so the request goes to Ask. A kind has no
+makes the rule undetermined, so the request goes to Ask. An event class that
+no tool of the layer performs is accepted without a diagnostic, since a grant
+may name a kind before any tool performs it; it simply covers no calls. A kind has no
 variables and is the same for every grounding, so the compiled JSON rule
 carries it unchanged:
 

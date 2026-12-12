@@ -161,6 +161,13 @@ Command-line arguments:
 | `--no-auth` | off | Disable both credentials: anyone who can reach the port can submit, view, and decide. Receipt signing is unaffected. Localhost demos only. |
 
 Without `--policy`, decisions come from the user through the UI or decision API.
+
+An `auto_approved` rule should list `within`, the kinds a program it approves
+may perform (`"within": ["pol.Email"]`, or `within [pol.Email]` in a `.rules`
+file). The service then also proves that the program makes no call outside
+them, so the rule cannot approve a program that does something else as well. A
+permit rule without `within` still loads, with a warning. See
+[Grants](../design/rule-language.md#grants-approvals-other-programs-can-reuse).
 The service does not import code from the request's roots in this mode.
 
 By default the service uses two separate credentials:

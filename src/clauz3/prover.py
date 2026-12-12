@@ -55,7 +55,7 @@ from clauz3.policy import (
     transitive_calls,
 )
 from clauz3.row import RowSchemaError
-from clauz3.spec import REGISTERED_CONTRACTS
+from clauz3.spec import REGISTERED_CONTRACTS, RelationError
 
 
 @dataclass(frozen=True)
@@ -565,7 +565,14 @@ def prove_text(
         if source == submitted_source:
             locations = None
         results = []
-        complement = None if grant is None else outside(*map(_grant_kind, grant))
+        complement = None
+        if grant is not None:
+            kinds = [_grant_kind(name) for name in grant]
+            try:
+                complement = outside(*kinds)
+            except RelationError as exc:
+                # Same type as an unresolvable name: both are policy mistakes.
+                raise ProverConfigError(str(exc)) from exc
         module = astroid.parse(source)
         with proof_monitor.source_scope(module, locations):
             for node in module.body:
