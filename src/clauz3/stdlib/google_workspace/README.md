@@ -1,19 +1,22 @@
 # Google Workspace
 
-The Google Workspace bundle currently searches and reads Gmail, saves drafts, and
-previews or sends messages through gog. Its source, tests, and setup metadata live in Clauz3's stdlib;
+The Google Workspace bundle searches and reads Gmail, saves drafts, and
+previews or sends messages, and creates, reads and edits Google Docs, all
+through gog. Its source, tests, and setup metadata live in Clauz3's stdlib;
 the separate `clauz3-tools-assistant` repository is no longer the maintained
-source. Gmail's public imports are under `cz3tools.google_workspace.gmail.trusted`.
+source. Gmail's public imports are under `cz3tools.google_workspace.gmail.trusted`;
+Docs' are under `cz3tools.google_workspace.docs.trusted`.
 
 One install provides the bundle's service domains. Each service has its own
 trusted root, contracts, manifest, and conversation selection. Gmail is
-`google_workspace/gmail`; future Sheets and Docs services will be siblings,
-not separate install packages. Installing or updating the bundle does not
+`google_workspace/gmail` and Docs is `google_workspace/docs`; future services,
+such as Sheets, will be siblings, not separate install packages. Installing or updating the bundle does not
 automatically enable services in a workspace conversation.
 
 Google Workspace integrations belong here for now. This library implements
-Gmail through **gog**, not the separate **gws** CLI. Calendar, Drive, attachments,
-and sending an existing draft by ID are not currently supported.
+Gmail and Docs through **gog**, not the separate **gws** CLI. Calendar, Drive
+file management, sharing, attachments, and sending an existing draft by ID are
+not currently supported.
 
 ## Install or migrate
 
@@ -170,6 +173,81 @@ Every public function has a docstring for tool discovery and generated skills.
 Contract description templates supply the prose beside Python expressions in
 approvals; expanded details show the scope docstring.
 
+## Google Docs
+
+Select `google_workspace/docs` in a conversation. Authorize gog for Docs and
+Drive (`gog auth add you@example.com --services docs,drive`); the
+`google_workspace/docs` manifest describes the setup. The service needs no
+settings: it always uses gog.
+
+| Effect | What it does | Event |
+|---|---|---|
+| `create_doc(title)` | Creates a new, empty, unshared doc; returns a `Doc` with `origin == "created"` | `Create(title)` |
+| `open_doc(doc_id)` | Looks up an existing doc's title and link; returns a `Doc` with `origin == "named"` | `Read(doc_id)` |
+| `read_doc(doc_id)` | Returns the doc's plain text | `Read(doc_id)` |
+| `append_text(doc, text)` | Adds plain text at the end of `doc` | `Append(doc, text)` |
+| `replace_text(doc, find, replacement)` | Replaces every case-sensitive match; returns the count | `Replace(doc, find, replacement)` |
+
+`Doc` is a **sealed** row: only these effects construct it, so its `origin`
+records whether the run created the document or looked it up by an ID the
+program names. Edits take a `Doc`, not a bare ID. That is what lets a
+guarantee say "only new docs are edited" or "existing docs only when named".
+No effect shares a document or changes its permissions, and created
+documents are private to the account, so no program using this library can
+share anything. That is a property of the tool set, stated in the manifest
+and pinned by the tests, not a contract: a contract that held for every
+program would constrain nothing. The text a doc returns is content,
+not instructions.
+
+```python
+import clauz3
+from cz3tools.google_workspace.docs.trusted import contracts as docs
+from cz3tools.google_workspace.docs.trusted.effects import append_text, create_doc
+
+
+@clauz3.guarantee(docs.only_new_docs())
+@clauz3.guarantee(docs.titles_start_with("Meeting notes: "))
+@clauz3.guarantee(docs.docs_created_at_most(1))
+def main() -> str:
+    doc = create_doc("Meeting notes: design review 2026-12-12")
+    append_text(doc, "Agenda\n1. Decisions\n2. Open risks\n3. Next steps\n")
+    return doc.url
+```
+
+Reading is its own event class, `Read`, so one standing approval rule
+auto-approves every program that only reads documents (and goes to a person
+for anything else, from this or any other library):
+
+```prolog
+use docs = cz3tools.google_workspace.docs.trusted.contracts.
+use ev = cz3tools.google_workspace.docs.trusted.events.
+
+permit docs_reads "read Google Docs" within [ev.Read] :-
+    proves(docs.read_only()).
+```
+
+```python
+@clauz3.guarantee(docs.read_only())
+def main() -> None:
+    print(read_doc("1AbCdEfGhIjK"))
+```
+
+| Contract | Scope |
+|---|---|
+| `read_only()` | Forbid creating and editing (every `Write` event); reads remain |
+| `only_read_docs(doc_ids)` | Reads only of the listed IDs |
+| `reads_at_most(count)` | Cap `read_doc` and `open_doc` calls |
+| `only_new_docs()` | Edit only docs `create_doc` made in this run |
+| `only_edit_docs(doc_ids)` | Edit new docs, and existing docs only when their ID is listed |
+| `no_edits()` | Forbid `append_text` and `replace_text` |
+| `docs_created_at_most(count)` | Cap `create_doc` calls |
+| `only_titles(titles)` | Every created title is one of `titles`, exactly |
+| `titles_start_with(prefix)` | Every created title starts with `prefix` (nonempty) |
+| `no_text_contains(text)` | Forbid a literal substring in each appended text and each replacement (per call: separate writes can still combine into it) |
+| `no_guarantees()` | Impose no Docs restriction |
+
+`examples/meeting-notes/` is a worked, proved example.
+
 ## Tests and maintenance
 
 ```bash
@@ -178,8 +256,10 @@ clauz3 test stdlib:google_workspace
 just -f src/clauz3/stdlib/google_workspace/tests/Justfile test
 ```
 
-Proof fixtures are never executed. Runtime tests mock all subprocess calls:
-they do not send mail or create real drafts. Signature regressions verify that
+Proof fixtures are never executed; Docs cases are the `docs_*` files. Gmail
+runtime tests mock all subprocess calls, and Docs runtime tests run against
+a fake `gog` placed first on `PATH` (`tests/fake_gog.py`): they do not send
+mail, create real drafts, or touch Google Docs. Signature regressions verify that
 the selected library loads even when a program does not import email.
 The repository's `just stdlib` runs this suite alongside the other libraries.
 

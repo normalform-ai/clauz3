@@ -554,9 +554,18 @@ def corpus_cases(root: Path) -> list[Path]:
     )
 
 
+#: Examples with no trusted layer of their own, and the bundled library each
+#: one's programs use.
+STDLIB_EXAMPLES = {"meeting-notes": "google_workspace"}
+
+
 def corpus_roots(case: Path) -> tuple[list[Path], list[Path]]:
     """Resolve the repository's example and stdlib layer conventions."""
     for parent in case.parents:
+        if parent.parent.name == "examples" and parent.name in STDLIB_EXAMPLES:
+            library = Path(__file__).resolve().parent / "stdlib"
+            imports = [library / STDLIB_EXAMPLES[parent.name]]
+            return imports, discover_trusted_roots(import_roots=imports)
         if not any((parent / pkg).is_dir() for pkg in TOOLS_PACKAGES):
             continue
         siblings = (

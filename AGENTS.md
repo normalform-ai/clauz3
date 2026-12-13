@@ -29,7 +29,8 @@ warning. Declared packages require all domain manifests. See
 Google Workspace integrations are maintained in this repository's stdlib,
 not in the separate assistant repository. The Google Workspace bundle
 lives in `src/clauz3/stdlib/google_workspace/` and installs as
-`stdlib:google_workspace`, with service imports under `cz3tools.google_workspace.gmail.trusted`. Add future services as sibling
+`stdlib:google_workspace`, with service imports under `cz3tools.google_workspace.gmail.trusted`
+and `cz3tools.google_workspace.docs.trusted`. Add future services as sibling
 domains, keeping contracts and conversation selection service-specific.
 The separate gws CLI is not implemented yet.
 
