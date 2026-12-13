@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from clauz3._vendor.deal_solver import Conclusion
-from clauz3.prover import prove_path
+from clauz3.prover import prove_path, prove_text
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -424,3 +424,54 @@ def test_every_example_has_an_explicit_coverage_decision() -> None:
         "Examples and the proof coverage inventory disagree; classify each new "
         f"example. Difference: {sorted(on_disk ^ declared)}"
     )
+
+
+DOOR_COUNTS = '''
+from tools.home.trusted.effects import lock_door, unlock_door
+
+from clauz3.spec import ConjunctionSpec, ContractSpec, contract, effect
+
+
+@contract
+def unlocks_and_locks(count: int) -> ContractSpec:
+    """Exactly ``count`` unlocks and exactly ``count`` locks."""
+    unlocks = effect(unlock_door).count()
+    locks = effect(lock_door).count()
+    return ConjunctionSpec(
+        (unlocks >= count, unlocks <= count, locks >= count, locks <= count)
+    )
+'''
+
+
+def test_locked_at_end_fail_has_balanced_counts(tmp_path: Path) -> None:
+    """Only the fluent catches ``locked_at_end_fail.py``.
+
+    The case unlocks the front door and locks the already-locked back door, so
+    its trace has one unlock and one lock. A count guarantee that the two
+    balance proves for the same body; the final-state fluent pinned in
+    ``CASES`` fails it.
+    """
+
+    home = EXAMPLES / "home-automation"
+    package = tmp_path / "doorcounts"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "contracts.py").write_text(DOOR_COUNTS)
+    case = (home / "cases" / "locked_at_end_fail.py").read_text()
+    guarantee = "@clauz3.guarantee(home.all_doors_locked_at_end())"
+    assert guarantee in case
+    program = case.replace(
+        guarantee,
+        "from doorcounts import contracts as counts\n\n\n"
+        "@clauz3.guarantee(counts.unlocks_and_locks(1))",
+    )
+
+    results = prove_text(
+        program,
+        import_paths=[home, tmp_path],
+        trusted_roots=[home / "tools/home/trusted", package],
+    )
+
+    assert len(results) == 1
+    assert results[0].proof.conclusion is Conclusion.OK
+    assert results[0].proof.error is None
