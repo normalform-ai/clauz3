@@ -263,6 +263,54 @@ This proves policies like "Bob and Ann receive the same email content." It is an
 existential join: at least one Bob row and at least one Ann row must be
 reachable with equal selected values.
 
+## What the prover refuses
+
+A refused guarantee ends the proof with `SKIP` or `PARTIAL` and an
+`UnsupportedError` naming the reason; it never yields a counterexample, and a
+human decides. This is the complete list of refusals that depend on the
+contract as well as the program. `tests/test_aggregate_refusals.py` pins the
+aggregate, `shares_value` and comparison rows, together with the neighbouring
+cases that are encoded rather than refused; `tests/test_fluents.py` pins the
+fluent row.
+
+| Refused | Where | Why |
+|---|---|---|
+| A lower bound (`>=`, `>`) on a `count()` or `sum()` whose relation has a fact counted per iteration of a `for` loop that can `break` | `ComparisonSpec.solve` | Such a fact contributes the per-iteration term, an over-approximation that is sound only for upper bounds. A fact that occurs only on the breaking iteration (its condition implies the break) is counted exactly at the stop index, so a lower bound over it is encoded. The refusal looks only at the relation's own facts: a lower bound on `book` is encoded when the breaking loop emits only `note`. |
+| A `sum(selector)` that reads the row, over nested loops whose inner query is called inside the outer loop | `_promotion_bound` | The promotion law needs the row count `n` as the product of the loop lengths, which holds only when the inner length does not depend on the outer row. `count()` over the same loops is encoded. |
+| A `sum(selector)` that reads the row, inside a loop, whose selector is not an `int` | `_promotion_bound` | The promotion law's fresh total is an `Int`; a `Real` term could make its axioms unsatisfiable. |
+| A `sum(selector)` over a loop used as a value rather than compared with `<=`, `<`, `>=` or `>` | `SumSpec.value` | The promotion law's axioms have to guard a comparison. |
+| `shares_value` over a relation with a fact emitted in a loop | `SharedValueSpec.solve` | The existential join is encoded over unquantified facts only. |
+| `distinct` over a loop fact whose argument proxy cannot be rebuilt after renaming the index | `_substituted_proxy` | The pairwise clause needs both copies of the argument. |
+| A fluent-changing call inside a symbolic loop | `clauz3.fluent` | A quantified fact has no order, and a fluent's final value depends on order. Unrolled loops over literal sequences are fine. |
+| A break whose at-most-once check is undecided by Z3 within its timeout | `_mark_at_stop` | A timeout must not surface as a counterexample. |
+| `==` or `!=` between an aggregate and a value, or any comparison between two aggregates | `SumSpec`, `_as_proxy` | Only `<=`, `<`, `>=` and `>` against a value build a contract; anything else is not a `ContractSpec`, and the helper is refused. |
+
+Not refused, although it is easy to assume otherwise:
+
+- A `sum(selector)` whose selector reads the loop row is **encoded**, in both
+  directions, by the promotion law `n * min <= sum <= n * max`
+  (`_promotion_bound`). Only the two nested-loop and non-`int` cases above are
+  refused.
+- A lower bound on a `count()` or `sum()` in a loop *without* `break` is
+  encoded. It is conservative: a loop whose source may be empty proves only
+  bounds that already hold without the loop.
+- An upper bound over a breaking loop is encoded.
+
+The refusals on loop *statements* (`continue`, `return`, `for`-`else`, a
+`break` in a nested or unrolled loop, rebinding a name bound before the loop,
+container writes in a query loop, iteration over anything but a trusted query
+result, a literal sequence or `range(N)`) are listed with the
+[Python subset](python-subset.md#supported-statements).
+
+Failure paths do not add refusals. Without PR #110, every lower bound is
+checked only on runs that complete. With it, a `sum(...) >= n` or `> n` is
+also required on a path that stops early once a performed effect contributed a
+negative amount (`LowerBoundAfterDecreaseSpec`). That check encodes the same
+comparison, so it refuses exactly where the completion check above refuses. A `count()` lower
+bound, a fluent and `shares_value` stay completion-only, which is a scope, not
+a refusal. A `sum(...) <= n` with `n < 0` is not refused either: it fails,
+because a run that refuses at its first call has a total of 0.
+
 ## Lambda Subset
 
 Relation lambdas are parsed from source and compiled by `clauz3.spec`.

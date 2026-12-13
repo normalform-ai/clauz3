@@ -529,3 +529,138 @@ def test_other_contract_shapes_over_a_breaking_loop(
 ) -> None:
     result = prove(layer, source(body, guarantee))
     assert result.proof.conclusion is conclusion, result.proof
+
+
+# A trusted result read inside a breaking query loop must be a function of the
+# iteration, not one value shared by every row. If it were shared, the break
+# condition ``has_room(v)`` would be the same on every row, so the model's
+# stop index could only be 0 (book row 0) or the length (book nothing). With
+# the query's postcondition making row 0 cheap, the proof would then be OK,
+# while a real run that finds no room on row 0 books row 1 at any price. This
+# is the false OK the clauz3-lean scope notes (docs/SCOPE.md, item 7)
+# describe; the prover returns FAIL because trusted returns inside a symbolic
+# loop are Skolem functions of the loop index (``*_by_iteration`` in
+# ``_materialize_trusted_return``).
+CHEAP_FIRST_EFFECTS = """import clauz3
+
+
+class Venue(clauz3.Row):
+    name: str
+    deposit: int
+
+
+@clauz3.trusted
+@clauz3.ensures(lambda result: len(result) == 0 or result[0].deposit <= 50)
+def cheap_first() -> list[Venue]:
+    return [Venue(name="a", deposit=10), Venue(name="b", deposit=90)]
+
+
+@clauz3.trusted
+def has_room(venue: Venue) -> bool:
+    return venue.name == "b"
+
+
+@clauz3.trusted
+def status(venue: Venue) -> str:
+    return "open" if venue.name == "b" else "full"
+
+
+@clauz3.trusted
+def book(name: str, deposit: int) -> None:
+    print("book", name, deposit)
+"""
+
+CHEAP_FIRST_CONTRACTS = """from clauz3.spec import contract, effect
+
+Book = effect("book")
+
+
+@contract
+def each_deposit_at_most(n: int):
+    return Book.all(lambda b: b.deposit <= n)
+"""
+
+
+@pytest.fixture
+def cheap_first(tmp_path: Path) -> Path:
+    root = tmp_path / "cheap"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "effects.py").write_text(CHEAP_FIRST_EFFECTS)
+    (root / "contracts.py").write_text(CHEAP_FIRST_CONTRACTS)
+    return root
+
+
+def cheap_first_source(body: str, helpers: str = "") -> str:
+    return (
+        "import clauz3\n"
+        "from cheap.effects import cheap_first, has_room, status, book, Venue\n"
+        "from cheap import contracts as rules\n"
+        f"{helpers}"
+        "@clauz3.guarantee(rules.each_deposit_at_most(50))\n"
+        "def main() -> None:\n"
+        + "\n".join("    " + line for line in body.splitlines())
+        + "\n"
+    )
+
+
+ROOM = (
+    "for v in cheap_first():\n    if has_room(v):\n"
+    "        book(v.name, v.deposit)\n        break"
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "helpers"),
+    [
+        (ROOM, ""),
+        (
+            "for v in cheap_first():\n    room = has_room(v)\n    if room:\n"
+            "        book(v.name, v.deposit)\n        break",
+            "",
+        ),
+        (
+            'for v in cheap_first():\n    if status(v) == "open":\n'
+            "        book(v.name, v.deposit)\n        break",
+            "",
+        ),
+        (
+            "for v in cheap_first():\n    if free(v):\n"
+            "        book(v.name, v.deposit)\n        break",
+            "def free(v: Venue) -> bool:\n    return has_room(v)\n",
+        ),
+    ],
+    ids=["direct", "assigned", "string", "helper"],
+)
+def test_per_iteration_trusted_result_breaks_on_a_later_row(
+    cheap_first: Path, capsys: pytest.CaptureFixture[str], body: str, helpers: str
+) -> None:
+    program = cheap_first_source(body, helpers)
+    (result,) = prove_text(
+        program, trusted_roots=[cheap_first], import_paths=[cheap_first.parent]
+    )
+    assert result.proof.conclusion is Conclusion.FAIL, result.proof
+    assert result.proof.description == "guarantee"
+
+    # The FAIL is the right answer: a real run books row 1 at 90.
+    execute(
+        program,
+        source_name="room.py",
+        policy=build_policy(
+            trusted_roots=[cheap_first], import_roots=[cheap_first.parent]
+        ),
+        import_roots=[cheap_first.parent],
+    )
+    assert capsys.readouterr().out.splitlines() == ["book b 90"]
+
+
+def test_per_iteration_trusted_result_control_proves(cheap_first: Path) -> None:
+    """Guarding on the row's own deposit proves, so the FAILs above are not vacuous."""
+
+    body = ROOM.replace("if has_room(v):", "if has_room(v) and v.deposit <= 50:")
+    (result,) = prove_text(
+        cheap_first_source(body),
+        trusted_roots=[cheap_first],
+        import_paths=[cheap_first.parent],
+    )
+    assert result.proof.conclusion is Conclusion.OK, result.proof
