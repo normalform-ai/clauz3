@@ -12,7 +12,6 @@ are supplied separately by this library's ``contracts`` module.
 """
 
 import json
-import os
 import subprocess
 from email.utils import parseaddr
 
@@ -20,8 +19,7 @@ import deal
 from cz3tools.google_workspace.gmail.trusted.schemas import Message
 
 import clauz3
-
-DEFAULT_BACKEND = "gog"
+from clauz3.settings import get_setting
 
 
 @clauz3.requires(
@@ -138,7 +136,7 @@ def send_email(
     """
     if dry_run:
         return
-    backend = os.environ.get("CLAUZ3_EMAIL_BACKEND", DEFAULT_BACKEND)
+    backend = get_setting(__file__, "CLAUZ3_EMAIL_BACKEND")
     if backend == "gog":
         subprocess.run(
             ["gog", "gmail", "send", "--to", to, "--subject", subject, "--body", body],
@@ -184,7 +182,7 @@ def create_draft(to: str, subject: str, body: str) -> None:
     Only the gog backend supports drafts. Other backends fail before executing
     a command, without falling back to sending.
     """
-    backend = os.environ.get("CLAUZ3_EMAIL_BACKEND", DEFAULT_BACKEND)
+    backend = get_setting(__file__, "CLAUZ3_EMAIL_BACKEND")
     if backend != "gog":
         raise ValueError(
             f"create_draft requires CLAUZ3_EMAIL_BACKEND='gog', got {backend!r}"

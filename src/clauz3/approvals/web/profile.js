@@ -23,17 +23,27 @@
   };
   const known = (decision) => Object.hasOwn(labels, decision);
   const isApproved = (decision) => APPROVED.includes(decision);
-  const decisionTitle = (decision) =>
-    !decision
+  // An undecided history entry may have expired: the service records when
+  // its wait ran out and whether an approval page ever showed it.
+  const undecidedTitle = (event) =>
+    !event?.expired
       ? "Awaiting decision"
+      : event.shown
+        ? "Expired: shown, but nobody decided in time"
+        : "Expired: never shown on an approval page";
+  const decisionTitle = (decision, event) =>
+    !decision
+      ? undecidedTitle(event)
       : known(decision)
         ? labels[decision]
         : `Unknown decision “${decision}” (not approved)`;
-  const decisionBadge = (decision) =>
+  const decisionBadge = (decision, event) =>
     isApproved(decision)
       ? "Approved"
       : !decision
-        ? "Pending"
+        ? event?.expired
+          ? "Expired"
+          : "Pending"
         : known(decision)
           ? "Reviewed"
           : "Unknown";
@@ -158,7 +168,7 @@
       const title =
         tab === "rules"
           ? `${allowed ? "Approve" : "Reject"} matching contracts`
-          : decisionTitle(entry.decision);
+          : decisionTitle(entry.decision, entry);
       heading.append(
         text("h3", title),
         text(
@@ -167,7 +177,7 @@
             ? entry.enabled
               ? "Enabled"
               : "Disabled"
-            : decisionBadge(entry.decision),
+            : decisionBadge(entry.decision, entry),
           `profile-badge ${tab === "rules" && !entry.enabled ? "disabled" : allowed ? "allowed" : "reviewed"}`,
         ),
       );

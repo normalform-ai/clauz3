@@ -73,11 +73,20 @@ def _ensure_not_symlink(path: Path) -> None:
 
 
 def _read_store() -> dict[str, str]:
+    return _read_document()[0]
+
+
+def _read_document() -> tuple[dict[str, str], set[str]]:
+    """Stored values, and the names saved as non-secret settings.
+
+    Only those names' values may be displayed; everything else stored here,
+    including anything saved with ``clauz3 credentials set``, is a secret.
+    """
     path = credentials_path()
     try:
         _ensure_not_symlink(path)
         if not path.exists():
-            return {}
+            return {}, set()
         if not path.is_file():
             raise CredentialError(f"credential store is not a regular file: {path}")
         if path.stat().st_size > MAX_CREDENTIALS_BYTES:
@@ -101,17 +110,39 @@ def _read_store() -> dict[str, str]:
                 f"credential {key!r} in {path} must be a non-empty string"
             )
         result[str(key)] = value
-    return result
+    displayable = raw.get("displayable", []) if "credentials" in raw else []
+    if not isinstance(displayable, list) or not all(
+        isinstance(name, str) for name in displayable
+    ):
+        raise CredentialError(f"credential store {path} has invalid displayable field")
+    return result, set(displayable) & result.keys()
 
 
-def _write_store(entries: dict[str, str]) -> Path:
+def stored_credentials() -> tuple[dict[str, str], set[str]]:
+    """Every stored value by name, and the names whose values may be shown.
+
+    For host-side code that resolves settings. Raises
+    :class:`CredentialError` if the store cannot be read.
+    """
+    return _read_document()
+
+
+def _write_store(entries: dict[str, str], displayable: set[str]) -> Path:
     path = credentials_path()
     _ensure_not_symlink(path)
     parent = path.parent
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (
         json.dumps(
-            {"version": 1, "credentials": dict(sorted(entries.items()))},
+            {
+                "version": 1,
+                "credentials": dict(sorted(entries.items())),
+                **(
+                    {"displayable": sorted(displayable & entries.keys())}
+                    if displayable & entries.keys()
+                    else {}
+                ),
+            },
             indent=2,
         )
         + "\n"
@@ -165,8 +196,12 @@ def require_credential(name: str, *, hint: str = "") -> str:
     )
 
 
-def set_credential(name: str, value: str) -> Path:
-    """Save ``name`` in the user-wide credential store with ``0600`` permissions."""
+def set_credential(name: str, value: str, *, displayable: bool = False) -> Path:
+    """Save ``name`` in the user-wide credential store with ``0600`` permissions.
+
+    ``displayable`` marks a non-secret setting's value, which the Libraries
+    page and ``clauz3 settings list`` may show; any other value is a secret.
+    """
     validate_credential_name(name)
     if not isinstance(value, str):
         raise CredentialError("credential value must be a string")
@@ -179,9 +214,13 @@ def set_credential(name: str, value: str) -> Path:
         raise CredentialError(
             f"credential {name} is longer than {MAX_CREDENTIAL_VALUE_BYTES} bytes"
         )
-    entries = _read_store()
+    entries, shown = _read_document()
     entries[name] = cleaned
-    return _write_store(entries)
+    if displayable:
+        shown.add(name)
+    else:
+        shown.discard(name)
+    return _write_store(entries, shown)
 
 
 def delete_credential(name: str) -> bool:
@@ -190,11 +229,11 @@ def delete_credential(name: str) -> bool:
     Returns ``True`` if an entry was removed, ``False`` if it was not stored.
     """
     validate_credential_name(name)
-    entries = _read_store()
+    entries, shown = _read_document()
     if name not in entries:
         return False
     del entries[name]
-    _write_store(entries)
+    _write_store(entries, shown)
     return True
 
 

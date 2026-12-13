@@ -38,8 +38,13 @@ class Contracts(typing.NamedTuple):
 
 
 def eval_contracts(
-    func: astroid.FunctionDef, ctx: Context, *, completed: bool,
+    func: astroid.FunctionDef, ctx: Context, *, completed: bool, pre: bool = True,
 ) -> Contracts:
+    """Evaluate ``func``'s declared contracts in ``ctx``.
+
+    ``pre=False`` skips the preconditions, for a pass after the body has run:
+    Python checks a precondition on entry, against the arguments as passed.
+    """
     declarations = tuple(ctx.get_contracts(func))
     if completed and any(c.name in {'post', 'ensure'} for c in declarations):
         _require_modeled_post_return(func=func, ctx=ctx)
@@ -49,7 +54,7 @@ def eval_contracts(
         raises=set(),
     )
     for contract in declarations:
-        if contract.name == 'pre':
+        if contract.name == 'pre' and pre:
             value = _eval_pre(ctx=ctx, args=contract.args)
             if value is None:
                 continue

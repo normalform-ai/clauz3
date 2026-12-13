@@ -44,3 +44,19 @@ test("known decisions keep their labels and badges", () => {
   assert.equal(decisionTitle(null), "Awaiting decision");
   assert.equal(decisionBadge(null), "Pending");
 });
+
+test("an undecided entry says whether it expired and whether anyone saw it", () => {
+  assert.equal(decisionTitle(null, { expired: null }), "Awaiting decision");
+  assert.equal(decisionBadge(null, {}), "Pending");
+  assert.equal(
+    decisionTitle(null, { expired: 1797049499, shown: null }),
+    "Expired: never shown on an approval page",
+  );
+  assert.equal(
+    decisionTitle(null, { expired: 1797049499, shown: 1797049200 }),
+    "Expired: shown, but nobody decided in time",
+  );
+  assert.equal(decisionBadge(null, { expired: 1797049499 }), "Expired");
+  // A decision recorded after expiry still reads as that decision.
+  assert.equal(decisionTitle("rejected", { expired: 1797049499 }), "Rejected");
+});

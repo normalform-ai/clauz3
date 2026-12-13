@@ -49,7 +49,7 @@ and `clauz3 test stdlib:<name>` does the same for a single tool.
 | `google_workspace` | Search and read Gmail, save drafts, preview or send email through gog, with read-only, recipient, content and count limits. | [Google Workspace](../stdlib/google_workspace.md) |
 | `db` | Read typed rows from DuckDB, CSV, Parquet, or folders via DuckDB. | [db](../stdlib/db.md) |
 | `web_fetch` | HTTP GET/POST via `urllib`, with URL-prefix, no-POST, and exfil-style URL-content guards. | [web_fetch](../stdlib/web_fetch.md) |
-| `web_search` | Search via a configurable JSON backend, with query-content guards. | [web_search](../stdlib/web_search.md) |
+| `web_search` | Search via SearXNG or a JSON adapter you configure, with query-content guards. | [web_search](../stdlib/web_search.md) |
 | `env` | Read environment variables with name allowlist / blocklist / prefix vetoes. | [env](../stdlib/env.md) |
 | `git` | Run local `git` subcommands and pushes with subcommand / location / push-target policies. | [git](../stdlib/git.md) |
 | `gh` | Run the GitHub CLI with verb / object / repository policies. | [gh](../stdlib/gh.md) |

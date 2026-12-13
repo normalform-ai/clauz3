@@ -1,6 +1,7 @@
 """Owned workers have bounded proof time and independently observable status."""
 
 import asyncio
+import io
 import json
 import sys
 import time
@@ -205,7 +206,11 @@ def test_pending_requires_service_confirmation(
     asyncio.run(inspect())
 
 
-def test_solver_budget_is_clamped_and_monitor_is_scoped() -> None:
+def test_solver_budget_is_clamped_and_monitor_is_scoped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A whole core, so a busy test host does not stretch the timeout.
+    monkeypatch.setattr(proof.Monitor, "cpu_share", lambda self: 1.0)
     assert proof.solver_timeout_ms(5000) == 5000
     with proof.monitoring(proof.Monitor(time.process_time() + 0.1, lambda _: None)):
         assert 0 < proof.solver_timeout_ms(5000) <= 100
@@ -258,7 +263,9 @@ def test_interactive_proof_stops_at_first_unknown_and_labels_call(
     monkeypatch.setattr(Theorem, "_prove", staticmethod(unresolved))
     # This tests early stopping and metadata, not construction speed. Keep the
     # monitor's clock fixed without changing the clock used by other modules.
-    monkeypatch.setattr(proof, "time", SimpleNamespace(process_time=lambda: 0.0))
+    monkeypatch.setattr(
+        proof, "time", SimpleNamespace(process_time=lambda: 0.0, monotonic=lambda: 0.0)
+    )
     events: list[dict[str, object]] = []
     with proof.monitoring(proof.Monitor(10.0, events.append)):
         results = prove_text(source, trusted_roots=[package], import_paths=[tmp_path])
@@ -543,7 +550,7 @@ def test_expired_approval_wait_is_its_own_phase(
         assert status["phase"] == "approval_expired"
         assert cast(float, status["approval_wait_seconds"]) >= 0.2
         assert result.startswith(f"run id: {status['run_id']}\nphase: approval_expired")
-        assert "Approval wasn't given within 1 second; nothing ran." in result
+        assert "Approval timed out after 1 second; nothing ran." in result
         assert "Resubmit the program when the approver is ready." in result
         # A finished run frees the slot for the resubmission.
         assert "still active" not in await runs.run("", ignore)
@@ -701,3 +708,57 @@ def test_malformed_consent_handoff_is_refused() -> None:
 def test_consent_url_must_be_http() -> None:
     with pytest.raises(ValueError, match="invalid consent_url"):
         module._consent_url({"url": "javascript:alert(1)"})
+
+
+@pytest.mark.parametrize(
+    ("first_shown_at", "phrase"),
+    [
+        (1797049200.0, "the request was shown on an approval page, but nobody"),
+        (None, "the request was never shown on an approval page (was one open?)"),
+    ],
+)
+def test_expired_approval_says_whether_the_request_was_shown(
+    tmp_path: Path,
+    worker: Callable[[str], None],
+    monkeypatch: pytest.MonkeyPatch,
+    first_shown_at: float | None,
+    phrase: str,
+) -> None:
+    """The agent should not have to guess why nobody decided.
+
+    With the default timeouts the worker gives up first, while the service
+    still holds the request: no expiry yet, only its wait fields.
+    """
+    record = {
+        "request_id": "clr_test",
+        "status": "pending",
+        "expires_at": 1797049500.0,
+        **({"first_shown_at": first_shown_at} if first_shown_at else {}),
+    }
+
+    class Answer(io.BytesIO):
+        def __enter__(self) -> "Answer":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self.close()
+
+    monkeypatch.setattr(module, "configured_service_url", lambda cwd: "http://s")
+    monkeypatch.setattr(
+        module, "urlopen", lambda url, timeout: Answer(json.dumps(record).encode())
+    )
+    worker(
+        "emit(phase='submitting_approval', request_id='clr_test')\n"
+        "assert os.read(gate, 1) == b'1'\n"
+        "raise SystemExit(4)\n"
+    )
+
+    async def inspect() -> None:
+        runs = Runs(tmp_path, [])
+        result = await asyncio.wait_for(runs.run("", ignore), 10)
+        status = runs.status()[0]
+        assert status["phase"] == "approval_expired"
+        assert status["approval_shown"] is (first_shown_at is not None)
+        assert phrase in result
+
+    asyncio.run(inspect())

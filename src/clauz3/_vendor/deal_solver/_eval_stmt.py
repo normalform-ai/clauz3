@@ -9,6 +9,7 @@ from clauz3.diagnostics import proof as proof_monitor
 
 from ._ast import infer
 from ._context import BreakInfo, Context, ExceptionInfo, ReturnInfo
+from ._context._layer import RAISE
 from ._context._branch import merge_branch_layers
 from ._context._trace import BOOLEAN_OPERAND, GUARDED_EXPRESSION, QUANTIFIED_LOOP_BODY
 from ._eval_expr import apply_bin_op, eval_expr
@@ -387,7 +388,15 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
 
     bounds = quantifier.bounds_expr()
     if quantifier.stop is not None:
-        broke = or_expr(*(brk.cond for brk in body_ctx.breaks.layer), ctx=ctx)
+        # The loop also stops at the first iteration that ends the path early
+        # (a refused trusted call, a failed precondition, a raise). Counting
+        # that iteration as the stop keeps later iterations out of bounds: a
+        # refusal before the ``break`` must not let the loop run on.
+        broke = or_expr(
+            *(brk.cond for brk in body_ctx.breaks.layer),
+            *(exc.cond for exc in body_ctx.exceptions.layer),
+            ctx=ctx,
+        )
         _constrain_stop(quantifier, broke.expr, ctx=ctx)
         facts = [
             _mark_at_stop(fact, quantifier, broke.expr, ctx=ctx)
@@ -407,7 +416,15 @@ def eval_for(node: astroid.For, ctx: Context) -> None:
         reached = types.bool(z3.Exists(i_var, z3.And(bounds, exc.cond.expr)))
         # Symbolic loops must be exception-free even when an embedding caller
         # declares @deal.raises. We do not model which iteration aborts a loop.
-        ctx.expected.add(reached.m_not(ctx=ctx))
+        # A failed precondition is already an obligation of the body (quantified
+        # above), and a trusted call's refusal is never one. Each iteration's
+        # refusal is its own proposition, so an iteration that refuses drops its
+        # own later facts and givens; a model may also let other iterations
+        # refuse or not. The effects counted on such a path are a superset of a
+        # real prefix's, which is sound for the prefix-closed contracts checked
+        # there, and a completed run has no refusal at all.
+        if exc.kind == RAISE:
+            ctx.expected.add(reached.m_not(ctx=ctx))
         ctx.exceptions.add(exc._replace(cond=reached))
 
 

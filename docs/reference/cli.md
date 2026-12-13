@@ -349,10 +349,14 @@ proof can hold the agent's call. The operator sets both per server, for example
 `CLAUZ3_PROOF_TIMEOUT_SECONDS=60 CLAUZ3_PROOF_WALL_TIMEOUT_SECONDS=900 clauz3 ui`
 (finite and positive; the backstop may not be shorter than the budget). The
 agent cannot override either in a tool call. Individual solver checks also keep
-their existing limits, clamped to the remaining CPU budget; Z3 measures those
-per-check limits in wall time, so on a very busy host a single hard obligation
-can still come back unresolved early. An unresolved obligation stops an
-interactive proof immediately and is reported as unresolved, not disproved.
+their existing limits, clamped to the remaining CPU budget. Z3 measures those
+per-check limits in wall time, so a session proof stretches each one by the
+share of a core it has been getting (down to a fiftieth): on a busy host a check
+gets about the CPU time it would get on an idle one; the worker's CPU watchdog
+still enforces the budget if the host frees up mid-check. An unresolved obligation stops an interactive proof immediately
+and is reported as unresolved, not disproved.
+`scripts/proof_load_benchmark.py` (and `just load-test`) proves a trivial
+program through the session worker with CPU burners on every core.
 
 A deadline is never a disproof, and the agent is told so. The run is `refused`
 with `deadline: "cpu"` or `deadline: "wall"` in its status and a message that
@@ -882,6 +886,11 @@ A `Warning:` line (JSON `warnings`) flags a user-wide library still in the old
 that cannot be loaded, the file and the cause; while it is selected, every
 program is refused. See
 [Libraries that cannot be loaded](../how-to/install-layers.md#libraries-that-cannot-be-loaded).
+A `Needs setup` line (JSON `setup`) names an installed library with a required
+setting that is missing or a setting that is invalid; its effects fail until
+it is set (see [`clauz3 settings`](#clauz3-settings)). The agent's `libraries`
+and `tools` calls report the same, so it does not write a program that will
+fail at run time.
 Discovery is an allowed agent operation; installation remains an operator action.
 
 ## `clauz3 prove`
@@ -1241,10 +1250,43 @@ are never printed. Connections are described in
 
 A library reads a credential with `clauz3.credentials.get_credential(NAME)`,
 which checks the environment first and then the store. Agent programs cannot
-import `clauz3.credentials`. Libraries list the credentials they need under
-`credentials:` in a setup step (see
-[Library manifests](library-manifests.md)), and the Libraries page offers the
-same set and remove controls.
+import `clauz3.credentials`. Libraries declare the values they need as
+`settings` in their manifest (see
+[Library settings](library-manifests.md#library-settings)); a secret setting
+is a credential stored here, and `credentials list` includes it. Prefer
+[`clauz3 settings`](#clauz3-settings), which validates values against the
+declaration.
+
+## `clauz3 settings`
+
+List, set or clear the settings a library declares in its manifest, such as
+web_search's `CLAUZ3_SEARCH_URL` (see
+[Library settings](library-manifests.md#library-settings)). They are the same
+settings the Libraries page of `clauz3 ui` shows.
+
+```
+clauz3 settings list [LIBRARY] [--json]
+clauz3 settings set LIBRARY NAME
+clauz3 settings unset LIBRARY NAME
+```
+
+| Subcommand | Description |
+| --- | --- |
+| `list` | Each setting of `LIBRARY` (by default, of every installed library): whether it is secret and required, and its state: `set` (with its source, `environment`, `store` or `default`), `missing` (required and not set), `unset` (optional), `invalid`, or `error` (the store cannot be read). Defaults and values saved with `clauz3 settings set` (or the Libraries page) for non-secret settings are shown. Secret values, environment values and values saved with `clauz3 credentials set` never are. |
+| `set` | Read a value from a prompt (hidden for secrets) or from standard input when piped, validate it against the declaration (a URL, or one of the declared choices), and save it. Values are never taken from the command line. |
+| `unset` | Remove the stored value. An environment variable or the manifest default still applies. |
+
+`LIBRARY` is the name of a library installed in the current project, such as
+`web_search` or `google_workspace/gmail`. Values are kept in the host's store
+(`credentials.json` under `$CLAUZ3_HOME`, mode `0600`), the same store as
+[`clauz3 credentials`](#clauz3-credentials), never in a project. A setting
+resolves from the environment variable of the same name first, then the
+store, then the manifest default.
+
+```bash
+clauz3 settings set web_search CLAUZ3_SEARCH_URL   # prompts for the URL
+op read op://dev/brave/key | clauz3 settings set web_search CLAUZ3_SEARCH_API_KEY
+```
 
 ## `clauz3 config`
 

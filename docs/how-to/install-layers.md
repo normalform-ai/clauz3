@@ -68,6 +68,27 @@ Installing a library does not install its Python dependencies or external tools,
 authorize an account, or run setup instructions. Missing metadata is not evidence
 that these prerequisites are unnecessary; consult the source documentation.
 
+### Library settings
+
+Some libraries need values before they can run, such as web_search's search
+endpoint. In `clauz3 ui`, open **Libraries** and choose **Settings**: each
+installed library lists its settings with their state (set, missing, invalid).
+A library with a missing required setting is greyed out as **Needs setup**,
+with a link to the field. Enter the value and save; secrets are masked, never
+shown again, and can only be replaced or cleared. From a terminal:
+
+```bash
+clauz3 settings list
+clauz3 settings set web_search CLAUZ3_SEARCH_URL
+```
+
+Values are stored on your computer, outside the workspace (`credentials.json`
+under `$CLAUZ3_HOME`), and read only by the library's trusted code when an
+effect runs. An environment variable of the same name takes precedence. Until
+a required setting is set, the agent is told the library is unavailable, so it
+does not write a program that would fail. See
+[Library settings](../reference/library-manifests.md#library-settings).
+
 ## Project layout
 
 Installed libraries live under `.clauz3/`, alongside other clauz3-owned files

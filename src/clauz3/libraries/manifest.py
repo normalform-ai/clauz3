@@ -1,24 +1,28 @@
 """Read library-owned metadata without importing code or running setup steps."""
 
 import json
+import re
 from copy import deepcopy
 from functools import lru_cache
 from hashlib import sha256
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import best_match
 from yaml.nodes import MappingNode
 from yaml.tokens import AliasToken
 
 from clauz3.libraries.layout import TOOLS_PACKAGES
 
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+
 MANIFEST = "clauz3.yaml"
 PACKAGE_SNAPSHOT = ".clauz3-package.yaml"
 MAX_METADATA_BYTES = 128_000
+#: What a ``format: url`` setting accepts.
+URL_PATTERN = re.compile(r"^https?://[^\s/?#]+[^\s]*$")
 
 
 class ManifestError(ValueError):
@@ -60,12 +64,18 @@ def load_yaml(text: str, label: str) -> dict[str, Any]:
 
 
 @lru_cache(maxsize=2)
-def _validator(kind: str) -> Draft202012Validator:
+def _validator(kind: str) -> "Draft202012Validator":
+    # Imported on first use: jsonschema costs a tenth of a second to import,
+    # and every proof worker imports this module without reading a manifest.
+    from jsonschema import Draft202012Validator
+
     schema = json.loads((files("clauz3") / f"schemas/{kind}.schema.json").read_text())
     return Draft202012Validator(schema)
 
 
 def _parse(text: str, *, label: str, kind: str) -> dict[str, Any]:
+    from jsonschema.exceptions import best_match
+
     data = load_yaml(text, label)
     try:
         # best_match descends into the optional (nullable) sections, so a bad
@@ -84,7 +94,35 @@ def _parse(text: str, *, label: str, kind: str) -> dict[str, Any]:
     names = [tool["name"] for tool in data.get("requirements", {}).get("tools", [])]
     if len(set(names)) != len(names):
         raise ManifestError(f"{label}: tool names must be unique")
+    _check_settings(data.get("settings", []), label)
     return data
+
+
+def _check_settings(settings: list[dict[str, Any]], label: str) -> None:
+    """Cross-field rules the JSON Schema cannot state.
+
+    >>> _check_settings([{"name": "K", "secret": True, "default": "x"}], "m")
+    Traceback (most recent call last):
+    ...
+    clauz3.libraries.manifest.ManifestError: m: secret setting K cannot have a default
+    >>> _check_settings([{"name": "B", "choices": ["a"], "default": "b"}], "m")
+    Traceback (most recent call last):
+    ...
+    clauz3.libraries.manifest.ManifestError: m: default of B is not one of its choices
+    """
+    names = [setting["name"] for setting in settings]
+    if len(set(names)) != len(names):
+        raise ManifestError(f"{label}: setting names must be unique")
+    for setting in settings:
+        name, default = setting["name"], setting.get("default")
+        if default is None:
+            continue
+        if setting.get("secret"):
+            raise ManifestError(f"{label}: secret setting {name} cannot have a default")
+        if setting.get("choices") and default not in setting["choices"]:
+            raise ManifestError(f"{label}: default of {name} is not one of its choices")
+        if setting.get("format") == "url" and not URL_PATTERN.fullmatch(default):
+            raise ManifestError(f"{label}: default of {name} must be a URL")
 
 
 def parse_manifest(text: str, *, label: str, domain: str) -> dict[str, Any]:
