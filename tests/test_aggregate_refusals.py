@@ -1,7 +1,9 @@
 """Pin which aggregate and loop contracts the prover refuses and which it encodes.
 
 ``docs/reference/effect-specs.md`` ("What the prover refuses") lists these
-cases; each row there has a case here, so the list cannot drift from the code.
+cases. The aggregate, ``shares_value`` and comparison rows have a case here, so
+they cannot drift from the code; the fluent row is pinned in
+``tests/test_fluents.py``.
 A refused case ends in an ``UnsupportedError`` (``SKIP`` or ``PARTIAL``), never a
 counterexample. An encoded case reaches the solver; its conclusion is pinned
 too, so a refusal that is lifted later shows up as a changed row.
@@ -201,6 +203,8 @@ def test_refused(layer: Path, body: str, guarantee: str, message: str) -> None:
         ),
         # A lower bound in a loop without break is encoded.
         ("for v in search():\n    book(v.name, 1)", "at_least(0)", Conclusion.OK),
+        # ...and the loop fact is load-bearing: the source may be empty.
+        ("for v in search():\n    book(v.name, 1)", "at_least(1)", Conclusion.FAIL),
         # An upper bound over a breaking loop is encoded.
         (BOOK_THEN_BREAK, "deposits_at_most(20)", Conclusion.OK),
         # A lower bound over an effect that occurs only on the breaking
@@ -233,6 +237,7 @@ def test_refused(layer: Path, body: str, guarantee: str, message: str) -> None:
         "sum-row-dependent-upper",
         "sum-row-dependent-lower",
         "count-lower-bound-no-break",
+        "count-positive-lower-bound-no-break",
         "sum-upper-bound-off-break",
         "sum-lower-bound-at-stop",
         "lower-bound-other-relation-breaks",

@@ -267,8 +267,10 @@ reachable with equal selected values.
 
 A refused guarantee ends the proof with `SKIP` or `PARTIAL` and an
 `UnsupportedError` naming the reason; it never yields a counterexample, and a
-human decides. This is the complete list of refusals that depend on the
-contract as well as the program. `tests/test_aggregate_refusals.py` pins the
+human decides. These are the refusals that depend on how the contract meets
+the program's loops; refusals of the relation lambda itself (an unknown
+field, a lambda that may raise, an unchecked obligation) are under
+[Lambda Subset](#lambda-subset). `tests/test_aggregate_refusals.py` pins the
 aggregate, `shares_value` and comparison rows, together with the neighbouring
 cases that are encoded rather than refused; `tests/test_fluents.py` pins the
 fluent row.
@@ -278,7 +280,6 @@ fluent row.
 | A lower bound (`>=`, `>`) on a `count()` or `sum()` whose relation has a fact counted per iteration of a `for` loop that can `break` | `ComparisonSpec.solve` | Such a fact contributes the per-iteration term, an over-approximation that is sound only for upper bounds. A fact that occurs only on the breaking iteration (its condition implies the break) is counted exactly at the stop index, so a lower bound over it is encoded. The refusal looks only at the relation's own facts: a lower bound on `book` is encoded when the breaking loop emits only `note`. |
 | A `sum(selector)` that reads the row, over nested loops whose inner query is called inside the outer loop | `_promotion_bound` | The promotion law needs the row count `n` as the product of the loop lengths, which holds only when the inner length does not depend on the outer row. `count()` over the same loops is encoded. |
 | A `sum(selector)` that reads the row, inside a loop, whose selector is not an `int` | `_promotion_bound` | The promotion law's fresh total is an `Int`; a `Real` term could make its axioms unsatisfiable. |
-| A `sum(selector)` over a loop used as a value rather than compared with `<=`, `<`, `>=` or `>` | `SumSpec.value` | The promotion law's axioms have to guard a comparison. |
 | `shares_value` over a relation with a fact emitted in a loop | `SharedValueSpec.solve` | The existential join is encoded over unquantified facts only. |
 | `distinct` over a loop fact whose argument proxy cannot be rebuilt after renaming the index | `_substituted_proxy` | The pairwise clause needs both copies of the argument. |
 | A fluent-changing call inside a symbolic loop | `clauz3.fluent` | A quantified fact has no order, and a fluent's final value depends on order. Unrolled loops over literal sequences are fine. |
@@ -302,14 +303,10 @@ container writes in a query loop, iteration over anything but a trusted query
 result, a literal sequence or `range(N)`) are listed with the
 [Python subset](python-subset.md#supported-statements).
 
-Failure paths do not add refusals. Without PR #110, every lower bound is
-checked only on runs that complete. With it, a `sum(...) >= n` or `> n` is
-also required on a path that stops early once a performed effect contributed a
-negative amount (`LowerBoundAfterDecreaseSpec`). That check encodes the same
-comparison, so it refuses exactly where the completion check above refuses. A `count()` lower
-bound, a fluent and `shares_value` stay completion-only, which is a scope, not
-a refusal. A `sum(...) <= n` with `n < 0` is not refused either: it fails,
-because a run that refuses at its first call has a total of 0.
+Failure paths do not add refusals. A lower bound is checked only on runs
+that complete; an upper bound is also checked on paths that stop early (see
+`docs/design/failure-paths.md`). Being completion-only is a scope, not a
+refusal.
 
 ## Lambda Subset
 
