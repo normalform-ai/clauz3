@@ -60,7 +60,8 @@ def _file_fields(payload: dict[str, object]) -> tuple[str, str, str]:
     ...     "webViewLink": "https://docs.google.com/document/d/1abc/edit"}})
     ('1abc', 'Notes', 'https://docs.google.com/document/d/1abc/edit')
 
-    A missing link becomes an empty string; a missing ``file`` is an error:
+    A missing link becomes an empty string; a missing ``file``, or an ``id``
+    or ``name`` that is not a string, is an error:
 
     >>> _file_fields({"file": {"id": "1abc", "name": "Notes"}})
     ('1abc', 'Notes', '')
@@ -72,11 +73,19 @@ def _file_fields(payload: dict[str, object]) -> tuple[str, str, str]:
     Traceback (most recent call last):
     ...
     ValueError: gog did not report the document
+    >>> _file_fields({"file": {"id": None, "name": "Notes"}})
+    Traceback (most recent call last):
+    ...
+    ValueError: gog did not report the document
     """
     file = payload.get("file")
-    if not isinstance(file, dict) or "id" not in file or "name" not in file:
+    if (
+        not isinstance(file, dict)
+        or not isinstance(file.get("id"), str)
+        or not isinstance(file.get("name"), str)
+    ):
         raise ValueError("gog did not report the document")
-    return str(file["id"]), str(file["name"]), str(file.get("webViewLink") or "")
+    return file["id"], file["name"], str(file.get("webViewLink") or "")
 
 
 @clauz3.requires(lambda title: len(title) > 0, message="title must be non-empty")
@@ -95,6 +104,8 @@ def _file_fields(payload: dict[str, object]) -> tuple[str, str, str]:
 )
 @clauz3.ensures(lambda title, result: result.origin == "created")
 @clauz3.ensures(lambda title, result: result.title == title)
+@clauz3.ensures(lambda title, result: len(result.id) > 0)
+@clauz3.ensures(lambda title, result: not result.id.startswith("-"))
 @deal.has("network", "io", "syscall")
 @clauz3.trusted
 @performs(lambda title: Create(title=title))
@@ -104,8 +115,9 @@ def create_doc(title: str) -> Doc:
     The document is created in the account's My Drive root, private to that
     account: nothing is shared and no permission is granted. It never opens,
     overwrites or renames an existing document, even one with the same title.
-    The result is a ``Doc`` with ``origin == "created"``; pass it to
-    ``append_text`` or ``replace_text`` to add content. ``title`` must be
+    The result is a ``Doc`` with ``origin == "created"`` and a nonempty
+    ``id`` that does not start with ``-``; pass it to ``append_text`` or
+    ``replace_text`` to add content, or its ``id`` to ``read_doc``. ``title`` must be
     nonempty and must not start or end with a space, tab or newline: gog
     trims surrounding whitespace, and the created title must equal ``title``.
     Rarer whitespace is refused at run time, before gog runs.
@@ -118,6 +130,8 @@ def create_doc(title: str) -> Doc:
     doc_id, name, url = _file_fields(payload)
     if name != title:
         raise ValueError(f"gog created {name!r}, not {title!r}")
+    if not doc_id or doc_id.startswith("-"):
+        raise ValueError(f"gog reported an unusable document ID {doc_id!r}")
     return Doc(id=doc_id, title=name, url=url, origin="created")
 
 

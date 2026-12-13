@@ -114,6 +114,21 @@ class CreateTests(FakeGogTestCase):
         with self.assertRaisesRegex(ValueError, "gog created 'Other'"):
             effects.create_doc("Notes")
 
+    def test_an_unusable_document_id_is_an_error(self) -> None:
+        for reported in ('""', '"-1x"'):
+            os.environ["FAKE_GOG_REPLIES"] = (
+                '{"create": {"file": {"id": ' + reported + ', "name": "Notes"}}}'
+            )
+            with self.assertRaisesRegex(ValueError, "unusable document ID"):
+                effects.create_doc("Notes")
+
+    def test_a_non_string_document_id_is_an_error(self) -> None:
+        os.environ["FAKE_GOG_REPLIES"] = (
+            '{"create": {"file": {"id": null, "name": "Notes"}}}'
+        )
+        with self.assertRaisesRegex(ValueError, "did not report the document"):
+            effects.create_doc("Notes")
+
 
 class OpenAndReadTests(FakeGogTestCase):
     def test_open_looks_up_metadata_and_marks_it_named(self) -> None:
