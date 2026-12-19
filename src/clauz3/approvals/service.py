@@ -848,6 +848,7 @@ def create_approval_app(
             record.pop("contract_documentation", None)
             record.pop("contract_descriptions", None)
             record.pop("contract_identities", None)
+            record.pop("contract_scopes", None)
             record.pop("domain_notices", None)
             record.pop("domain_notices_unverified", None)
             record.pop("domain_notices_submitted", None)
@@ -871,6 +872,7 @@ def create_approval_app(
                     "contract_documentation",
                     "contract_descriptions",
                     "contract_identities",
+                    "contract_scopes",
                 ):
                     record[field] = presentation.get(field, {})
             for field in (

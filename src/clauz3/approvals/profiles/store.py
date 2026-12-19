@@ -91,6 +91,7 @@ class ProfileStore:
                 "contract_documentation",
                 "contract_descriptions",
                 "contract_identities",
+                "contract_scopes",
                 "coverage",
                 "trusted_roots",
                 "import_roots",

@@ -13,16 +13,18 @@ justified something that happens *earlier* on it.
   calls before it.
 * **Effects before a failure.** A path can end early: a ``raise``, a failed
   ``requires``, or a trusted call that refuses. Its earlier effects have
-  already happened. A prefix-closed contract (``all``, ``empty``,
-  ``distinct``, ``count() <= n``, ``sum <= n`` with non-negative
-  contributions) is now checked on every such path, with the effects so far;
-  other contracts keep their normal-completion reading.
+  already happened. A safety contract (``all``, ``empty``, ``distinct``,
+  ``count() <= n``, ``sum <= n`` whatever the signs, and ``sum >= n`` once a
+  contribution has lowered the total) is now checked on every such path,
+  with the effects so far; other contracts keep their normal-completion
+  reading.
 
 ``docs/design/failure-paths.md`` states the result these tests pin.
 """
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,7 +35,9 @@ import z3
 from clauz3 import spec
 from clauz3._vendor.deal_solver import Conclusion
 from clauz3._vendor.deal_solver._proxies import BoolSort
+from clauz3.approvals.descriptions import SCOPE_NOTES, render_guarantees
 from clauz3.prover import ProofResult, prove_text
+from clauz3.sessions.terminal_bridge import render_request
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME_ROOT = ROOT / "examples/home-automation"
@@ -64,7 +68,7 @@ def only(addresses: list[str]) -> ContractSpec:
 
 @contract
 def at_least(count: int) -> ContractSpec:
-    """At least this many emails are sent: not prefix-closed."""
+    """At least this many emails are sent: not a safety contract."""
     return Email.count() >= count
 
 
@@ -75,8 +79,20 @@ def spend_at_most(limit: int) -> ContractSpec:
 
 
 @contract
+def spend_cap_as_lower_bound(limit: int) -> ContractSpec:
+    """The same cap written as a lower bound on the negated charges."""
+    return Charge.sum(lambda c: 0 - c.amount) >= limit
+
+
+@contract
+def earn_at_least(limit: int) -> ContractSpec:
+    """The charges add up to at least this much: a goal, not a cap."""
+    return Charge.sum(lambda c: c.amount) >= limit
+
+
+@contract
 def only_and_at_least(addresses: list[str], count: int) -> ContractSpec:
-    """A conjunction with one prefix-closed and one non-prefix-closed part."""
+    """A conjunction with one safety and one completion-only part."""
     every = Email.all(lambda e: e.addr in addresses)
     return ConjunctionSpec((every, Email.count() >= count))
 
@@ -310,7 +326,7 @@ def test_an_email_sent_before_a_declared_raise_is_rejected(tmp_path: Path) -> No
     ``main`` declares the ``ValueError``, so the raise is not an obligation
     and the guarantee itself must reject the path. ``main`` before this change
     did the same (a declared raise path was a model of the givens); this pins
-    that the prefix-closed check keeps it. The test that needs the new
+    that the every-path check keeps it. The test that needs the new
     obligation is the refusing second send above.
     """
 
@@ -343,7 +359,7 @@ if addr != "bob@example.com":
 def test_a_lower_bound_is_checked_on_a_declared_raise_path(tmp_path: Path) -> None:
     """A declared raise is not a refusal: every guarantee holds on its path.
 
-    ``at_least(1)`` is not prefix-closed, so a refusing call is excused from
+    ``at_least(1)`` is not a safety contract, so a refusing call is excused from
     it, but a path through a declared ``raise`` is checked as before: here
     it sends nothing.
     """
@@ -372,7 +388,7 @@ send_email(addr, "second")
 
 
 def test_a_spend_before_a_refusing_call_is_checked(tmp_path: Path) -> None:
-    """``sum <= n`` with non-negative contributions is prefix-closed."""
+    """``sum <= n`` is a running-total bound, checked before a refusal."""
 
     body = """
 amount = lookup_amount()
@@ -401,7 +417,7 @@ if amount >= 0:
 def test_a_lower_bound_keeps_its_normal_completion_reading(
     tmp_path: Path, guarantee: str
 ) -> None:
-    """``count() >= 1`` is not prefix-closed: a run that stops early may send none.
+    """``count() >= 1`` is not a safety contract: a run that stops early may send none.
 
     Every trusted call may refuse, so on paths that stop early the email may
     not have been sent. The contract describes completed runs, as before.
@@ -414,7 +430,7 @@ lookup_address()
     assert _prove(tmp_path, body, guarantee).proof.conclusion == Conclusion.OK
 
 
-def test_the_prefix_closed_part_of_a_conjunction_is_checked_on_failure(
+def test_the_safety_part_of_a_conjunction_is_checked_on_failure(
     tmp_path: Path,
 ) -> None:
     body = """
@@ -543,7 +559,7 @@ def test_a_fluent_is_checked_on_a_declared_raise_path(
 ) -> None:
     """The review's reproducer: the door stays unlocked when ``main`` raises.
 
-    A final-state fluent is not prefix-closed, but a declared raise is a way
+    A final-state fluent is not a safety contract, but a declared raise is a way
     the program really ends, so the fluent must hold there (as it did before
     refusals were modelled). The control shows ``lock_door`` refusing is not
     what decides it: without the raise the same program proves.
@@ -867,10 +883,171 @@ def test_an_encoding_fault_in_the_every_path_part_is_a_skip(
     def broken_part(self: spec.ConjunctionSpec) -> spec.ContractSpec:
         return Broken()
 
-    monkeypatch.setattr(spec.ConjunctionSpec, "prefix_closed_part", broken_part)
+    monkeypatch.setattr(spec.ConjunctionSpec, "safety_part", broken_part)
     body = 'send_email("bob@example.com", "hello")'
     result = _prove(tmp_path, body, 'only_and_at_least(["bob@example.com"], 1)')
     assert result.proof.conclusion is Conclusion.SKIP
     assert "could not be encoded: ValueError: cannot encode this" in str(
         result.proof.error
     )
+
+
+#: The review's refund program: a completing run spends 30, but a run that
+#: stops at the refusing call has spent 90.
+REFUND_AFTER_FAILURE = """
+charge(-10)
+charge(100)
+assert_non_negative(5)
+charge(-60)
+"""
+
+
+def test_a_spend_cap_written_as_a_lower_bound_is_checked_before_a_refusal(
+    tmp_path: Path,
+) -> None:
+    """``sum(0 - amount) >= -50`` is ``sum(amount) <= 50``, and is checked so.
+
+    The operator does not decide whether a bound is checked on paths that stop
+    early; whether stopping early can violate it through an effect that
+    happened does. Here a negative contribution (the 100 charge) lowers the
+    total to -90 before the refusal.
+    """
+
+    result = _prove(tmp_path, REFUND_AFTER_FAILURE, "spend_cap_as_lower_bound(-50)")
+    assert result.proof.conclusion is Conclusion.FAIL
+    assert result.proof.description == "guarantee"
+
+
+def test_a_lower_bound_cap_within_the_limit_at_every_point_proves(
+    tmp_path: Path,
+) -> None:
+    """The control: the running total stays at or above -50 throughout."""
+
+    body = """
+charge(-10)
+charge(60)
+assert_non_negative(5)
+charge(-60)
+"""
+    result = _prove(tmp_path, body, "spend_cap_as_lower_bound(-50)")
+    assert result.proof.conclusion is Conclusion.OK
+
+
+@pytest.mark.parametrize(
+    ("body", "conclusion"),
+    [
+        ("charge(30)\nassert_non_negative(5)\ncharge(30)", Conclusion.OK),
+        (
+            "charge(30)\ncharge(-20)\nassert_non_negative(5)\ncharge(50)",
+            Conclusion.FAIL,
+        ),
+    ],
+    ids=["only-increases", "decreased-then-stopped"],
+)
+def test_a_lower_bound_goal_is_excused_until_the_total_decreases(
+    tmp_path: Path, body: str, conclusion: Conclusion
+) -> None:
+    """``sum(amount) >= 50`` over non-negative charges is a goal, not a cap.
+
+    A run that stops after 30 has only fallen short, which a lower bound
+    excuses. Once a negative charge has been made, the effects so far must
+    meet the bound: here a run can stop at 10.
+    """
+
+    result = _prove(tmp_path, body, "earn_at_least(50)")
+    assert result.proof.conclusion is conclusion
+
+
+def test_a_negative_upper_bound_cannot_be_proved(tmp_path: Path) -> None:
+    """``sum <= n`` with ``n < 0`` needs a negative contribution to have happened.
+
+    A run that refuses at its first call has a total of 0, above the bound,
+    so ``charge(-60)`` cannot prove ``spend_at_most(-10)``. Before trusted
+    calls could stop a run, it proved.
+    """
+
+    result = _prove(tmp_path, "charge(-60)", "spend_at_most(-10)")
+    assert result.proof.conclusion is Conclusion.FAIL
+    assert result.proof.description == "guarantee"
+
+
+# ── what the approval card says about completion ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("guarantee", "scope"),
+    [
+        ('only(["bob@example.com"])', None),
+        ("spend_at_most(50)", None),
+        ("at_least(1)", "completion"),
+        ("earn_at_least(0)", "partial"),
+        ('only_and_at_least(["bob@example.com"], 1)', "partial"),
+    ],
+)
+def test_the_proof_records_which_guarantees_hold_only_on_completion(
+    tmp_path: Path, guarantee: str, scope: str | None
+) -> None:
+    """The approval card reads this to say "holds if the run completes"."""
+
+    result = _prove(tmp_path, 'send_email("bob@example.com", "hello")', guarantee)
+    assert result.ok
+    expression = ast.unparse(ast.parse(f"contracts.{guarantee}", mode="eval"))
+    assert result.scopes.get(expression) == scope
+
+
+def test_a_fluent_guarantee_is_recorded_as_holding_on_completion() -> None:
+    program = (
+        "import clauz3\n"
+        "from tools.home.trusted import contracts as home\n"
+        "from tools.home.trusted.effects import lock_door, unlock_door\n\n\n"
+        "@clauz3.guarantee(home.all_doors_locked_at_end())\n"
+        "def main() -> None:\n"
+        '    unlock_door("front")\n'
+        '    lock_door("front")\n'
+    )
+    (result,) = prove_text(
+        program,
+        import_paths=[HOME_ROOT],
+        trusted_roots=[HOME_ROOT / "tools/home/trusted"],
+    )
+    assert result.ok
+    assert result.scopes == {"home.all_doors_locked_at_end()": "completion"}
+
+
+CARD = {
+    "request_id": "clr_1",
+    "target": "main",
+    "program": "unlock_door('front')",
+    "guarantees": ["home.all_doors_locked_at_end()", "home.never_unlock('back')"],
+    "contract_scopes": {"home.all_doors_locked_at_end()": "completion"},
+}
+
+
+def test_the_web_card_says_a_completion_guarantee_holds_if_the_run_completes() -> None:
+    page = render_guarantees(CARD)
+    first, second = page.split("\n")
+    assert SCOPE_NOTES["completion"] in first
+    assert "contract-scope" not in second
+
+
+def test_the_terminal_card_says_a_completion_guarantee_needs_completion() -> None:
+    card = render_request(CARD)
+    locked, never = card.split("home.never_unlock")
+    assert SCOPE_NOTES["completion"] in locked
+    assert "Holds if" not in never
+
+
+def test_the_web_and_python_cards_use_the_same_scope_notes() -> None:
+    script = (ROOT / "src/clauz3/approvals/web/guarantees.js").read_text()
+    for note in SCOPE_NOTES.values():
+        assert f'"{note}"' in script
+
+
+def test_overriding_the_old_safety_method_name_is_refused() -> None:
+    """``prefix_closed_part`` was renamed; an override under it would be ignored."""
+
+    with pytest.raises(TypeError, match="now called safety_part"):
+
+        class Old(spec.ContractSpec):  # noqa: F841
+            def prefix_closed_part(self) -> spec.ContractSpec:
+                return self
