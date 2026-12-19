@@ -253,6 +253,17 @@ reads it changes with it. That covers the body's assumptions and obligations,
 the per-row `all`/`empty`/`distinct` checks, and the count product, so they
 cover exactly the iterations that run.
 
+`B(j)` really varies with `j` when it reads a trusted result, as `slot` does
+above: a trusted call in the body returns a Skolem function of the loop index
+(`first_slot_result_N_by_iteration(i)`), not one value shared by every row.
+With one shared value, `B` would be the same on every row and `stop` could
+only be `0` or `len`, so the model would book the first row or nothing while
+a real run books a later row; a contract that holds of the first row (say,
+from the query's postcondition) would then be proved and violated.
+`test_per_iteration_trusted_result_breaks_on_a_later_row` in
+`tests/test_loop_break.py` is that regression test: it fails with a false OK
+if the indexing is removed.
+
 **At most once.** A fact whose condition implies the break, like `book`
 above, can happen only on the iteration that breaks. The prover checks that
 implication with Z3 when the loop ends and counts such a fact once, at
