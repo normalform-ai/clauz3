@@ -507,7 +507,11 @@ contains the event class `Email`, a tool installed later that performs `Email`
 is within `K`, but such a contract says nothing about its calls. So:
 
 > If `K` contains an event class `D`, no clause of `C` may read `effect(f)` for
-> a function `f` that performs `D` or a subclass of it.
+> a function `f` that performs `D` or a subclass of it, or a
+> [fluent](../reference/fluents.md) that such an `f` updates.
+
+A fluent's value depends on each tool declaring its own updates, and a tool
+installed later need not declare any.
 
 A rule that breaks this does not fire for any program, so the request goes to
 Ask, and the service prints the clause and the fix:
@@ -524,17 +528,24 @@ Every part of every clause is checked, so another clause over `Email` does not
 excuse one over `effect(send_email)`, and neither does naming both in
 `within`. These are accepted:
 
-- `effect(f)` when `f` performs no class in `K`, as for `gh.Gh` below;
+- `effect(f)`, or a fluent `f` updates, when `f` performs no class in `K`, as
+  for `gh.Gh` below;
 - `effect()`, which reads every call, including a later tool's;
 - effect relations in both `within` and the clauses, since then no later tool
   is covered.
 
 The check needs the trusted layer, so it runs when a request is evaluated
-(`clauz3 policy-check` shows it), not in `policy-compile`. It does not require
-the clauses to mention every class in `K`: naming a class that no clause
-constrains authorizes it whatever its fields. It also does not look at
-[fluents](../reference/fluents.md), whose value depends on each tool declaring
-its own updates.
+(`clauz3 policy-check` shows it), not in `policy-compile`. A trusted layer's
+own `ContractSpec` subclass must implement `tools_read`, or a rule that uses it
+with an event class is refused too.
+
+The check does not require the clauses to constrain every class in `K`. These
+load without a diagnostic, and are easy to write by mistake:
+
+- `within [mail.Email]` with clauses only over a subclass such as `Newsletter`
+  leaves every other email unconstrained;
+- `within [mail.Newsletter]` with a clause over `effect(send_email)`, which
+  performs `Email`, says nothing about newsletters: `send_email` is outside `K`.
 
 ### Syntax
 

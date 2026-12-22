@@ -567,8 +567,9 @@ def prove_text(
 
     ``grant_clauses`` is the text of the grant's own constraint, which the
     caller has added as the first guarantees of ``target``, in this order. One
-    that reads ``effect(f)`` where the grant authorizes an event class ``f``
-    performs is refused (:meth:`clauz3.events.Complement.check_constraint`).
+    that reads ``effect(f)``, or a fluent ``f`` updates, where the grant
+    authorizes an event class ``f`` performs is refused
+    (:meth:`clauz3.events.Complement.check_constraint`).
     """
     _validate_target_binding(
         module=ast.parse(source, filename=source_name),

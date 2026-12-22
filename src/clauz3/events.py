@@ -138,6 +138,9 @@ class EventRelation(Relation):
     def describe(self) -> str:
         return f"event {self.event.__name__}"
 
+    def tools_read(self) -> Mapping[str, str]:
+        return {}  # by event class, whichever tool performs it
+
     def derive(
         self, qualified_name: str, args: Mapping[str, Any]
     ) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -486,6 +489,9 @@ class Complement(Relation):
         ]
         return f"calls outside {{{', '.join(names)}}}"
 
+    def tools_read(self) -> Mapping[str, str]:
+        return {}  # every tool but those named, so later ones too
+
     def excludes(self, qualified_name: str) -> bool:
         """Whether a call of the function ``module.function`` is outside."""
 
@@ -515,7 +521,8 @@ class Complement(Relation):
         it would say nothing about those tools and the grant would approve
         their calls whatever the arguments. A clause over ``effect()`` reads
         every call, and one over the event class every tool that performs it,
-        so both still constrain a later tool. ``clause`` is the contract's
+        so both still constrain a later tool. A clause over a fluent reads the
+        tools that update it, and a later tool need not. ``clause`` is the contract's
         source text, for the message.
 
         Checked only inside a proof, where the layer's effects are known.
@@ -523,18 +530,13 @@ class Complement(Relation):
 
         if spec._EFFECT_SIGNATURES is None or not self._event_keys:
             return
-        named = {
-            name
-            for relation in spec.relations(contract)
-            if isinstance(relation, spec.EffectRelation)
-            for name in relation.names
-        }
+        tools = spec.tools_read(contract)
         performers = {
             (name, kind.__name__)
             for name, events in _layer_declarations(
                 spec._EFFECT_SIGNATURES, spec._CHECKED_FILES
             )
-            if name in named
+            if name in tools
             for event in events
             for kind in self.kinds
             if isinstance(kind, type)
@@ -544,7 +546,7 @@ class Complement(Relation):
             return
         name, kind_name = min(performers)
         raise RelationError(
-            f"grant clause {clause} reads effect({name}), but 'within' "
+            f"grant clause {clause} reads {tools[name]}, but 'within' "
             f"authorizes the event class {kind_name}, which {name} performs. "
             f"Another tool that performs {kind_name} would be authorized and "
             f"not constrained by this clause. Write the contract over "

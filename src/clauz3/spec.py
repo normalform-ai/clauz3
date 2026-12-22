@@ -373,6 +373,13 @@ class ContractSpec:
         """
         return None
 
+    def tools_read(self) -> Mapping[str, str]:
+        """See :func:`tools_read`, which looks inside this module's own specs.
+
+        Any other contract must say, or a grant cannot be checked against it.
+        """
+        raise RelationError(f"cannot tell which tools {type(self).__name__} reads")
+
 
 _CAPTURED: ContextVar[list[ContractSpec] | None] = ContextVar("_CAPTURED", default=None)
 
@@ -430,6 +437,10 @@ class Relation:
 
     def facts(self, ctx: Any) -> list[Any]:
         raise NotImplementedError
+
+    def tools_read(self) -> Mapping[str, str]:
+        """The tools this relation selects by name; see :func:`tools_read`."""
+        raise RelationError(f"cannot tell which tools {type(self).__name__} reads")
 
     def _checked(self, predicate: Callable[[Any], Any]) -> LambdaSpec:
         """Compile a predicate, refusing a field the matched facts cannot have."""
@@ -493,6 +504,9 @@ class EffectRelation(Relation):
 
     def describe(self) -> str:
         return f"effect({', '.join(self.names)})"
+
+    def tools_read(self) -> Mapping[str, str]:
+        return {name: f"effect({name})" for name in self.names}
 
     def check_names(self, signatures: Mapping[str, tuple[str, ...]]) -> None:
         """Refuse a name that is not a trusted effect of the layer being proved."""
@@ -1174,24 +1188,29 @@ def _match_upper_bound(atom: z3.ExprRef, target: z3.ExprRef) -> int | None:
     return None
 
 
-def relations(contract: ContractSpec) -> Iterator[Relation]:
-    """Every relation a contract queries, through its nested parts.
+def tools_read(contract: ContractSpec) -> dict[str, str]:
+    """The tools a contract selects by name, each with how to describe that.
 
     >>> def send(to: str) -> None: ...
     >>> both = ConjunctionSpec((effect(send).empty(), effect().count() <= 2))
-    >>> [relation.describe() for relation in relations(both)]
-    ['effect(send)', 'effect()']
+    >>> tools_read(both)
+    {'send': 'effect(send)'}
     """
 
+    tools: dict[str, str] = {}
     pending: list[object] = [contract]
     while pending:
-        part = pending.pop(0)
-        if isinstance(part, Relation):
-            yield part
-        elif isinstance(part, tuple | list):
+        part = pending.pop()
+        if isinstance(part, tuple | list):
             pending.extend(part)
-        elif isinstance(part, ContractSpec | SumSpec | FilteredRelation):
+        elif type(part).__module__ == __name__ and isinstance(
+            part, ContractSpec | SumSpec
+        ):
+            # This module's own specs hold everything they read in fields.
             pending.extend(vars(part).values())
+        elif isinstance(part, ContractSpec | Relation):
+            tools.update(part.tools_read())
+    return tools
 
 
 @dataclass(frozen=True)

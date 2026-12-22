@@ -37,7 +37,7 @@ flattened into program order, so no change to the executor is required.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -156,6 +156,13 @@ class Fluent:
     def _register_effect(self, *, func_name: str, update: FluentUpdate) -> None:
         self._effects.setdefault(func_name, []).append(update)
 
+    def tools_read(self) -> Mapping[str, str]:
+        """The tools that update this fluent; see :func:`clauz3.spec.tools_read`."""
+        return {
+            name: f"the fluent {self.name!r}, which {name} updates"
+            for name in self._effects
+        }
+
     # ── Z3 helpers ──────────────────────────────────────────────────────────
 
     def _key_sort(self) -> z3.SortRef:
@@ -246,6 +253,9 @@ class FluentAllSpec(ContractSpec):
     fluent: Fluent
     predicate: LambdaSpec
 
+    def tools_read(self) -> Mapping[str, str]:
+        return self.fluent.tools_read()
+
     def solve(self, *, ctx: Any) -> Any:
         arr = self.fluent._final_array(ctx)
         key_var = z3.Const(f"_fluent_{self.fluent.name}_key", self.fluent._key_sort())
@@ -267,6 +277,9 @@ class FluentCompareSpec(ContractSpec):
     key: Any
     op: str
     right: Any
+
+    def tools_read(self) -> Mapping[str, str]:
+        return self.fluent.tools_read()
 
     def solve(self, *, ctx: Any) -> Any:
         arr = self.fluent._final_array(ctx)

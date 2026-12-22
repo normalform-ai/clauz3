@@ -59,16 +59,23 @@ class Post(Event):
 EFFECTS = """
 import clauz3
 from clauz3.events import performs
+from clauz3.fluent import effect as updates
+from clauz3.fluent import fluent
 from {pkg}.events import Booking, Email, Newsletter, Post
+
+Notified = fluent("notified", value=bool, initial=False)
+Booked = fluent("booked", value=bool, initial=False)
 
 
 @clauz3.trusted
+@updates(lambda to: Notified.set(to, True))
 @performs(lambda to: Email(to))
 def send_email(to: str, text: str) -> None:
     pass
 
 
 @clauz3.trusted
+@updates(lambda day: Booked.set(day, True))
 @performs(lambda day: Booking(day))
 def book_court(day: str) -> None:
     pass
@@ -95,7 +102,14 @@ def post_message(channel: str, text: str) -> None:
 """
 
 CONTRACTS = """
-from {pkg}.effects import book_court, lookup, send_email, send_newsletter
+from {pkg}.effects import (
+    Booked,
+    Notified,
+    book_court,
+    lookup,
+    send_email,
+    send_newsletter,
+)
 from {pkg}.events import Booking, Email, Newsletter, Post
 
 from clauz3.events import outside
@@ -145,7 +159,34 @@ def only_emails_and_few_calls(addresses: list[str], count: int) -> ContractSpec:
     )
 
 
+@contract
+def never_notified(address: str) -> ContractSpec:
+    return Notified.final[address] == False
+
+
+@contract
+def nobody_else_notified(address: str) -> ContractSpec:
+    return ConjunctionSpec(
+        (Notified.final.all(lambda n: n.key == address or n.value == False),)
+    )
+
+
+class Custom(ContractSpec):
+    def solve(self, *, ctx):
+        return effect().empty().solve(ctx=ctx)
+
+
+@contract
+def custom() -> ContractSpec:
+    return Custom()
+
+
 # Clauses that a grant for the event class accepts.
+
+
+@contract
+def never_booked(day: str) -> ContractSpec:
+    return Booked.final[day] == False
 
 
 @contract
@@ -361,6 +402,37 @@ def test_a_clause_over_a_tool_cannot_constrain_an_event_class(
     assert "Write the contract over Email (such as Email.all(...))" in error
 
 
+@pytest.mark.parametrize(
+    "clause", [f'nobody_else_notified("{PAT}")', 'never_notified("sam@example.com")']
+)
+@pytest.mark.parametrize(
+    "body", ['send_newsletter("sam@example.com")', f'send_email("{PAT}", "hi")']
+)
+def test_a_clause_over_a_fluent_a_tool_updates_is_refused(
+    layer: tuple[Path, str],
+    clause: str,
+    body: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A later tool need not update the fluent, so it would be unconstrained."""
+    assert _decide(layer, _grant("mail.Email", clause), body) is None
+    assert (
+        "reads the fluent 'notified', which send_email updates, but 'within' "
+        "authorizes the event class Email" in capsys.readouterr().err
+    )
+
+
+def test_a_contract_the_check_cannot_inspect_is_refused(
+    layer: tuple[Path, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _decide(layer, _grant("mail.Email", "custom()"), "pass") is None
+    assert "cannot tell which tools Custom reads" in capsys.readouterr().err
+    # Without an event class no later tool is covered, so nothing to check.
+    assert _decide(layer, _grant("mail.SendEmail", "custom()"), "pass") == (
+        "auto_approved"
+    )
+
+
 def test_a_later_tool_cannot_ride_on_a_clause_over_an_older_one(
     layer: tuple[Path, str],
 ) -> None:
@@ -397,6 +469,12 @@ def test_a_later_tool_cannot_ride_on_a_clause_over_an_older_one(
             "mail.Email, mail.Lookups",
             [f'only_emails(["{PAT}"])', "lookups_and_bookings_at_most(1)"],
             f'lookup("pat")\nsend_email("{PAT}", "hi")',
+            "auto_approved",
+        ),
+        (
+            "mail.Email",
+            [f'only_emails(["{PAT}"])', 'never_booked("sunday")'],
+            f'send_email("{PAT}", "hi")',
             "auto_approved",
         ),
         # The effect relation in both places covers no later tool.
@@ -555,10 +633,10 @@ def test_doctests(module: object) -> None:
     assert result.failed == 0
 
 
-def test_relations_doctest() -> None:
+def test_tools_read_doctest() -> None:
     # Not ``testmod``: the solver registry in ``spec`` breaks its discovery.
     (example,) = doctest.DocTestFinder(recurse=False).find(
-        spec.relations, globs=vars(spec).copy()
+        spec.tools_read, globs=vars(spec).copy()
     )
     assert doctest.DocTestRunner().run(example).failed == 0
 
