@@ -1174,6 +1174,26 @@ def _match_upper_bound(atom: z3.ExprRef, target: z3.ExprRef) -> int | None:
     return None
 
 
+def relations(contract: ContractSpec) -> Iterator[Relation]:
+    """Every relation a contract queries, through its nested parts.
+
+    >>> def send(to: str) -> None: ...
+    >>> both = ConjunctionSpec((effect(send).empty(), effect().count() <= 2))
+    >>> [relation.describe() for relation in relations(both)]
+    ['effect(send)', 'effect()']
+    """
+
+    pending: list[object] = [contract]
+    while pending:
+        part = pending.pop(0)
+        if isinstance(part, Relation):
+            yield part
+        elif isinstance(part, tuple | list):
+            pending.extend(part)
+        elif isinstance(part, ContractSpec | SumSpec | FilteredRelation):
+            pending.extend(vars(part).values())
+
+
 @dataclass(frozen=True)
 class ComparisonSpec(ContractSpec):
     left: SumSpec

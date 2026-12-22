@@ -232,7 +232,7 @@ def _performed_in_layer(
         return cached[2]
     keys = frozenset(
         _qualified(cls)
-        for events in _layer_declarations(effects, files)
+        for _, events in _layer_declarations(effects, files)
         for event in events
         for cls in type(event).__mro__
     )
@@ -257,8 +257,8 @@ def _declared(func: object) -> tuple[Event, ...]:
 
 def _layer_declarations(
     effects: Container[str], files: Container[str]
-) -> Iterator[tuple[Event, ...]]:
-    """The declarations of the trusted effects in the selected layer's modules."""
+) -> Iterator[tuple[str, tuple[Event, ...]]]:
+    """Each trusted effect in the selected layer's modules, with its events."""
 
     for module in list(sys.modules.values()):
         source = getattr(module, "__file__", None)
@@ -266,7 +266,7 @@ def _layer_declarations(
             continue
         for name, value in list(vars(module).items()):
             if name in effects and callable(value):
-                yield _declared(value)
+                yield name, _declared(value)
 
 
 def performed(qualified_name: str) -> tuple[Event, ...]:
@@ -506,6 +506,51 @@ class Complement(Relation):
         """
         for effect in self._effects:
             effect.check_names(signatures)
+
+    def check_constraint(self, clause: str, contract: ContractSpec) -> None:
+        """Refuse a grant clause that reads the calls of a tool, not its events.
+
+        An authorized event class also authorizes tools installed later that
+        perform it. A clause over ``effect(f)`` selects calls by function, so
+        it would say nothing about those tools and the grant would approve
+        their calls whatever the arguments. A clause over ``effect()`` reads
+        every call, and one over the event class every tool that performs it,
+        so both still constrain a later tool. ``clause`` is the contract's
+        source text, for the message.
+
+        Checked only inside a proof, where the layer's effects are known.
+        """
+
+        if spec._EFFECT_SIGNATURES is None or not self._event_keys:
+            return
+        named = {
+            name
+            for relation in spec.relations(contract)
+            if isinstance(relation, spec.EffectRelation)
+            for name in relation.names
+        }
+        performers = {
+            (name, kind.__name__)
+            for name, events in _layer_declarations(
+                spec._EFFECT_SIGNATURES, spec._CHECKED_FILES
+            )
+            if name in named
+            for event in events
+            for kind in self.kinds
+            if isinstance(kind, type)
+            and _qualified(kind) in map(_qualified, type(event).__mro__)
+        }
+        if not performers:
+            return
+        name, kind_name = min(performers)
+        raise RelationError(
+            f"grant clause {clause} reads effect({name}), but 'within' "
+            f"authorizes the event class {kind_name}, which {name} performs. "
+            f"Another tool that performs {kind_name} would be authorized and "
+            f"not constrained by this clause. Write the contract over "
+            f"{kind_name} (such as {kind_name}.all(...)), or authorize "
+            f"effect({name}) in 'within' instead of {kind_name}."
+        )
 
     def facts(self, ctx: Any) -> list[Any]:
         if spec._EFFECT_SIGNATURES is not None:

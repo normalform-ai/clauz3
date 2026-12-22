@@ -140,7 +140,9 @@ then also proves that the program makes no trusted call outside them, so the
 rule approves only programs that do nothing but send email, here. Without
 `within`, the rule approves a program that entails its clauses whatever else it
 does (sending one email to Bob *and* deleting a file, say), and loading the
-policy prints a warning. See [Grants](../design/rule-language.md#grants-approvals-other-programs-can-reuse).
+policy prints a warning. A rule whose `within` names an event class does not
+fire if a clause reads `effect(f)` for a function that performs it.
+See [Grants](../design/rule-language.md#grants-approvals-other-programs-can-reuse).
 
 ## Precedence and fallbacks
 

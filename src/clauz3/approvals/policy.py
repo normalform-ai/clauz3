@@ -30,7 +30,10 @@ effect relations) of a standing *grant*. Its clauses then constrain those kinds,
 and the service adds one more obligation, that the program makes no trusted
 call outside them (:class:`clauz3.events.Complement`). That is what lets the
 rule approve programs other than the one its author had in mind: a program
-that also books a court cannot reuse a grant for email. A rule without
+that also books a court cannot reuse a grant for email. If the kinds include an
+event class, a clause may not read ``effect(f)`` for a function ``f`` that
+performs it: such a clause would not constrain a tool installed later, so the
+rule does not fire. A rule without
 ``within`` still works, with a load-time warning, and approves any program
 that entails its clauses whatever else it does. See "Grants" in
 ``docs/design/rule-language.md``.
@@ -367,6 +370,7 @@ def _entails_all(
                 trusted_roots=trusted_roots,
                 source_name="<approval-policy>",
                 grant=None if within is None else _grant_names(within, imports),
+                grant_clauses=clauses,
             )
     except Exception as exc:
         print(
@@ -404,6 +408,8 @@ def _conjoin(
 ) -> str:
     """Add ``@clauz3.guarantee(<clause>)`` decorators to the target function.
 
+    They come first, in order: ``prove_text(grant_clauses=...)`` relies on it.
+
     Policy aliases are rewritten to collision-proof internal names so a clause
     cannot be captured by a same-named binding in the agent's program.
     """
@@ -417,9 +423,10 @@ def _conjoin(
     found = False
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name == target:
-            for clause in clauses:
-                expr = ast.parse(clause, mode="eval").body
-                node.decorator_list.insert(0, _guarantee_call(rewriter.visit(expr)))
+            node.decorator_list[0:0] = [
+                _guarantee_call(rewriter.visit(ast.parse(clause, mode="eval").body))
+                for clause in clauses
+            ]
             found = True
             break
     if not found:

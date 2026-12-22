@@ -431,9 +431,11 @@ def _predicate_parameter_names(predicate: ast.Lambda | astroid.Lambda) -> set[st
 
 
 def _concrete_contracts(
-    *, source: str, source_name: str, target: str
+    *, source: str, source_name: str, target: str, first: int | None = None
 ) -> tuple[spec.ContractSpec, ...]:
     """Build oracle specifications without the symbolic literal conversion.
+
+    ``first`` limits them to that many leading guarantees; ``None`` means all.
 
     The entry module is never imported or evaluated. Grammar validation allows
     only registered trusted helpers and fixed arguments; those helpers already
@@ -444,7 +446,7 @@ def _concrete_contracts(
     result = []
     for expression in guarantee_expressions(
         source=source, source_name=source_name, target=target
-    ):
+    )[:first]:
         assert isinstance(expression, ast.Call)
         name = decorators_mod.canonical_target(
             decorators_mod.dotted_name(expression.func), aliases
@@ -553,6 +555,7 @@ def prove_text(
     extra_allowed_imports: Iterable[str] = (),
     capture_observations: bool = False,
     grant: Sequence[str] | None = None,
+    grant_clauses: Sequence[str] = (),
 ) -> list[ProofResult]:
     """Prove the guarantees of ``target`` (every function when ``None``).
 
@@ -561,6 +564,11 @@ def prove_text(
     also has to show that the program makes no call outside them
     (:class:`clauz3.events.Complement`): the empty-complement half of a grant,
     which the approval service adds for a permit rule with ``within`` kinds.
+
+    ``grant_clauses`` is the text of the grant's own constraint, which the
+    caller has added as the first guarantees of ``target``, in this order. One
+    that reads ``effect(f)`` where the grant authorizes an event class ``f``
+    performs is refused (:meth:`clauz3.events.Complement.check_constraint`).
     """
     _validate_target_binding(
         module=ast.parse(source, filename=source_name),
@@ -613,6 +621,16 @@ def prove_text(
             try:
                 complement = outside(*kinds)
                 complement.check_names(effects)
+                if grant_clauses:
+                    assert target is not None
+                    contracts = _concrete_contracts(
+                        source=submitted_source,
+                        source_name=source_name,
+                        target=target,
+                        first=len(grant_clauses),
+                    )
+                    for clause, contract in zip(grant_clauses, contracts, strict=True):
+                        complement.check_constraint(clause, contract)
             except RelationError as exc:
                 # Same type as an unresolvable name: both are policy mistakes.
                 raise ProverConfigError(str(exc)) from exc

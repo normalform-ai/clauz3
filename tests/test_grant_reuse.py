@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from clauz3 import events
+from clauz3 import events, spec
 from clauz3._vendor.deal_solver import Conclusion
 from clauz3.approvals import policy
 from clauz3.approvals.authority import ApprovedLayer
@@ -95,13 +95,14 @@ def post_message(channel: str, text: str) -> None:
 """
 
 CONTRACTS = """
-from {pkg}.effects import lookup
+from {pkg}.effects import book_court, lookup, send_email, send_newsletter
 from {pkg}.events import Booking, Email, Newsletter, Post
 
 from clauz3.events import outside
-from clauz3.spec import ContractSpec, contract, effect
+from clauz3.spec import ConjunctionSpec, ContractSpec, contract, effect
 
 Lookups = effect(lookup)
+SendEmail = effect(send_email)
 
 
 @contract
@@ -112,6 +113,51 @@ def only_emails(addresses: list[str]) -> ContractSpec:
 @contract
 def only_email_and_lookup() -> ContractSpec:
     return outside(Email, Lookups).empty()
+
+
+# Clauses over effect(...), which a grant for the event class refuses.
+
+
+@contract
+def only_send_email_to(addresses: list[str]) -> ContractSpec:
+    return SendEmail.all(lambda e: e.to in addresses)
+
+
+@contract
+def never_sends_to(address: str) -> ContractSpec:
+    return SendEmail.where(lambda e: e.to == address).empty()
+
+
+@contract
+def by_name(count: int) -> ContractSpec:
+    return effect("send_email").count() <= count
+
+
+@contract
+def newsletters_at_most(count: int) -> ContractSpec:
+    return effect(send_newsletter).count() <= count
+
+
+@contract
+def only_emails_and_few_calls(addresses: list[str], count: int) -> ContractSpec:
+    return ConjunctionSpec(
+        (Email.all(lambda e: e.to in addresses), SendEmail.count() <= count)
+    )
+
+
+# Clauses that a grant for the event class accepts.
+
+
+@contract
+def calls_at_most(count: int) -> ContractSpec:
+    return effect().count() <= count
+
+
+@contract
+def lookups_and_bookings_at_most(count: int) -> ContractSpec:
+    return ConjunctionSpec(
+        (Lookups.count() <= count, effect(book_court).count() <= count)
+    )
 """
 
 GRANT = """
@@ -270,6 +316,156 @@ deny no_pat :- blocked(A), not proves(mail.only_emails(["sam@example.com"])).
     assert _decide(layer, rules, f'send_email("{PAT}", "hi")') == "auto_rejected"
 
 
+# --- a clause must constrain the event class the grant authorizes ------------
+
+
+def _grant(kinds: str, *clauses: str) -> str:
+    body = ", ".join(f"proves(mail.{clause})" for clause in clauses)
+    return (
+        "use mail = {pkg}.contracts.\n"
+        f'permit email_pat "email Pat" within [{kinds}] :- {body}.\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("clause", "tool"),
+    [
+        (f'only_send_email_to(["{PAT}"])', "send_email"),
+        ('never_sends_to("sam@example.com")', "send_email"),
+        ("by_name(1)", "send_email"),
+        # Performs a subclass of the authorized class.
+        ("newsletters_at_most(1)", "send_newsletter"),
+        # One part over the class does not excuse another over the function.
+        (f'only_emails_and_few_calls(["{PAT}"], 1)', "send_email"),
+    ],
+)
+@pytest.mark.parametrize("kinds", ["mail.Email", "mail.Email, mail.SendEmail"])
+def test_a_clause_over_a_tool_cannot_constrain_an_event_class(
+    layer: tuple[Path, str],
+    kinds: str,
+    clause: str,
+    tool: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The rule does not fire even for a program that satisfies it, and even
+    beside a clause that is written over the class."""
+    rules = _grant(kinds, f'only_emails(["{PAT}"])', clause)
+    assert _decide(layer, rules, f'send_email("{PAT}", "hi")') is None
+    error = " ".join(capsys.readouterr().err.split())
+    name = clause.partition("(")[0]
+    assert f"grant clause mail.{name}(" in error
+    assert (
+        f"reads effect({tool}), but 'within' authorizes the event class Email, "
+        f"which {tool} performs." in error
+    )
+    assert "Write the contract over Email (such as Email.all(...))" in error
+
+
+def test_a_later_tool_cannot_ride_on_a_clause_over_an_older_one(
+    layer: tuple[Path, str],
+) -> None:
+    """The reproduction in normalform-ai/clauz3-manuscript#45."""
+    rules = _grant("mail.Email", f'only_send_email_to(["{PAT}"])')
+    assert _decide(layer, rules, 'send_newsletter("sam@example.com")') is None
+
+
+@pytest.mark.parametrize(
+    ("kinds", "clauses", "body", "expected"),
+    [
+        # Over the class: a newsletter to Pat passes, one to a stranger fails.
+        (
+            "mail.Email",
+            [f'only_emails(["{PAT}"])'],
+            f'send_newsletter("{PAT}")',
+            "auto_approved",
+        ),
+        (
+            "mail.Email",
+            [f'only_emails(["{PAT}"])'],
+            'send_newsletter("sam@example.com")',
+            None,
+        ),
+        # effect() reads every call, so it bounds a later tool too.
+        (
+            "mail.Email",
+            [f'only_emails(["{PAT}"])', "calls_at_most(1)"],
+            f'send_newsletter("{PAT}")',
+            "auto_approved",
+        ),
+        # Tools that perform no authorized class may be read by function.
+        (
+            "mail.Email, mail.Lookups",
+            [f'only_emails(["{PAT}"])', "lookups_and_bookings_at_most(1)"],
+            f'lookup("pat")\nsend_email("{PAT}", "hi")',
+            "auto_approved",
+        ),
+        # The effect relation in both places covers no later tool.
+        (
+            "mail.SendEmail",
+            [f'only_send_email_to(["{PAT}"])'],
+            f'send_email("{PAT}", "hi")',
+            "auto_approved",
+        ),
+        (
+            "mail.SendEmail",
+            [f'only_send_email_to(["{PAT}"])'],
+            f'send_newsletter("{PAT}")',
+            None,
+        ),
+    ],
+)
+def test_well_formed_grants_decide_as_before(
+    layer: tuple[Path, str],
+    kinds: str,
+    clauses: list[str],
+    body: str,
+    expected: str | None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _decide(layer, _grant(kinds, *clauses), body) == expected
+    assert "could not evaluate" not in capsys.readouterr().err
+
+
+def test_the_programs_own_guarantees_may_read_a_tool(layer: tuple[Path, str]) -> None:
+    """Only the rule's clauses are the grant's constraint."""
+    package, pkg = layer
+    program = (
+        f"import clauz3\nfrom {pkg} import contracts\n"
+        + _program(pkg, f'send_email("{PAT}", "hi")')
+    ).replace("def main", "@clauz3.guarantee(contracts.by_name(1))\ndef main")
+    path = package.parent / "approval.rules"
+    path.write_text(_grant("mail.Email", f'only_emails(["{PAT}"])').format(pkg=pkg))
+    decision = evaluate_policy(
+        load_approval_policy(path),
+        {
+            "program": program,
+            "trusted_roots": [str(package)],
+            "import_roots": [str(package.parent)],
+        },
+        authorized_layers=(ApprovedLayer((package,), (package.parent,)),),
+    )
+    assert decision is not None
+    assert decision.decision.value == "auto_approved"
+
+
+def test_policy_check_reports_a_clause_over_a_tool(
+    layer: tuple[Path, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    package, pkg = layer
+    rules = tmp_path / "only.rules"
+    rules.write_text(
+        _grant("mail.Email", f'only_send_email_to(["{PAT}"])').format(pkg=pkg)
+    )
+    program = tmp_path / "prog.py"
+    program.write_text(_program(pkg, 'send_newsletter("stranger@example.com")'))
+    args = ["policy-check", str(program), "--policy", str(rules)]
+    args += ["--trusted-root", str(package), "--import-root", str(tmp_path)]
+    assert main([*args, "--expect", "ask"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("ask: ")
+    assert "Write the contract over Email" in captured.err
+
+
 # --- the prover-side contract ------------------------------------------------
 
 
@@ -357,6 +553,14 @@ def test_doctests(module: object) -> None:
     result = doctest.testmod(module)  # type: ignore[arg-type]
     assert result.attempted > 0
     assert result.failed == 0
+
+
+def test_relations_doctest() -> None:
+    # Not ``testmod``: the solver registry in ``spec`` breaks its discovery.
+    (example,) = doctest.DocTestFinder(recurse=False).find(
+        spec.relations, globs=vars(spec).copy()
+    )
+    assert doctest.DocTestRunner().run(example).failed == 0
 
 
 def test_outside_refuses_a_filtered_relation() -> None:
