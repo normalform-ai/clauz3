@@ -89,6 +89,8 @@ def test_trusted_layout_changing_after_preflight_is_a_run_configuration_error(
     monkeypatch.setattr(runner, "submit_approval_request", approval)
     with pytest.raises(RunConfigError, match="parent module.*outside"):
         run_source(
+            # The program must reach the layer: proofs load only reachable roots.
+            f"from {parent.name}.trusted import effects\n"
             "def main() -> None:\n    assert True\n",
             source_name="plan.py",
             trusted_roots=[trusted],

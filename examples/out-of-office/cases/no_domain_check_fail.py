@@ -1,0 +1,14 @@
+from cz3tools.inbox.trusted import contracts as inbox
+from cz3tools.inbox.trusted.effects import reply, unread
+
+import clauz3
+
+
+# No domain check: anyone who writes in gets a reply.
+@clauz3.guarantee(inbox.only_domain("lbl.gov"))
+@clauz3.guarantee(inbox.max_replies(20))
+@clauz3.guarantee(inbox.no_attachments())
+def main() -> None:
+    for m in unread():
+        if not m.is_list:
+            reply(m.sender, "Out of office: " + m.subject, "Back on 5 January.")

@@ -33,11 +33,29 @@ def _is_small(expr: z3.ExprRef) -> bool:
     return True
 
 
+#: An exception the program raises. Reaching it is a proof obligation.
+RAISE = 'raise'
+#: A call whose precondition fails, and so never runs. The obligation is the
+#: precondition itself, recorded on ``Context.expected`` where it is reported.
+PRECONDITION = 'precondition'
+#: A trusted call that refuses at run time (it raises instead of returning).
+#: Not an obligation: any call may fail. It ends the path with the effects so
+#: far, so later facts and givens are conditional on it not happening.
+REFUSAL = 'refusal'
+#: Name prefix of the fresh flag that says whether a trusted call refuses.
+#: Only a readable name: the flag itself is kept on its ExceptionInfo.
+REFUSAL_PREFIX = 'refuses_'
+
+
 class ExceptionInfo(typing.NamedTuple):
     name: str               # exception name
     names: set[str]  # exception name and names of all its bases
     cond: BoolSort        # indicates if the exception is raised
     message: str = ''
+    kind: str = RAISE      # RAISE, PRECONDITION or REFUSAL
+    # For a REFUSAL, the declaration of its fresh flag (a constant, or a
+    # predicate of the loop indices), so the canary can fix it to false.
+    flag: z3.FuncDeclRef | None = None
 
     @property
     def is_impossible(self) -> bool:
@@ -55,6 +73,19 @@ class ExceptionInfo(typing.NamedTuple):
         reported as possible.
         """
         return _is_small(self.cond.expr) and z3.is_false(z3.simplify(self.cond.expr))
+
+
+class LazyDomain(typing.NamedTuple):
+    """A generated Unicode domain and the value whose strings it bounds."""
+
+    term: BoolSort      # the given, exactly as added to ``Context.given``
+    value: ProxySort    # a str, row or query-result proxy
+
+
+class BreakInfo(typing.NamedTuple):
+    """A ``break`` reached under ``cond`` in the innermost enclosing loop body."""
+
+    cond: BoolSort
 
 
 class ReturnInfo(typing.NamedTuple):
@@ -82,6 +113,10 @@ class FactInfo(typing.NamedTuple):
     # None denotes a -> None annotation, not an unknown symbolic value.
     result: ProxySort | None = None
     qualified_name: str = ''
+    # Set by ``eval_for`` on a fact whose condition implies the loop's
+    # ``break``: it can occur only at the loop's stop index, so aggregates
+    # count it once there instead of once per iteration.
+    at_stop: bool = False
 
 
 class Layer(typing.Generic[T]):

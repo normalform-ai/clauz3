@@ -17,6 +17,7 @@
       "name": "auto-pass-internal",
       "decision": "auto_approved",
       "reason": "bounded, unique, internal-only email",
+      "within": ["pol.Email"],
       "when_proven": [
         "pol.only(['bob@example.com', 'ann@example.com'])",
         "pol.unique_recipients()",

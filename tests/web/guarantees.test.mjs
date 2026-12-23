@@ -62,3 +62,22 @@ test("legacy expressions remain inert and missing identity is explicit", () => {
   assert.equal(item.children[0].textContent, expression);
   assert.equal(item.children[1].textContent, "Resolved identity not recorded.");
 });
+
+test("a guarantee that holds only on completion says so; others carry no note", () => {
+  const list = render({
+    guarantees: ["home.locked_at_end()", "home.never_unlock('back')"],
+    contract_scopes: { "home.locked_at_end()": "completion", "home.never_unlock('back')": "constructor" },
+  });
+  const [locked, never] = list.children;
+  const note = locked.children.find(node => node.className === "contract-scope");
+  assert.equal(note.textContent, window.clauz3ScopeNotes.completion);
+  assert.ok(!never.children.some(node => node.className === "contract-scope"));
+});
+
+test("describes a host-attested asker as the service card does", () => {
+  const describe = window.clauz3DescribeAsker;
+  assert.equal(describe({ kind: "member", name: "Dana", via: "Slack #ops" }), "Dana (member) via Slack #ops");
+  assert.equal(describe({ kind: "owner" }), "owner");
+  assert.equal(describe({ kind: "admin", name: "Mallory" }), null);
+  assert.equal(describe(undefined), null);
+});

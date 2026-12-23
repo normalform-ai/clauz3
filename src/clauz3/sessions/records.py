@@ -25,6 +25,10 @@ class SessionRecord:
     policy: str | None
     skills_dirs: list[str]
     selection: dict[str, str]
+    # The workspace-edit tier; records written before it existed lack it.
+    workspace_edit: bool = False
+    # clauz3 start --bridge-outside-agent; absent from older records.
+    bridge_outside_agent: bool = False
 
 
 def _path(session_id: str, suffix: str) -> Path:
@@ -68,6 +72,25 @@ def save_session(record: SessionRecord) -> None:
         json.dump({"version": 1, **asdict(record)}, stream, indent=2)
 
 
+def save_protected_snapshot(session_id: str, snapshot_json: str) -> None:
+    """Keep a workspace-edit session's first snapshot for its resumes."""
+    descriptor = os.open(
+        _path(session_id, "protected.json"),
+        os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+        0o600,
+    )
+    with os.fdopen(descriptor, "w") as stream:
+        stream.write(snapshot_json)
+
+
+def load_protected_snapshot(session_id: str) -> str:
+    descriptor = os.open(
+        _path(session_id, "protected.json"), os.O_RDONLY | os.O_NOFOLLOW
+    )
+    with os.fdopen(descriptor) as stream:
+        return stream.read()
+
+
 def load_session(session_id: str) -> SessionRecord:
     path = _path(session_id, "json")
     try:
@@ -88,7 +111,8 @@ def load_session(session_id: str) -> SessionRecord:
         "skills_dirs",
         "selection",
     }
-    if set(data) != fields:
+    optional = {"workspace_edit", "bridge_outside_agent"}
+    if not fields <= set(data) <= fields | optional:
         raise ValueError("invalid session metadata fields")
     if (
         data["session_id"] != session_id
@@ -97,6 +121,8 @@ def load_session(session_id: str) -> SessionRecord:
         or not isinstance(data["cwd"], str)
         or not Path(data["cwd"]).is_absolute()
         or type(data["unrestricted"]) is not bool
+        or type(data.get("workspace_edit", False)) is not bool
+        or type(data.get("bridge_outside_agent", False)) is not bool
         or any(
             data[key] is not None and not isinstance(data[key], str)
             for key in ("model", "policy")
@@ -117,8 +143,18 @@ def load_session(session_id: str) -> SessionRecord:
 
 
 def selection_fingerprints(
-    cwd: Path, roots: list[Path], policy: Path | None, skills: tuple[SkillDocument, ...]
+    cwd: Path,
+    roots: list[Path],
+    policy: Path | None,
+    skills: tuple[SkillDocument, ...],
+    fact_files: tuple[Path, ...] = (),
 ) -> dict[str, str]:
+    """Hashes of what a session selected; resuming refuses any that changed.
+
+    ``fact_files`` are the data files a ``.rules`` policy loads. They get their
+    own ``policy facts`` entry, present only when there are some, so a session
+    recorded before fact files existed still resumes.
+    """
     files: dict[str, str] = {}
     # Include package initializers outside individual trusted roots as well as
     # the trusted source. Adding/removing a library changes the root inventory.
@@ -148,4 +184,19 @@ def selection_fingerprints(
         "libraries": hashlib.sha256(tools.encode()).hexdigest(),
         "policy": hashlib.sha256(policy.read_bytes()).hexdigest() if policy else "none",
         "skill documents": hashlib.sha256(documents.encode()).hexdigest(),
+        **(
+            {
+                "policy facts": hashlib.sha256(
+                    json.dumps(
+                        {
+                            str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                            for path in fact_files
+                        },
+                        sort_keys=True,
+                    ).encode()
+                ).hexdigest()
+            }
+            if fact_files
+            else {}
+        ),
     }

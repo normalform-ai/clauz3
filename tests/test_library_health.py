@@ -17,7 +17,7 @@ import pytest
 from clauz3._vendor import deal_solver
 from clauz3.cli import main
 from clauz3.interp import import_bindings
-from clauz3.libraries import discovery, health, install, layout
+from clauz3.libraries import discovery, health, install, layout, registry
 from clauz3.libraries.discovery import library_records
 from clauz3.libraries.health import layer_problem, library_problems
 from clauz3.libraries.install import InstallError, install_layer, install_library
@@ -47,7 +47,7 @@ SLACK_PREVIEW = (
 
 
 @pytest.mark.parametrize(
-    "module", [health, layout, discovery, install, import_bindings]
+    "module", [health, layout, discovery, install, import_bindings, registry]
 )
 def test_doctests(module: ModuleType) -> None:
     result = doctest.testmod(module, optionflags=doctest.NORMALIZE_WHITESPACE)

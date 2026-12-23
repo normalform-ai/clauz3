@@ -785,7 +785,7 @@ class RemoteControl:
 _PUBLIC_PATHS = {"/", "/ui", "/health", SESSION_PATH}
 _PUBLIC_PREFIXES = ("/ui/assets/", "/ui/approval-assets/")
 #: Never reachable on the remote listener.
-_LOOPBACK_ONLY = ("/ui/login", "/requests")
+_LOOPBACK_ONLY = ("/ui/login", "/requests", "/api/asker")
 #: Proxy headers the gate consumes, so the app never re-derives the client.
 _PROXY_HEADERS = {b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host",
                   b"forwarded"}  # fmt: skip

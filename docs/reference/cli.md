@@ -8,7 +8,7 @@ authoritative output from your installed version.
 ## `clauz3`
 
 ```
-clauz3 [--version] {ui,start,resume,login-url,prove,run,tools,libraries,mock-approval-service,approval-service,approval-keygen,policy-check,install,test,lint,config} ...
+clauz3 [--version] {ui,start,resume,login-url,prove,run,tools,libraries,mock-approval-service,approval-service,approval-keygen,policy-check,policy-compile,install,test,lint,config} ...
 ```
 
 Static contract proofs for agent-authored Python.
@@ -92,14 +92,27 @@ endpoint overrides are not inherited. Sessions resume with the same restriction;
 changing between restricted and unrestricted Pi requires a new conversation.
 This confines agent tools, rather than sandboxing the trusted Pi SDK process.
 
-**Codex:** the official TypeScript SDK wraps the CLI and does not expose the
-exact tool allowlist required here. Sandbox and approval controls alone do not
-establish this boundary. Clauz3 does not build or maintain a patched Codex
-runtime; see the [integration investigation](../todos/codex-launcher.md).
+**Codex:** as of `codex-cli 0.172.0`, neither the CLI, `codex-acp`, the SDK
+nor the app-server offers an exact tool allowlist or a list of the tools the
+model can see. Feature flags can turn off the shell and most native tools, but
+code-mode, request and MCP-resource tools remain. `codex app-server` also
+loads MCP servers from the user's `config.toml`, and an override can't remove
+them. Sandbox and approval controls alone do not establish this boundary.
+Clauz3 does not build or maintain a patched Codex runtime; see the
+[integration investigation](../todos/codex-launcher.md).
 For OpenAI models with restricted tools today, Pi also supports a Codex/ChatGPT
 provider: sign in through Pi's `/login`, then use, for example,
 `clauz3 ui pi --model openai-codex/gpt-5.4`. This uses Pi as the agent harness
 and Pi's own saved OAuth credentials, rather than the Codex CLI session.
+
+**Workspace-edit tier (planned):** a middle tier that allows only the
+runtime's own file editor inside the project, plus the six Clauz3 tools. It
+does not ship yet for any agent. The [design](../todos/workspace-edit.md)
+states the promise, the protected paths (`.clauz3/`, `cz3tools/`, `.git/`,
+policies, runtime customization folders, build and CI files, and every module
+trusted code imports from the project), and the status for each agent. Claude
+and Pi have the interfaces it needs. Codex does not. Antigravity's documented
+interfaces look sufficient but have not been verified.
 
 The agent selector beside **Send** chooses the provider before the first
 message; changing it replaces the empty conversation with one for that provider,
@@ -140,7 +153,9 @@ in `~/.gemini/antigravity-cli/settings.json` (merge with existing settings):
 ```
 
 Clauz3 does not edit this user-wide file. Denials are reported with setup
-instructions. Antigravity has no invocation-local MCP flag, so its subprocess
+instructions. (Antigravity 1.5.21 also accepts session-only
+`--settings`, which could carry these rules instead; the adapter does not use
+it yet.) Antigravity has no invocation-local MCP flag, so its subprocess
 runs in a private temporary workspace containing the bridge configuration;
 the bridge executes against the original project and selected libraries.
 Use Clauz3 tools for project access. Existing OAuth credentials remain in their
@@ -276,6 +291,7 @@ provider and conversation with fresh bridge credentials.
 | `--no-browser` | Do not open the approver UI; sign in later with `clauz3 login-url`. The key is never printed. |
 | `--approver-key-fd FD` | Hand the approver key to a trusted parent process; see [Approver key handoff](#approver-key-handoff). |
 | `--embedded` | For a host that runs Claude itself: start the service, hand the key and the session's bridge to `--approver-key-fd`, start no agent, and stop when standard input closes. See [Embedded sessions](#embedded-sessions). |
+| `--bridge-outside-agent` | `claude` in a terminal: clauz3 runs the MCP bridge itself and serves it on loopback HTTP behind a per-session bearer token, instead of letting Claude start it. See [Bridge outside the agent](#bridge-outside-the-agent). |
 | `--host HOST` | Bind address for the approval service; defaults to `127.0.0.1`. |
 | `--port PORT` | Bind on this port; default `0` chooses a free port. |
 | `--allowed-host HOST` | Additional allowed `Host` header for container or reverse-proxy deployment (repeatable, or comma-separated in `$CLAUZ3_ALLOWED_HOSTS`). |
@@ -285,6 +301,7 @@ provider and conversation with fresh bridge credentials.
 | `--skills-dir DIR` | Select inert skill documents from a folder; repeat for additional folders. |
 | `--setup` | Reopen the library chooser for a project that already has tools. |
 | `--unrestricted` | Enable native tools that can bypass Clauz3. Required for Codex, Antigravity, and OpenCode; optional debug mode for Claude and Pi. |
+| `--workspace-edit` | Let the agent edit files inside the project with its own editor, except [protected paths](#workspace-edit); everything else still needs a proof. Claude and restricted Pi. |
 
 The launcher creates fresh signing keys and separate submission and approver
 tokens. The agent receives only the submission token and public verifying key;
@@ -303,7 +320,7 @@ The default tool surface contains `mcp__clauz3__run`, which invokes
 `clauz3 run` with Python source on stdin; `mcp__clauz3__tools`, which searches
 the installed public API (use `view="source"` for implementation detail);
 `mcp__clauz3__libraries`, the read-only
-`clauz3 libraries` catalog; and `mcp__clauz3__status`, which reports active and
+`clauz3 libraries` catalog (which may fetch the shared registry's YAML index); and `mcp__clauz3__status`, which reports active and
 recent runs. `mcp__clauz3__list_skills` and `mcp__clauz3__read_skill` are always
 available for built-in documentation and any operator-selected documents.
 The agent can discover uninstalled libraries and
@@ -325,19 +342,54 @@ binary or unreadable files can still abort it. A fixed-length loop is not a
 complete traversal of an unknown-size directory. Generated library skill
 files point to this guide rather than shipping an ellipsis-only program.
 
-Session proofs have a **30-second total wall-clock budget**, including worker
-startup, source checking, and symbolic construction. The operator can change it
-with `CLAUZ3_PROOF_TIMEOUT_SECONDS=60 clauz3 start claude` (finite and positive).
-The agent cannot override it in a tool call. Individual solver checks also keep
-their existing limits, clamped to the remaining budget; an unresolved obligation
-stops an interactive proof immediately. Timeout/unknown is a refusal, never
-permission to execute. Standalone `clauz3 prove`/`run` behavior is unchanged.
+Session proofs have a **30-second CPU-time budget**, counted in the proof
+worker's own CPU time and covering worker startup, source checking, and symbolic
+construction. CPU time rather than wall time means a heavily loaded machine
+slows a proof down instead of refusing it. A separate **wall-clock backstop**,
+ten times the budget by default (300 seconds), bounds how long a starved or stuck
+proof can hold the agent's call. The operator sets both per server, for example
+`CLAUZ3_PROOF_TIMEOUT_SECONDS=60 CLAUZ3_PROOF_WALL_TIMEOUT_SECONDS=900 clauz3 ui`
+(finite and positive; the backstop may not be shorter than the budget). The
+agent cannot override either in a tool call. Individual solver checks also keep
+their existing limits, clamped to the remaining CPU budget. Z3 measures those
+per-check limits in wall time, so a session proof stretches each one by the
+share of a core it has been getting (down to a fiftieth): on a busy host a check
+gets about the CPU time it would get on an idle one; the worker's CPU watchdog
+still enforces the budget if the host frees up mid-check. An unresolved obligation stops an interactive proof immediately
+and is reported as unresolved, not disproved.
+`scripts/proof_load_benchmark.py` (and `just load-test`) proves a trivial
+program through the session worker with CPU burners on every core.
+
+A deadline is never a disproof, and the agent is told so. The run is `refused`
+with `deadline: "cpu"` or `deadline: "wall"` in its status and a message that
+says which clock ran out, how much CPU the proof used, that nothing was shown
+false and nothing ran, and what to change. A wall-clock deadline reports the
+host's load average, since the usual cause is an overloaded machine. Deadlines
+are refusals, never permission to execute. Standalone `clauz3 prove`/`run`
+have no proof deadline.
+
+A proof loads only the trusted libraries the program can reach: those it
+imports (transitively, including helpers and package initializers), those
+whose effects a loaded contract names by string, and any library that can
+affect every program, which means one with a `policy.py` or one that registers a
+solver model. A module outside every library that a library imports counts as
+part of it. A program that imports nothing loads no library at all. The
+approval request still names the session's complete library selection.
+Effects are found by literal names only: a contract that names another
+library's effect through a computed string refuses, as unsupported, when that
+library is otherwise unused, so name it literally or import it. A broken
+library the program cannot reach no longer refuses it. `clauz3 prove` always
+loads every root it is given.
 
 Use `status()` when a harness backgrounds a call. It reports `checking`,
 `proving`, `submitting_approval`, `awaiting_approval`, `executing`, and terminal
-`completed`/`refused`/`failed`/`cancelled` states. `awaiting_approval` is reported
-only after the service confirms the request is pending. Approval waits use the
-separate approval timeout; they do not consume the proof budget. Proof details
+`completed`/`refused`/`failed`/`cancelled`/`approval_expired` states.
+`awaiting_approval` is reported only after the service confirms the request is
+pending. Approval waits use the separate approval timeout; they do not consume
+the proof budget. When nobody decides before that wait runs out, the run ends
+in `approval_expired`: nothing ran, no receipt was issued, and the agent is told
+to resubmit when the approver is ready. Run status also carries `cpu_seconds`,
+the proof worker's CPU time so far. Proof details
 include the current obligation and, where available, its source line, call, and
 predicate. `source_kind: submitted` positions refer to the original program,
 including when required policies rewrite the proved copy. Injected obligations
@@ -414,6 +466,182 @@ approval queue remains empty. Restart with the current code for the default
 30-second proof deadline; resubmitting to the old session can start another
 expensive proof without making an approval appear.
 
+### Workspace edit
+
+```bash
+clauz3 start claude --workspace-edit
+clauz3 start pi --workspace-edit
+clauz3 ui --workspace-edit          # new conversations start in workspace edit
+clauz3 start claude --embedded --workspace-edit --approver-key-fd FD
+```
+
+Supported: Claude Code and restricted Pi, in `clauz3 start`, the browser
+workspace and (Claude) `--embedded`. Codex and Antigravity cannot be confined
+yet (see the [design](../todos/workspace-edit.md)). `--workspace-edit` cannot
+be combined with `--unrestricted`. The walkthrough is in
+[Let the agent edit project files](../how-to/workspace-edit.md).
+
+**In the browser workspace**, start the server with `clauz3 ui
+--workspace-edit`. It snapshots the protected paths once, and every bridge it
+issues in that project, for every conversation and chat bridge, restricted or
+not, refuses runs after a protected change: a conversation in another tier
+cannot run against trusted code an editing conversation changed. Each
+conversation then chooses its tier before its first message with the
+**Workspace edit** switch beside the agent picker (on for the first
+conversation; New keeps the current conversation's tier where it is still
+offered). Without the
+server flag, in another workspace you switch to, or for an agent without the
+tier, the switch is greyed out with a link to this section. A workspace-edit
+conversation shows the badge *Workspace edit · Read/Edit/Write inside the
+project; protected paths blocked*. When its agent starts, the workspace does
+what `clauz3 start --workspace-edit` does: refuses a runtime inside the
+project, checks the snapshot, and for Claude runs the same tool-surface probe
+against the binary the `claude-agent-acp` adapter will run (pinned with
+`CLAUDE_CODE_EXECUTABLE`). The snapshot is saved with the conversation;
+resuming it refuses protected changes made since it started. Installing or
+removing libraries from the browser takes a new baseline for conversations
+started afterwards (conversations started before refuse their next run and
+must be restarted); it is refused while any other protected path differs
+from the current baseline, so a library change never adopts an edit nobody
+reviewed. The server's default tier applies in the launch project only, and
+`--tutorial` cannot be combined with `--workspace-edit`.
+A conversation keeps its tier; start a new one to change it.
+
+**Embedded hosts** receive the workspace-edit spec: `tools` is
+`["Read", "Edit", "Write"]`, the settings carry the deny rules,
+`workspace_edit` is `true`, and `verify` lists the exact `tools` and
+`mcp_servers` the host must find in Claude's `system`/`init` event before
+continuing; on any difference it must stop the session. The bridge it gets
+refuses runs after protected changes either way.
+
+A workspace-edit session is a tier between restricted and unrestricted. It
+promises:
+
+> The agent can create and edit files inside the project folder with its own
+> editor. It cannot run commands, read or write outside the project, or use any
+> tool besides that editor and the six Clauz3 tools. It cannot change Clauz3's
+> configuration, the trusted layers, git metadata, or anything else Clauz3 or
+> its trusted code reads as trusted. Everything else, and anything that leaves
+> this machine, still needs a proof and, where the policy says so, a signed
+> approval.
+
+It does not promise that the project's files stay as they were (use version
+control), that file contents are safe (the agent's edits are untrusted input),
+or protection from the build: a file the agent edits can run code later, when
+you, CI or a proved Clauz3 effect runs it.
+
+**Protected paths.** The agent's editor is denied these paths, and Clauz3 does
+not rely on that alone. Before the agent starts, the launcher snapshots them
+outside the project. The bridge compares the workspace against that snapshot
+three times per run: before the proof, before the approval request, and after
+the receipt is verified but before any effect executes (so edits made while
+the approver decides count too). It refuses the run if anything protected
+was added, removed or changed:
+
+| Path | Why |
+| --- | --- |
+| `.clauz3/`, `cz3tools/`, legacy `tools/` | installed libraries, policies, trusted layers |
+| every top-level `*.py` (and other module files), every top-level folder's `__init__` file, every top-level symlink | the project root is an import root of trusted code; a planted `requests.py` would shadow the real package |
+| `.git/config`, `.git/config.worktree`, `.git/hooks/`, `.git/info/`, a `.git` file, a `core.hooksPath` folder and every git configuration file (`[include]` target) inside the project, `.gitmodules` | git runs hooks and filters with your authority |
+| `--policy` files and `--skills-dir` folders inside the project | they control approval and the agent's instructions |
+| `.agents/`, `.agent/`, `.claude/`, `.codex/`, `.pi/`, `.gemini/`, `.cursor/`, `.vscode/`, `.devcontainer/`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` | agent runtimes and editors load hooks, MCP servers, tasks and instructions from them |
+| `Justfile`, `.justfile`, `Makefile`, `GNUmakefile`, `.github/`, `.gitlab-ci.yml`, `pyproject.toml`, `uv.lock`, `uv.toml`, `package.json`, `Dockerfile`, `Taskfile.yml`, `Rakefile`, `Cargo.toml`, `build.rs`, `.mise.toml`, `mise.toml`, `.tool-versions`, `Taskfile.yaml`, `Taskfile.dist.yml`, `Containerfile`, `compose.yaml`, `docker-compose.yml`, `.npmrc`, `setup.py`, `setup.cfg`, `tox.ini`, `noxfile.py`, `conftest.py`, `.pre-commit-config.yaml`, `.envrc` | run later by people or CI with more authority |
+
+**The runtime must live outside the project.** The agent may edit anything
+unprotected inside the project, so a workspace-edit session refuses to start
+when Clauz3's Python environment (`sys.prefix`), its interpreter, the
+`clauz3` package, any entry of its import path (`sys.path`, `PYTHONPATH`,
+`PYTHONHOME`, `PYTHONUSERBASE`), its session store, the agent's executable or
+Claude's configuration is inside the project, such as a project `.venv`,
+`PYTHONPATH=src` or `node_modules/.bin/claude`. A `.pth` file or a patched
+prover there would run before any check. Install Clauz3 outside the project,
+for example with `uv tool install clauz3`.
+
+Top-level names match case-insensitively: a `makefile` planted beside
+`Makefile` counts. A symlink under a protected path is followed wherever it points,
+and what it reaches is protected under the path through the link (for
+example `cz3tools -> /shared/layers` protects
+`cz3tools/email/trusted/effects.py`); a target inside the project is also
+protected at its real location. A top-level symlink is followed when it
+points at a package or a file. Git's object store,
+refs and index are not protected: they are data, and ordinary git commands
+rewrite them. Submodule git folders (`.git/modules/*/hooks`, `config`) are
+not covered yet.
+
+**Imports from the workspace.** Trusted code may import modules from the
+project, and the agent can edit any that is not protected. The run worker
+starts with an import guard: before any file inside the project is loaded,
+the guard checks it against the snapshot and refuses it if it is not
+protected (`refused to import myapp.db from myapp/db.py`) or if it changed
+since the session started, so none of its code runs. It asks every import
+finder, not only the path finder, and the modules loaded before it are
+checked when it is installed. The worker and the bridge refuse to run when
+their interpreter, environment or import path lies inside the project, and
+the bridge refuses a trusted root inside the project that the snapshot does
+not cover. If git cannot read the project's configuration, or a project
+with a `.git` has no `git` program, the snapshot fails rather than leaving
+out the hooks and include rows. This holds during execution too. As a second signal, the worker reports
+the project files it has imported at the approval and execution checks, and
+the bridge refuses any outside the snapshot. Move such code under
+`cz3tools/` (or install it as a library) to use it in a workspace-edit
+session. The worker runs with `-B` and a private `PYTHONPYCACHEPREFIX`, so proofs
+neither write bytecode into the project nor read a `.pyc` planted in a
+project `__pycache__/`; those caches are protected as well.
+
+**Claude.** Claude runs with `--restricted --tools Read,Edit,Write
+--permission-mode dontAsk`, no setting sources, the session settings that turn
+off hooks, plugins and connectors, and an `Edit(...)` deny rule (matched in
+any case) for every protected path, plus hidden top-level modules, bytecode
+caches and agent instruction files (`AGENTS.md`, `CLAUDE.md`, ...) at any
+depth, which the snapshot protects too. `--restricted` confines the file tools
+(reads included) to the project. Workspace edit needs Claude Code 2.1.325 or
+newer, the version its deny-rule matching is checked with in CI. Programs are
+looked up on a `PATH` without entries inside the project (`.` and relative
+entries included). The rules name the project by its absolute path, so a project
+whose path contains a glob character (`*?[]{}()!\`) is refused at startup,
+as is an extra protected path (`--policy` and any fact files a `.rules` policy loads, `--skills-dir`, `core.hooksPath`)
+containing one. Before the session starts, the launcher runs the same command
+once in print mode against an API address that refuses connections and reads
+the tools Claude reports in its `init` event. Unless they are exactly `Read`,
+`Edit`, `Write` and the six `mcp__clauz3__*` tools, with the Clauz3 bridge as
+the only, connected, MCP server, startup fails and the agent does not start.
+No model request is made. Clauz3's own processes run with
+`PYTHONDONTWRITEBYTECODE=1`, so proofs leave no bytecode caches in protected
+folders. Resume keeps the tier and checks the tools again. The first
+snapshot is kept in the session store, and resume refuses if a protected
+path changed since the session started; revert the change or start a new
+session.
+
+**Pi.** Pi's native `read`, `edit` and `write` do not confine paths, so a
+workspace-edit Pi session uses a Clauz3-owned editor instead:
+`read_file`, `write_file` and `edit_file` (exact, unique replacement). Each
+path is resolved against the real project folder; a path outside it (by `..`,
+an absolute path outside it or a symlink) or through a broken symlink is
+refused, and
+writes to a protected path are refused before anything is written. The
+editor's rules cover everything the snapshot protects (including the real
+locations behind symlinks under protected paths) and any path with a `.git`
+component, a nested repository's included, agent instruction files at any
+depth and top-level bytecode caches. A configured `core.hooksPath` folder is
+refused even before it exists. So is what a protected symlink points to
+inside the project (a linked trusted `effects.py`, a top-level `main.py ->
+src/app.py`), and creating a folder at a protected file's name. Pi's agent folder (`PI_CODING_AGENT_DIR`,
+default `~/.pi/agent`) must be outside the project. File system errors name only the
+requested path. The pinned SDK's exact allowlist is the six bridge tools
+plus these three, and the session's ready file must attest exactly those nine
+before the conversation starts. Pi's own tools stay unavailable. A
+conversation cannot switch between restricted and workspace-edit Pi; resume
+keeps the tier. Node and the Pi runtime must live outside the project, like
+Clauz3 itself. A `core.hooksPath` of `.` makes every write a protected one.
+
+The check also refuses a run after any new or changed symlink anywhere in the
+project, `.git` included, that resolves outside it, since an editor could write outside the
+project through it. Paths with `..` are caught by where they land.
+
+The snapshot is fixed for the session, so a change made by an approved Clauz3
+effect, or by you in another terminal, also stops further runs. Review or
+revert the change and start a new session.
+
 ### Selected skill documentation
 
 ```bash
@@ -460,7 +688,9 @@ Use this command instead of the bare `claude --resume` hint.
 
 Non-secret session metadata lives under the user-wide clauz3 store's `sessions/`
 folder (see `install --global` below). It records the conversation ID, project,
-model, debug mode, policy and skill-directory selection, plus content hashes.
+model, debug mode, policy and skill-directory selection, whether the bridge
+runs outside the agent ([Bridge outside the agent](#bridge-outside-the-agent)),
+plus content hashes.
 Approval credentials, private login URLs and skill-document contents are not
 stored there; the current login URL of each running server is kept only in the
 `login/` folder described under [`clauz3 login-url`](#clauz3-login-url). Claude retains its conversation using its normal session storage.
@@ -621,7 +851,7 @@ or use `--approver-key-fd`, when they must not be able to approve programs.
 
 ## `clauz3 libraries`
 
-List or search available libraries without importing, downloading, or installing
+List or search available libraries without importing, cloning, or installing
 their code:
 
 ```bash
@@ -630,12 +860,25 @@ clauz3 libraries email
 clauz3 libraries file --json
 ```
 
-Results include bundled stdlib, the packaged curated external registry, and
-user-wide installations. Search matches names, descriptions and metadata, with
-all search terms required. Each result shows library dependencies, runtime
-requirements, visibility, source information, and an install command. The JSON
-form is suitable for scripts. External results are an offline catalog shipped
-with the package, not a live search of arbitrary repositories.
+Results include bundled stdlib, the external libraries of the shared
+[registry](../registry.md), and user-wide installations. Search matches names,
+descriptions and metadata, with all search terms required. Each result shows
+library dependencies, runtime requirements, visibility, source information, and
+an install command. The JSON form is suitable for scripts.
+
+External results come from the shared registry's `registry.yaml`, which
+`clauz3 libraries` fetches over HTTPS when its cached copy (in the user-wide
+store) is more than an hour old. A failed fetch is not retried for five
+minutes; offline, the cached copy is used, and failing that the list shipped
+with the package. `CLAUZ3_REGISTRY_URL` points at another copy (an `https://`
+or `file://` URL, or a path) and `CLAUZ3_REGISTRY_URL=off` disables it, for
+example on an air-gapped machine. It is not a live search of arbitrary
+repositories, and nothing is cloned or executed.
+
+A registry entry's `Registry:` line (JSON `accreditation`) states its
+accreditation record, and its install command pins the accredited ref (JSON
+`ref`). For an installed copy whose origin record names that commit, the line
+begins `unverified:`: the origin record is a claim, not a check of the files.
 
 "Project domains present" (JSON `installed: true`) means all of the entry's
 domain directories exist locally; it does not attest their origin or version.
@@ -645,6 +888,11 @@ A `Warning:` line (JSON `warnings`) flags a user-wide library still in the old
 that cannot be loaded, the file and the cause; while it is selected, every
 program is refused. See
 [Libraries that cannot be loaded](../how-to/install-layers.md#libraries-that-cannot-be-loaded).
+A `Needs setup` line (JSON `setup`) names an installed library with a required
+setting that is missing or a setting that is invalid; its effects fail until
+it is set (see [`clauz3 settings`](#clauz3-settings)). The agent's `libraries`
+and `tools` calls report the same, so it does not write a program that will
+fail at run time.
 Discovery is an allowed agent operation; installation remains an operator action.
 
 ## `clauz3 prove`
@@ -726,7 +974,7 @@ clauz3 run [--trusted-root PATH ...] [--trusted-roots PATH ...]
 | `--import-root` / `--import-roots` | Same as `prove`. |
 | `--allow-import` | Same as `prove`; checked during preflight and execution. |
 | `--target` | Function to prove and run (default `main`). |
-| `--approval-timeout` | How long to wait for the approval decision. |
+| `--approval-timeout` | How long to wait for the approval decision. When it runs out, `run` prints `approval expired: ...` and exits with status `4`; nothing ran. |
 | `--step-budget` | Maximum interpreter nodes evaluated (default `1000000`). Exhausting the budget aborts execution; effects already performed are not rolled back. |
 
 The approved receipt is exposed to the executing process as
@@ -802,18 +1050,36 @@ runs the same entailment checks the service would, importing trusted modules.
 The operator's selected roots authorize this local evaluation.
 
 ```
-clauz3 policy-check [PROGRAM] --policy POLICY [--target NAME] [--expect DECISION]
+clauz3 policy-check [PROGRAM] --policy POLICY [--target NAME] [--asker KIND] [--expect DECISION]
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `PROGRAM` | stdin | Program path, or stdin when omitted or `-`. |
-| `--policy` | _(required)_ | JSON approval policy to evaluate. |
+| `--policy` | _(required)_ | Approval policy to evaluate: JSON, or a `.rules` file in the [rule language](../design/rule-language.md). |
 | `--trusted-root` / `--import-root` | discovered | Roots used to prove the clauses. |
 | `--target` | `main` | Function to evaluate. |
+| `--asker` | _(none)_ | Host-attested asker kind (`owner`, `member`, `automation`, `bot`) for rules that select on `asker`; without it, asker-scoped approval rules never apply and asker-scoped denials always do. |
 | `--expect` | _(none)_ | Exit non-zero unless the decision matches this value. |
 
 See [Approval policies](../todos/approval-policies.md).
+
+## `clauz3 policy-compile`
+
+Check a `.rules` approval policy and print the ground JSON policy it compiles
+to. Rules are grounded against the facts in the file and the fact files it
+loads (`facts rel(str) from "file.csv" with header.`); nothing is proved and no
+trusted module is imported. The output's `fact_files` list names each fact file
+read, its row count and the SHA-256 of its contents. Warns on stderr about a
+fact file with no rows and a decision rule with no solutions. Exits `2` if the
+rules file or a fact file is missing, a fact file is malformed, or the rules
+break a rule of the language.
+
+```
+clauz3 policy-compile RULES
+```
+
+See the [rule language design](../design/rule-language.md).
 
 ## `clauz3 mock-approval-service`
 
@@ -967,6 +1233,8 @@ enter the agent's environment, and no command prints them.
 clauz3 credentials set NAME [VALUE]
 clauz3 credentials list [--json]
 clauz3 credentials unset NAME
+clauz3 credentials connect SERVICE --scope SCOPE [--trusted-root DIR]
+clauz3 credentials revoke SERVICE
 ```
 
 | Subcommand | Description |
@@ -974,13 +1242,53 @@ clauz3 credentials unset NAME
 | `set` | Save `NAME` (uppercase, such as `SLACK_BOT_TOKEN`). Without `VALUE` it prompts without echo, or reads standard input when piped, so the secret stays out of shell history. Surrounding whitespace is trimmed, and the value must be a single line of at most 16 kB. |
 | `list` | Show every stored credential and every credential declared by the libraries visible from the current directory, with its source: `environment`, `store`, `none`, or `error` when the store cannot be read. |
 | `unset` | Remove `NAME` from the store. Variables set in the environment are left alone. |
+| `connect` | Grant `SERVICE` the named scope: opens the provider's consent page, or Clauz3's token page, and waits for you. The service must be declared by a library installed with `clauz3 install` (in the project or user-wide), or by a library named with `--trusted-root`; a library in the project's own `cz3tools` is not used. |
+| `revoke` | Revoke a service connection made with the `connect` effect or the Libraries page: the tokens are revoked at the provider when the library declares a revocation endpoint, then removed from the keychain or token file. |
+
+`list` also shows each service connection (`notes: connected (read;
+keychain)`), and `--json` adds them under a `connections` key; token values
+are never printed. Connections are described in
+[Connect a service](../how-to/connect-service.md).
 
 A library reads a credential with `clauz3.credentials.get_credential(NAME)`,
 which checks the environment first and then the store. Agent programs cannot
-import `clauz3.credentials`. Libraries list the credentials they need under
-`credentials:` in a setup step (see
-[Library manifests](library-manifests.md)), and the Libraries page offers the
-same set and remove controls.
+import `clauz3.credentials`. Libraries declare the values they need as
+`settings` in their manifest (see
+[Library settings](library-manifests.md#library-settings)); a secret setting
+is a credential stored here, and `credentials list` includes it. Prefer
+[`clauz3 settings`](#clauz3-settings), which validates values against the
+declaration.
+
+## `clauz3 settings`
+
+List, set or clear the settings a library declares in its manifest, such as
+web_search's `CLAUZ3_SEARCH_URL` (see
+[Library settings](library-manifests.md#library-settings)). They are the same
+settings the Libraries page of `clauz3 ui` shows.
+
+```
+clauz3 settings list [LIBRARY] [--json]
+clauz3 settings set LIBRARY NAME
+clauz3 settings unset LIBRARY NAME
+```
+
+| Subcommand | Description |
+| --- | --- |
+| `list` | Each setting of `LIBRARY` (by default, of every installed library): whether it is secret and required, and its state: `set` (with its source, `environment`, `store` or `default`), `missing` (required and not set), `unset` (optional), `invalid`, or `error` (the store cannot be read). Defaults and values saved with `clauz3 settings set` (or the Libraries page) for non-secret settings are shown. Secret values, environment values and values saved with `clauz3 credentials set` never are. |
+| `set` | Read a value from a prompt (hidden for secrets) or from standard input when piped, validate it against the declaration (a URL, or one of the declared choices), and save it. Values are never taken from the command line. |
+| `unset` | Remove the stored value. An environment variable or the manifest default still applies. |
+
+`LIBRARY` is the name of a library installed in the current project, such as
+`web_search` or `google_workspace/gmail`. Values are kept in the host's store
+(`credentials.json` under `$CLAUZ3_HOME`, mode `0600`), the same store as
+[`clauz3 credentials`](#clauz3-credentials), never in a project. A setting
+resolves from the environment variable of the same name first, then the
+store, then the manifest default.
+
+```bash
+clauz3 settings set web_search CLAUZ3_SEARCH_URL   # prompts for the URL
+op read op://dev/brave/key | clauz3 settings set web_search CLAUZ3_SEARCH_API_KEY
+```
 
 ## `clauz3 config`
 
@@ -1004,3 +1312,38 @@ clauz3 config [--into PATH] [--force]
 the missing default permissions are merged in. It is the configuration
 counterpart to `install`; together they move toward a single command that
 ensures a repo is set up and its tools installed.
+
+## Bridge outside the agent
+
+By default Claude starts clauz3's MCP bridge as a stdio server, so the bridge,
+and the worker that runs each approved program, are the agent's children. They
+inherit the agent's environment, and any OS sandbox a host wraps around it.
+
+`clauz3 start claude --bridge-outside-agent` runs the bridge as clauz3's own
+child, with clauz3's environment, and serves its six tools on
+`http://127.0.0.1:<port>/mcp`. Claude's `--mcp-config` is a file in the session's
+private temporary directory (mode 0600) with an `http` entry and an
+`Authorization: Bearer <token>` header; the token is new for every session, and
+any request without it is refused (401). The agent's environment
+no longer carries the runner's `CLAUZ3_APPROVAL_*` credentials.
+
+A host can then strip credentials from the agent's environment, or run it in a
+sandbox, without starving the trusted layers: Orca's restricted terminal
+workers start Claude through a shim that does both, and approved programs still
+reach Orca, GitHub and Slack with the credentials clauz3 was started with.
+
+The bearer token lets its holder run programs in clauz3's trusted environment,
+so it is never on a command line, where other local users could read it
+(`/proc/<pid>/cmdline`, `ps`); only the session's own user can read the config
+file. clauz3 starts the agent only once the bridge answers (401 without the
+token), and reports the bridge's last line if it exits first. A
+`--workspace-edit` session's tool check runs against the same HTTP bridge,
+without the runner's credentials.
+
+clauz3 binds the loopback listener itself and hands the bridge the descriptor,
+so the port is never free for another process to take, and it stops the agent
+if the bridge exits. The bridge drops the token from its own environment on
+startup, so the workers and approved programs it starts never see it. The
+session record remembers the flag: `clauz3 resume` serves the bridge outside the
+agent again (`resume --bridge-outside-agent` also asks for it explicitly).
+

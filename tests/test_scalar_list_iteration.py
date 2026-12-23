@@ -339,7 +339,6 @@ def test_conditional_nested_and_helper_exceptions_do_not_hide_effects(
             "items = []\nfor item in values():\n    items.append(item)",
             "unsupported container operation",
         ),
-        ("for item in values():\n    break", "break inside a for-loop"),
     ],
 )
 def test_unsupported_state_is_refused(layer: Path, body: str, message: str) -> None:

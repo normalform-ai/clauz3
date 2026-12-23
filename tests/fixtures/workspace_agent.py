@@ -150,11 +150,27 @@ async def main() -> None:
             )
         elif method in {"session/new", "session/load"}:
             params = message["params"]
+            if record := os.environ.get("CLAUZ3_FIXTURE_SESSION_PARAMS"):
+                Path(record).write_text(
+                    json.dumps(
+                        {
+                            **params,
+                            "_env": {
+                                "CLAUDE_CODE_EXECUTABLE": os.environ.get(
+                                    "CLAUDE_CODE_EXECUTABLE"
+                                ),
+                                "PATH": os.environ.get("PATH"),
+                            },
+                        }
+                    )
+                )
             if "--generic" in sys.argv:
                 assert "claudeCode" not in params.get("_meta", {})
             else:
                 options = params["_meta"]["claudeCode"]["options"]
-                assert options["tools"] == [] and options["settingSources"] == []
+                # Restricted, or the workspace-edit tier's exact editor.
+                assert options["tools"] in ([], ["Read", "Edit", "Write"])
+                assert options["settingSources"] == []
                 assert options["strictMcpConfig"] is True
                 assert options["settings"]["disableAllHooks"] is True
                 assert options["allowDangerouslySkipPermissions"] is False

@@ -26,6 +26,8 @@ def merge_branch_layers(*, branch: Context, guard: BoolSort, ctx: Context) -> No
         ctx.exceptions.add(exc._replace(cond=and_expr(guard, exc.cond, ctx=ctx)))
     for ret in branch.returns.layer:
         ctx.returns.add(ret._replace(cond=and_expr(guard, ret.cond, ctx=ctx)))
+    for brk in branch.breaks.layer:
+        ctx.breaks.add(brk._replace(cond=and_expr(guard, brk.cond, ctx=ctx)))
     for fact in branch.facts.layer:
         # In particular, keep the quantifiers active at the original call.
         ctx.facts.add(fact._replace(cond=and_expr(guard, fact.cond, ctx=ctx)))

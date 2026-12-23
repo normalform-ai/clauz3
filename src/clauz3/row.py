@@ -67,6 +67,8 @@ class _RowMeta(type):
         cls_name: str,
         bases: tuple[type, ...],
         namespace: dict[str, typing.Any],
+        *,
+        sealed: bool = False,
         **kwargs: typing.Any,
     ) -> _RowMeta:
         annotations = _namespace_annotations(namespace)
@@ -118,7 +120,21 @@ class _RowMeta(type):
             )
         namespace["__annotations__"] = resolved
         namespace.setdefault("__slots__", tuple(resolved.keys()))
+        # Sealing is not inherited: a subclass is a different schema, and
+        # program-declared schemas may only subclass ``Row`` itself.
+        namespace["__clauz3_sealed__"] = sealed
         return super().__new__(mcs, cls_name, bases, namespace, **kwargs)
+
+    def __init__(
+        cls,
+        cls_name: str,
+        bases: tuple[type, ...],
+        namespace: dict[str, typing.Any],
+        *,
+        sealed: bool = False,
+        **kwargs: typing.Any,
+    ) -> None:
+        super().__init__(cls_name, bases, namespace, **kwargs)
 
     def __getattribute__(cls, name: str) -> typing.Any:
         if not name.startswith("_"):
@@ -140,6 +156,22 @@ class Row(metaclass=_RowMeta):
 
     Instances are immutable. Class-level attribute access
     (UserRow.email) returns a ColumnRef marker for use in contracts.
+
+    A trusted layer may declare a schema *sealed*::
+
+        class Released(Row, sealed=True):
+            kind: str
+
+    Only trusted code may construct a sealed row: the prover refuses
+    ``Released(...)`` in a proved program, and so does the interpreter. A
+    program can then hold a sealed row only as the result of a trusted
+    function, so a guarantee over its fields (``e.value.kind ==
+    "released"``) is a guarantee about where the value came from.
+
+    >>> class Released(Row, sealed=True):
+    ...     kind: str
+    >>> is_sealed(Released), is_sealed(Row)
+    (True, False)
     """
 
     __slots__: tuple[str, ...] = ()
@@ -174,6 +206,16 @@ class Row(metaclass=_RowMeta):
             f"{f}={getattr(self, f)!r}" for f in type(self).__annotations__
         )
         return f"{type(self).__name__}({fields})"
+
+
+def is_sealed(schema: type) -> bool:
+    """Whether only trusted code may construct rows of ``schema``.
+
+    Read from the class's own namespace, so a subclass of a sealed schema is
+    not sealed unless it says so.
+    """
+
+    return bool(vars(schema).get("__clauz3_sealed__", False))
 
 
 def row_classes_by_name(name: str) -> list[type[Row]]:

@@ -58,6 +58,7 @@ def _verified_basis(request: dict[str, object]) -> dict[str, object]:
         contract_identities,
     )
     from clauz3.imports_policy import build_policy
+    from clauz3.layer_scope import reachable_roots
     from clauz3.prover import _selected_layer_context, prove_text
     from clauz3.runner import (
         _preflight_structure,
@@ -67,8 +68,10 @@ def _verified_basis(request: dict[str, object]) -> dict[str, object]:
 
     source = str(request["program"])
     target = str(request.get("target", "main"))
-    roots = [Path(p) for p in cast(list[str], request["trusted_roots"])]
+    authorized = [Path(p) for p in cast(list[str], request["trusted_roots"])]
     paths = [Path(p) for p in cast(list[str], request["import_roots"])]
+    # The same reachable subset run_source proves against.
+    roots = reachable_roots(source, trusted_roots=authorized, import_roots=paths)
     policy = build_policy(trusted_roots=roots, import_roots=paths)
     _validate_runtime_source(
         source=source, source_name="<profile>", policy=policy, target=target
@@ -99,6 +102,7 @@ def _verified_basis(request: dict[str, object]) -> dict[str, object]:
             proofs=proofs,
             trusted_roots=roots,
             import_roots=paths,
+            authorized_trusted_roots=authorized,
         )
         for field in ("program_sha256", "guarantees", "coverage"):
             if request.get(field) != verified[field]:
@@ -155,6 +159,16 @@ def _verified_basis(request: dict[str, object]) -> dict[str, object]:
         basis["contract_descriptions"] = contract_descriptions(
             source=source, target=target
         )
+        # Recorded by the proof above, which evaluated each contract. Only the
+        # guarantees the card shows: a policy's injected required contract
+        # (``_clauz3_required_N``) is proved but not listed.
+        shown = set(cast(list[str], verified["guarantees"]))
+        basis["contract_scopes"] = {
+            text: scope
+            for proof in proofs
+            for text, scope in proof.scopes.items()
+            if text in shown
+        }
         # Reject code changed while snapshotting source.
         layer.profile_source_identity()
         return basis

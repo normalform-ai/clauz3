@@ -432,7 +432,8 @@ def model_cases(
     Legacy constant-valued quantified scalar returns remain correlated. Return
     expressions indexed by the loop are projected at each concrete binding.
     The caller must validate each boundary's postconditions on concrete inputs.
-    Quantified query/container returns remain explicitly unsupported.
+    Quantified query/container returns remain explicitly unsupported; a
+    quantified bare row return is projected per binding like a scalar.
     """
     if runs < 1 or max_rows < 0 or timeout_ms < 1:
         raise ValueError("runs and timeout_ms must be positive; max_rows nonnegative")
@@ -442,7 +443,7 @@ def model_cases(
         if fact.result is None:
             continue
         if fact.quantifiers:
-            if fact.result.type_name not in {"str", "int", "bool", "float"}:
+            if fact.result.type_name not in {"str", "int", "bool", "float", "row"}:
                 raise UnsupportedInputs(
                     "container-returning trusted call "
                     f"{fact.qualified_name or fact.name} is quantified"

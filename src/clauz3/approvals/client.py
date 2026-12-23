@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import cast
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from clauz3.approvals.decisions import (
@@ -35,8 +36,124 @@ DEFAULT_APPROVAL_TIMEOUT = 300.0
 DEFAULT_RECEIPT_TTL = 300.0
 
 
+#: Machine-readable reason the service gives when nobody decided in time.
+APPROVAL_EXPIRED = "approval_expired"
+#: ``clauz3 run`` exit status when nobody decided before the approval wait ran
+#: out (0 ran, 1 did not prove or failed at run time, 2 refused, 3 denied).
+APPROVAL_EXPIRED_EXIT = 4
+
+
 class ApprovalServiceError(Exception):
     """The approval service could not be reached or returned invalid data."""
+
+
+#: What an expiry message adds for each answer to "was the request shown?".
+_SHOWN = {
+    True: "; the request was shown on an approval page, but nobody decided",
+    False: "; the request was never shown on an approval page (was one open?)",
+    None: "",
+}
+
+
+class ApprovalExpiredError(ApprovalServiceError):
+    """Nobody approved or denied the request before the wait ran out.
+
+    Nothing ran: execution needs a receipt, and none was issued. Distinct from
+    an unreachable service and from a denial, so the agent and the UI can say
+    that the right next step is to resubmit when the approver is ready.
+    ``shown`` says whether an approval page displayed the request, when the
+    service reported it (``None`` when unknown).
+
+    >>> print(ApprovalExpiredError(303.2))  # doctest: +NORMALIZE_WHITESPACE
+    approval timed out after 5 minutes; nothing ran.
+    Resubmit the program when the approver is ready.
+    >>> print(ApprovalExpiredError(300, shown=False))
+    ... # doctest: +NORMALIZE_WHITESPACE
+    approval timed out after 5 minutes; the request was never shown on an
+    approval page (was one open?); nothing ran.
+    Resubmit the program when the approver is ready.
+    """
+
+    def __init__(self, waited_seconds: float, *, shown: bool | None = None) -> None:
+        self.waited_seconds = waited_seconds
+        self.shown = shown
+        super().__init__(
+            f"approval timed out after {_duration(waited_seconds)}{_SHOWN[shown]}; "
+            "nothing ran. Resubmit the program when the approver is ready."
+        )
+
+
+def request_shown(record: object) -> bool | None:
+    """Whether a service record says an approval page displayed the request.
+
+    ``None`` when the service does not track it (an older service), so the
+    message makes no claim either way.
+
+    >>> request_shown({"expires_at": 2.0, "first_shown_at": 1.0})
+    True
+    >>> request_shown({"expires_at": 2.0})
+    False
+    >>> request_shown({"status": "pending"}) is None
+    True
+    """
+    if not isinstance(record, dict) or "expires_at" not in record:
+        return None
+    return record.get("first_shown_at") is not None
+
+
+def _shown_so_far(
+    service_url: str, request_id: object, headers: Mapping[str, str]
+) -> bool | None:
+    """Ask the service whether a page has shown ``request_id``; None if unknown."""
+    if not isinstance(request_id, str) or not request_id:
+        return None
+    request = Request(
+        f"{service_url.rstrip('/')}/requests/{quote(request_id, safe='')}",
+        headers={k: v for k, v in headers.items() if k == "Authorization"},
+    )
+    try:
+        with urlopen(request, timeout=2) as response:
+            return request_shown(json.loads(response.read(2_000_001)))
+    except (OSError, ValueError):
+        # Only a diagnostic, after the wait already ran out: an unreachable
+        # service or a bad answer leaves it unknown. (URLError, HTTPError and
+        # timeouts are OSErrors.)
+        return None
+
+
+def expired_request_shown(detail: str) -> bool | None:
+    """Whether a 503 expiry ``detail`` says an approval page showed the request.
+
+    >>> expired_request_shown('{"detail": {"error": "approval_expired", '
+    ...                       '"shown_at": 1797049199.2}}')
+    True
+    >>> expired_request_shown('{"detail": {"error": "approval_expired", '
+    ...                       '"shown_at": null}}')
+    False
+    >>> expired_request_shown('{"detail": {"error": "approval_expired"}}') is None
+    True
+    """
+    try:
+        payload = json.loads(detail)
+    except ValueError:
+        return None
+    body = payload.get("detail") if isinstance(payload, dict) else None
+    if not isinstance(body, dict) or "shown_at" not in body:
+        return None  # A service from before shown_at was reported.
+    return body["shown_at"] is not None
+
+
+def _duration(seconds: float) -> str:
+    """A wait as people say it.
+
+    >>> _duration(1), _duration(45), _duration(119.4), _duration(303)
+    ('1 second', '45 seconds', '119 seconds', '5 minutes')
+    """
+    if seconds < 119.5:
+        count = max(1, round(seconds))
+        return f"{count} second{'s' if count != 1 else ''}"
+    minutes = round(seconds / 60)
+    return f"{minutes} minutes"
 
 
 @dataclass(frozen=True)
@@ -98,16 +215,31 @@ def submit_approval_request(
         headers=headers,
         method="POST",
     )
+    started = time.monotonic()
     try:
         with urlopen(request, timeout=timeout) as response:
             response_payload = _load_response(response.read())
     except HTTPError as exc:
         detail = exc.read().decode(errors="replace")
+        if exc.code == 503 and APPROVAL_EXPIRED in detail:
+            raise ApprovalExpiredError(
+                time.monotonic() - started, shown=expired_request_shown(detail)
+            ) from exc
         raise ApprovalServiceError(
             f"approval service returned HTTP {exc.code}: {detail}",
         ) from exc
     except URLError as exc:
         raise ApprovalServiceError(f"approval service is unavailable: {exc}") from exc
+    except TimeoutError as exc:
+        # The service accepted the request (a refused or unreachable
+        # connection is a URLError above) and then sent no decision within
+        # ``timeout``: the human approval wait ran out on this side. That is
+        # the usual case, as the service's own wait starts later (after it
+        # re-checks the proof), so ask it whether the card was shown.
+        raise ApprovalExpiredError(
+            time.monotonic() - started,
+            shown=_shown_so_far(service_url, payload.get("request_id"), headers),
+        ) from exc
 
     try:
         decision = parse_decision(response_payload.get("decision"))
@@ -328,8 +460,12 @@ def sign_approval_receipt(
     request_id: str,
     request_payload: Mapping[str, object],
     decision: Decision,
+    asker: Mapping[str, object] | None = None,
 ) -> str:
     """Sign an Ed25519 receipt from a stored request record (mock & real service).
+
+    ``asker`` is bound only when the service passes the asker it attested; it is
+    never read from ``request_payload``, which a submitter controls.
 
     Binds the request id, the client-submitted ``program_sha256``, and the
     consent surface (guarantees + coverage) the human saw. The honest runner
@@ -353,6 +489,7 @@ def sign_approval_receipt(
         expires_at=time.time() + DEFAULT_RECEIPT_TTL,
         nonce=secrets.token_hex(16),
         consent_sha256=consent,
+        asker=asker,
     )
 
 

@@ -112,7 +112,8 @@ def test_cached_bytecode_carrier_refused_before_approval(
 
     with pytest.raises(RunConfigError, match="cached layer.*source"):
         run_source(
-            SOURCE,
+            # The program must reach the layer: proofs load only reachable roots.
+            f"from {case.layer.name} import effects\n{SOURCE}",
             source_name="entry.py",
             trusted_roots=[case.layer],
             import_roots=case.paths,

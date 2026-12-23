@@ -54,6 +54,10 @@ ui-test: node-test
 differential runs="8" rows="3":
     uv run python -m clauz3.differential --root . --runs {{runs}} --max-rows {{rows}}
 
+# Prove a trivial program through the session worker with every core busy.
+load-test:
+    uv run pytest -s -m load tests/test_proof_under_load.py
+
 # The explicit marker overrides pyproject.toml's default corpus exclusion.
 differential-test:
     uv run pytest -s -m differential_corpus tests/test_differential_corpus.py
@@ -61,7 +65,7 @@ differential-test:
 check:
     uv run ruff check .
     uv run ruff format --check .
-    MYPYPATH="src:{{example-roots}}:{{fixture-roots}}" uv run mypy src tests examples
+    MYPYPATH="src:src/clauz3/stdlib/auth:src/clauz3/stdlib/google_workspace:{{example-roots}}:{{fixture-roots}}" uv run mypy src tests examples
     uv run python -m clauz3.libraries.contract_schema --output docs/reference/contracts.linkml.json --check
     uv run python -c "from clauz3.libraries.manifest import main; main()"
 

@@ -1,3 +1,21 @@
+/* "Dana (member) via Slack #ops" for a host-attested asker, or null: the same
+   text as clauz3.approvals.asker.describe_asker. */
+window.clauz3DescribeAsker = (asker) => {
+  const kinds = ["owner", "member", "automation", "bot"];
+  if (asker === null || typeof asker !== "object" || !kinds.includes(asker.kind))
+    return null;
+  const who = typeof asker.name === "string" && asker.name
+    ? `${asker.name} (${asker.kind})`
+    : asker.kind;
+  return typeof asker.via === "string" && asker.via ? `${who} via ${asker.via}` : who;
+};
+
+/* The same notes as clauz3.approvals.descriptions.SCOPE_NOTES. */
+window.clauz3ScopeNotes = {
+  completion: "Holds if the run completes. A run that stops early (a call refused, a check failed) may end without it.",
+  partial: "Part of this holds only if the run completes. The rest also holds of a run that stops early, for what it did before it stopped.",
+};
+
 /* Render historical, independently verified identity as inert text. */
 window.clauz3RenderGuarantees = (record) => {
   const text = (tag, value, cls) => {
@@ -10,6 +28,7 @@ window.clauz3RenderGuarantees = (record) => {
   const generated = record.contract_descriptions;
   const documentation = record.contract_documentation;
   const identities = record.contract_identities;
+  const scopes = mapping(record.contract_scopes) ? record.contract_scopes : {};
   const guarantees = text("ul", "", "profile-guarantees");
   for (const guarantee of Array.isArray(record.guarantees) ? record.guarantees : []) {
     const item = text("li", "");
@@ -26,6 +45,8 @@ window.clauz3RenderGuarantees = (record) => {
     }
     item.append(text("code", resolved ? identity.call : guarantee, "contract-expression"));
     if (sentence) item.append(text("p", sentence, "contract-description"));
+    const note = Object.hasOwn(window.clauz3ScopeNotes, scopes[guarantee]) ? window.clauz3ScopeNotes[scopes[guarantee]] : null;
+    if (note) item.append(text("p", note, "contract-scope"));
     if (resolved) {
       const symbol = text("p", "Resolved contract: ", "contract-symbol");
       symbol.append(text("code", identity.symbol));

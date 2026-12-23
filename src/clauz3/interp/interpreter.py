@@ -3,12 +3,13 @@
 Motivation
 ----------
 
-``clauz3.runner`` proves a program and then hands it to CPython via ``exec``.
-Everything between those two steps -- the forbidden-builtin list, the forbidden-
-attribute list, the guarded ``__import__``, the module-level validator, the
-AST rewrite before ``exec`` -- exists to stop the *rest of Python* from being
-reachable once the proved program is running. That is an open-ended denylist
-against a language that keeps offering new paths back to ``os``.
+``clauz3.runner`` used to prove a program and then hand it to CPython via
+``exec``. Everything between those two steps -- the forbidden-builtin list, the
+forbidden-attribute list, the guarded ``__import__``, the module-level
+validator, the AST rewrite before ``exec`` -- existed to stop the *rest of
+Python* from being reachable once the proved program was running. That was an
+open-ended denylist against a language that keeps offering new paths back to
+``os``.
 
 This module inverts it. The program is never handed to CPython at all: the same
 astroid tree the prover walks symbolically is walked here concretely. A
@@ -21,17 +22,25 @@ TrustedCallable` -- the trusted-layer functions carrying ``@clauz3.trusted``,
 which are full-expressivity Python on purpose. The values crossing that call are
 marshalled in both directions.
 
-Status: prototype. See ``docs/todos/subset-interpreter.md``.
+Status: landed. This is the runtime for ``clauz3 run``
+(``runner._execute_source`` calls :func:`execute`); the ``exec`` path and its
+containment machinery are deleted. ``clauz3 prove`` and the runner's pre-flight
+reuse the module-level pass through :func:`check_module_level` and
+:func:`target_node`. See ``docs/todos/subset-interpreter.md`` for the rationale.
 """
 
 from __future__ import annotations
 
+import ast
 import builtins
 import functools
+import inspect
 import math
 import ntpath
 import posixpath
 import sys
+import types
+import typing
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -44,7 +53,7 @@ import astroid
 import clauz3
 from clauz3 import decorators as decorators_mod
 from clauz3.imports_policy import ImportPolicy
-from clauz3.row import Row
+from clauz3.row import Row, is_sealed
 
 from . import methods as subset_methods
 from .builtins import BUILTINS
@@ -139,6 +148,10 @@ class _Return(Exception):  # noqa: N818 - control flow, not an error
     def __init__(self, value: Any) -> None:
         super().__init__()
         self.value = value
+
+
+class _Break(Exception):  # noqa: N818 - control flow, not an error
+    """Exit from the innermost enclosing ``for`` loop."""
 
 
 @dataclass
@@ -842,20 +855,19 @@ def _exec_module(module: astroid.Module, frame: Frame) -> None:
     module level is perfectly contained and still unproved.
 
     Concretely, assignment values, assignment targets and default arguments
-    must all be inert. That mirrors ``runner._validate_module_level`` but is
-    not identical to it. The interpreter is the more permissive side by exactly
-    two inert cases:
+    must all be inert. This is the only module-level gate: the validator that
+    ``clauz3.runner`` once ran ahead of ``exec`` is deleted, and
+    :func:`execute`, :func:`target_node` (the runner's pre-flight) and
+    :func:`check_module_level` (``prover.validate_module_level``) all load the
+    module through here. Two cases are inert without being a bare literal:
 
     - a signed numeric literal (``OFFSET = -3``), which CPython parses as a
-      ``UnaryOp`` and ``runner._is_constant_expr`` therefore rejects; PR #106
-      moves ``runner`` the same way;
-    - a bare module-level ``pass``, which ``runner``'s catch-all rejects.
+      ``UnaryOp`` and :func:`_is_constant_expr` admits over a constant operand;
+    - a bare module-level ``pass``.
 
-    Both evaluate nothing, so neither is a soundness difference -- but this
-    docstring exists to say the two gates are *not* interchangeable, and that
-    only means anything if the enumeration is exact.
+    Both evaluate nothing, so neither is a soundness difference.
 
-    An earlier version of this prototype evaluated values and defaults with
+    An earlier version evaluated values and defaults with
     the full expression evaluator, on the reasoning that "the interpreter
     evaluates it, so it is just more interpreted code" -- which confuses the two
     rules. It does not matter *who* evaluates an effect outside the proved body;
@@ -924,8 +936,7 @@ def _require_inert_target(target: astroid.NodeNG, frame: Frame) -> None:
     constant value and a subscript target, and ``_assign_to`` evaluates both
     ``target.value`` and ``target.slice`` -- so the trusted call fires at module
     level, before the proved function is entered. That was live in the first
-    version of this gate, and ``runner._validate_module_level`` has the same
-    blind spot on the ``exec`` path.
+    version of this gate.
 
     Plain names, and tuple/list destructuring of plain names, evaluate nothing.
     """
@@ -944,8 +955,7 @@ def _is_inert_target(target: astroid.NodeNG) -> bool:
     """True for targets that evaluate nothing: names and destructuring of names.
 
     ``Starred`` is unwrapped -- ``A, *B = (1, 2, 3)`` binds names and evaluates
-    no subexpression. ``runner._is_inert_target`` says the same thing about the
-    ``exec`` path; both had to learn it.
+    no subexpression.
     """
     if isinstance(target, astroid.AssignName):
         return True
@@ -1029,6 +1039,7 @@ def call(
             key: marshal_out(val, origin=value.qualname) for key, val in kwargs.items()
         }
         if value.trusted:
+            _check_row_arguments(value, out_args, out_kwargs)
             # Only trusted-layer calls are effects. ``math.sin`` and
             # ``clauz3.guarantee`` reach CPython through the same branch, but
             # recording them here would put entries in ``Outcome.effects`` that
@@ -1065,6 +1076,12 @@ def call(
             ) from exc
 
     if isinstance(value, RowClass):
+        if is_sealed(value.schema):
+            # The prover refuses this too (``RowClassSort.construct``); a
+            # sealed row reaches a program only from a trusted function.
+            raise UnsupportedNode(
+                f"{value.name} is a sealed Row: only trusted code may construct it",
+            )
         if args:
             raise UnsupportedNode(
                 f"{value.name}() takes keyword arguments only in the subset",
@@ -1124,6 +1141,149 @@ def call(
         return eval_expr(value.node.body, inner)
 
     raise UnsupportedNode(f"{type_name(value)} is not callable in the subset")
+
+
+def _check_row_arguments(
+    value: TrustedCallable, args: Sequence[Any], kwargs: dict[str, Any]
+) -> None:
+    """Refuse a trusted argument that is not a row of its parameter's schema.
+
+    The prover refuses the same calls (``_check_row_arguments`` in the
+    solver): a parameter annotated with a ``clauz3.Row`` schema, alone or in
+    a union such as ``Data | None``, takes a row of exactly that schema, so a
+    program-declared look-alike cannot stand in for a sealed row a trusted
+    function produced; and a row passed to a parameter whose annotation names
+    something that cannot be resolved is refused, since that name might be a
+    Row schema.
+    """
+    signature = inspect.signature(value.func)
+    bound = signature.bind_partial(*args, **kwargs)
+    target = inspect.unwrap(value.func)
+    for name, argument in bound.arguments.items():
+        rows = _row_schemas(signature.parameters[name].annotation, target)
+        if not rows.schemas:
+            if rows.unresolved and isinstance(argument, Row):
+                raise UnsupportedNode(
+                    f"{value.qualname}() parameter {name!r} takes a row but its "
+                    "annotation cannot be resolved",
+                )
+            continue
+        if argument is None and rows.allows_none:
+            continue
+        if not any(type(argument) is schema for schema in rows.schemas):
+            wanted = " or ".join(schema.__name__ for schema in rows.schemas)
+            raise UnsupportedNode(
+                f"{value.qualname}() parameter {name!r} requires a "
+                f"{wanted} row, not {type_name(argument)}",
+            )
+
+
+class _AnnotationRows(typing.NamedTuple):
+    """What a parameter annotation says about rows (the solver's ``AnnotationRows``)."""
+
+    schemas: list[type[Row]]
+    allows_none: bool = False
+    unresolved: bool = False
+
+
+def _merge_rows(found: list[_AnnotationRows], allows_none: bool) -> _AnnotationRows:
+    return _AnnotationRows(
+        [schema for rows in found for schema in rows.schemas],
+        allows_none or any(rows.allows_none for rows in found),
+        any(rows.unresolved for rows in found),
+    )
+
+
+def _row_schemas(annotation: Any, func: Any) -> _AnnotationRows:
+    """The Row schemas a parameter annotation names, structurally.
+
+    A postponed annotation (``from __future__ import annotations``) is parsed
+    and its names looked up in the trusted function's own module, then in
+    builtins: the same bindings the prover's inference finds. ``X | None``,
+    ``Optional[X]``, ``Union[...]`` and forward references are looked through.
+    ``clauz3.Row`` itself names no schema.
+    """
+    if isinstance(annotation, typing.ForwardRef):
+        # ``Optional["Public"]`` keeps its member as a forward reference.
+        annotation = annotation.__forward_arg__
+    if isinstance(annotation, str):
+        module = sys.modules.get(func.__module__)
+        return _row_schemas_in_source(_parse_annotation(annotation), module)
+    if annotation is None or annotation is type(None):
+        return _AnnotationRows([], allows_none=True)
+    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+        members = typing.get_args(annotation)
+        return _merge_rows([_row_schemas(member, func) for member in members], False)
+    if isinstance(annotation, type) and issubclass(annotation, Row):
+        return _AnnotationRows([] if annotation is Row else [annotation])
+    return _AnnotationRows([])
+
+
+def _parse_annotation(annotation: str) -> ast.expr:
+    """Parse a postponed annotation, refusing one that is not an expression.
+
+    The prover refuses the same string (``AstroidSyntaxError``) rather than
+    crash, so a typo in a trusted signature fails closed in both engines.
+    """
+    try:
+        return ast.parse(annotation, mode="eval").body
+    except SyntaxError as exc:
+        raise UnsupportedNode(f"cannot parse annotation {annotation!r}") from exc
+
+
+def _row_schemas_in_source(node: ast.expr, module: Any) -> _AnnotationRows:
+    """``_row_schemas`` for a postponed annotation's parsed expression."""
+    if isinstance(node, ast.Constant) and node.value is None:
+        return _AnnotationRows([], allows_none=True)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        # A quoted annotation under ``from __future__ import annotations``.
+        return _row_schemas_in_source(_parse_annotation(node.value), module)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _merge_rows(
+            [
+                _row_schemas_in_source(node.left, module),
+                _row_schemas_in_source(node.right, module),
+            ],
+            False,
+        )
+    if isinstance(node, ast.Subscript):
+        origin = (
+            node.value.attr
+            if isinstance(node.value, ast.Attribute)
+            else (node.value.id if isinstance(node.value, ast.Name) else "")
+        )
+        if origin not in {"Optional", "Union"}:
+            return _AnnotationRows([])
+        members = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        return _merge_rows(
+            [_row_schemas_in_source(member, module) for member in members],
+            origin == "Optional",
+        )
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        resolved = _resolve_dotted(node, module)
+        if resolved is _UNRESOLVED:
+            return _AnnotationRows([], unresolved=True)
+        if isinstance(resolved, type) and issubclass(resolved, Row):
+            return _AnnotationRows([] if resolved is Row else [resolved])
+    return _AnnotationRows([])
+
+
+_UNRESOLVED = object()
+
+
+def _resolve_dotted(node: ast.expr, module: Any) -> Any:
+    """The object a dotted name (``schemas.Data``) denotes, or ``_UNRESOLVED``."""
+    if isinstance(node, ast.Name):
+        found = getattr(module, node.id, _UNRESOLVED)
+        if found is _UNRESOLVED:
+            found = getattr(builtins, node.id, _UNRESOLVED)
+        return found
+    if isinstance(node, ast.Attribute):
+        owner = _resolve_dotted(node.value, module)
+        if owner is _UNRESOLVED:
+            return _UNRESOLVED
+        return getattr(owner, node.attr, _UNRESOLVED)
+    return _UNRESOLVED
 
 
 def _apply_boundary(
@@ -1273,9 +1433,9 @@ def _eval_defaults(arguments: astroid.Arguments, frame: Frame) -> dict[str, Any]
             "positional-only parameters with defaults are not in the proved subset",
         )
     if any(node is not None for node in arguments.kw_defaults or ()):
-        # ``runner._check_defaults`` covered these and this did not. Never
-        # evaluated today (``_bind_arguments`` refuses keyword-only parameters
-        # at call time), so it was fail-closed by accident rather than by rule.
+        # Refused by rule. ``_bind_arguments`` refuses keyword-only parameters
+        # at call time, so these defaults would never be evaluated anyway, but
+        # relying on that alone is fail-closed by accident.
         raise UnsupportedNode(
             "keyword-only defaults are not in the proved subset",
         )
@@ -1386,10 +1546,8 @@ def _require_import_form(name: str, alias: str | None, *, source_name: str) -> N
 @eval_stmt.register(astroid.ImportFrom)
 def _stmt_import_from(node: astroid.ImportFrom, frame: Frame) -> None:
     if node.modname == "__future__":
-        # A compiler pragma, not a value. ``runner._sanitize_for_exec`` injects
-        # exactly this line into every executed module, and the interpreter
-        # never evaluates an annotation, so accepting it as a no-op keeps a
-        # program that proves and runs today running here too.
+        # A compiler pragma, not a value. The interpreter never evaluates an
+        # annotation, so the import binds nothing and is accepted as a no-op.
         return
     if node.level:
         raise UnsupportedNode("relative imports are not in the subset")
@@ -1561,21 +1719,41 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
             "tuple unpacking in a for-loop target is not in the proved subset",
         )
     for statement in node.body:
-        jumps = (astroid.Return, astroid.Break, astroid.Continue)
+        jumps = (astroid.Return, astroid.Continue)
         for inner in (statement, *statement.nodes_of_class(jumps)):
             if isinstance(inner, jumps):
-                # ``eval_for`` walks the body and refuses Break/Continue/Return.
+                # ``eval_for`` walks the body and refuses Continue/Return.
                 # Here a ``_Return`` would propagate out of the loop and be
                 # absorbed by ``call``, running control flow the proof never
                 # considered.
-                # ``eval_for`` walks the body and refuses all three
-                # *statically*, before evaluating anything. Refusing them only
-                # when reached would let a branch that never executes change
-                # whether a program runs at all.
+                # ``eval_for`` walks the body and refuses both *statically*,
+                # before evaluating anything. Refusing them only when reached
+                # would let a branch that never executes change whether a
+                # program runs at all.
                 raise UnsupportedNode(
                     f"{type(inner).__name__.lower()} inside a for-loop is not "
                     "in the proved subset",
                 )
+    # ``break`` runs as in Python. The syntactic part of the prover's check
+    # (``static_break_refusal``: nested loops, literal sequences, range(N)) is
+    # applied here too, before anything runs. The prover also refuses breaks it
+    # can only see by evaluating (a breaking loop in a helper called from a
+    # quantified loop, a break over a non-query iterable); those programs never
+    # prove, so ``clauz3 run`` never reaches them.
+    from clauz3._vendor.deal_solver._eval_stmt import static_break_refusal
+
+    # Checked for nested loops too, before anything runs, so a nested loop's
+    # break in a branch that never executes still refuses the program.
+    # Not into nested ``def``/``lambda``/``class`` bodies: the prover reads
+    # those only when they are called, so refusing them here could stop a
+    # proved program mid-run.
+    nested = node.nodes_of_class(
+        astroid.For, skip_klass=(astroid.FunctionDef, astroid.Lambda, astroid.ClassDef)
+    )
+    for loop in {id(loop): loop for loop in (node, *nested)}.values():
+        refusal = static_break_refusal(loop)
+        if refusal is not None:
+            raise UnsupportedNode(refusal)
     iterable = eval_expr(node.iter, frame)
     if not isinstance(iterable, (list, tuple, set, frozenset, str)):
         raise UnsupportedNode(
@@ -1584,8 +1762,25 @@ def _stmt_for(node: astroid.For, frame: Frame) -> None:
     for item in list(iterable):
         frame.step()
         _assign_to(node.target, item, frame)
-        for stmt in node.body:
-            eval_stmt(stmt, frame)
+        try:
+            for stmt in node.body:
+                eval_stmt(stmt, frame)
+        except _Break:
+            break
+
+
+@eval_stmt.register(astroid.Break)
+def _stmt_break(node: astroid.Break, frame: Frame) -> None:
+    from clauz3._vendor.deal_solver._eval_stmt import (
+        BREAK_OUTSIDE_LOOP,
+        break_has_own_loop,
+    )
+
+    # The prover refuses the same break, so a ``_Break`` never escapes a call
+    # into the caller's loop.
+    if not break_has_own_loop(node):
+        raise UnsupportedNode(BREAK_OUTSIDE_LOOP)
+    raise _Break
 
 
 @eval_stmt.register(astroid.Assert)
@@ -1669,10 +1864,10 @@ def _lookup(name: str, frame: Frame) -> Any:
             "associated with a value",
             kind="UnboundLocalError",
         )
+    # Every scope chain is rooted at ``frame.program.globals`` (frames start
+    # there, and calls and comprehensions only add layers over a captured
+    # ``frame.scope``), so this walk covers module-level bindings too.
     value = frame.scope.get(name)
-    if value is not _MISSING:
-        return value
-    value = frame.program.globals.get(name)
     if value is not _MISSING:
         return value
     builtin = BUILTINS.get(name)

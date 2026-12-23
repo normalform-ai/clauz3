@@ -107,7 +107,9 @@ is refused: it would hold vacuously, typically because a tool lost its
 installed modules, rather than being read as performing nothing.
 
 A predicate may read the event's fields. A relation over a base class offers
-the base class's fields. Event fields cannot be named after the query methods
+the base class's fields. An event field may be a `clauz3.Row`, and a predicate
+then reads that row's fields: `Egress.all(lambda e: e.value.kind ==
+"released")` (see [Row fields](effect-specs.md#row-fields)). Event fields cannot be named after the query methods
 (`all`, `count` and so on).
 
 Tool-specific policies can still use `effect(...)` alongside events. In

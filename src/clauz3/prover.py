@@ -5,8 +5,8 @@ import sys
 import traceback
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
-from functools import partial
+from dataclasses import dataclass, field
+from functools import cached_property, partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -20,11 +20,13 @@ from clauz3 import decorators as decorators_mod
 from clauz3 import interp, spec
 from clauz3._vendor import deal_solver
 from clauz3._vendor.deal_solver._context import FactInfo
-from clauz3._vendor.deal_solver._proxies import ProxySort
+from clauz3._vendor.deal_solver._proxies import BoolSort, ProxySort
 from clauz3._vendor.deal_solver._proxies._row import row_schema_from_class_def
+from clauz3._vendor.deal_solver._theorem import Constraint
 from clauz3._vendor.deal_solver._types import AstNode
 from clauz3.diagnostics import proof as proof_monitor
 from clauz3.entry_bindings import target_binding_error
+from clauz3.events import Complement, Kind, outside
 from clauz3.guarantees import (
     GuaranteeError,
     guarantee_expressions,
@@ -53,7 +55,7 @@ from clauz3.policy import (
     transitive_calls,
 )
 from clauz3.row import RowSchemaError
-from clauz3.spec import REGISTERED_CONTRACTS
+from clauz3.spec import REGISTERED_CONTRACTS, RelationError
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,12 @@ class ProofResult:
     name: str
     proof: deal_solver.Proof
     observation: ProofObservation | None = None
+    #: Guarantees that hold only of runs that complete, by expression
+    #: (``ast.unparse``): ``"completion"`` when none of the contract is
+    #: checked on a path that stops early, ``"partial"`` when only part is.
+    #: A guarantee checked on every path is left out. The approval card says
+    #: so (``clauz3.approvals.descriptions.SCOPE_NOTES``).
+    scopes: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -91,10 +99,29 @@ class ProverConfigError(Exception):
 
 
 class AgentTheorem(deal_solver.Theorem):
+    #: The calls a standing grant does not authorize (``prove_text(grant=...)``),
+    #: or ``None`` when the proof is for no grant. With a grant, the theorem
+    #: has one more obligation: that no such call is reachable.
+    grant: Complement | None = None
+
+    @property
+    def constraints(self) -> Iterator[Constraint]:
+        yield from super().constraints
+        if self.grant is None:
+            return
+        value = self.grant.empty().solve(ctx=self._context)
+        yield self._constraint(
+            f"grant: no {self.grant.describe()}",
+            given=self.assumptions,
+            expected=value.m_not(ctx=self._context),
+        )
+
     def observation(self, *, source: str, source_name: str) -> ProofObservation:
         """Snapshot a successful theorem while its trusted layer is selected."""
         return ProofObservation(
-            assumptions=self.assumptions.expr,
+            # A concrete replay runs every trusted call to completion, so its
+            # inputs come from models where none refuses.
+            assumptions=z3.And(self.assumptions.expr, self.no_refusal.expr),
             arguments=dict(self.arguments),
             effects=tuple(self._context.facts),
             contracts=_concrete_contracts(
@@ -104,6 +131,40 @@ class AgentTheorem(deal_solver.Theorem):
                 node.as_string() for node in self.get_guarantees(self._func)
             ),
         )
+
+    @cached_property
+    def scopes(self) -> dict[str, str]:
+        """Filled as guarantees are evaluated; see ``ProofResult.scopes``."""
+        return {}
+
+    def evaluate_guarantee(
+        self, guarantee: astroid.NodeNG
+    ) -> tuple[Any, BoolSort | bool]:
+        """Check a guarantee's safety part on every path, too.
+
+        The grammar (:mod:`clauz3.guarantees`) makes every guarantee a single
+        call to a ``@contract`` helper, so evaluation solves exactly one
+        contract, whose structure says which part must also hold where the
+        run ends early. Anything else must hold on every path.
+        """
+        with spec.capture_contracts() as captured:
+            value, _ = super().evaluate_guarantee(guarantee)
+        if len(captured) != 1:
+            # Not reachable through the grammar, only by driving the theorem
+            # directly. Without one contract there is no structure to split,
+            # so require all of it on every path: the strongest reading, which
+            # can only fail spuriously, never prove what a weaker one would not.
+            return value, True
+        part = captured[0].safety_part()
+        if part is not captured[0]:
+            text = ast.unparse(ast.parse(guarantee.as_string(), mode="eval"))
+            self.scopes[text] = "completion" if part is None else "partial"
+        if part is None:
+            return value, False
+        if part is captured[0]:
+            return value, True
+        helper = f"{type(part).__name__} (part checked on every path)"
+        return value, spec.solve_contract(part, ctx=self._context, helper=helper)
 
     @staticmethod
     def get_contracts(func: astroid.FunctionDef) -> Iterator[deal_solver.Contract]:
@@ -370,9 +431,11 @@ def _predicate_parameter_names(predicate: ast.Lambda | astroid.Lambda) -> set[st
 
 
 def _concrete_contracts(
-    *, source: str, source_name: str, target: str
+    *, source: str, source_name: str, target: str, first: int | None = None
 ) -> tuple[spec.ContractSpec, ...]:
     """Build oracle specifications without the symbolic literal conversion.
+
+    ``first`` limits them to that many leading guarantees; ``None`` means all.
 
     The entry module is never imported or evaluated. Grammar validation allows
     only registered trusted helpers and fixed arguments; those helpers already
@@ -383,7 +446,7 @@ def _concrete_contracts(
     result = []
     for expression in guarantee_expressions(
         source=source, source_name=source_name, target=target
-    ):
+    )[:first]:
         assert isinstance(expression, ast.Call)
         name = decorators_mod.canonical_target(
             decorators_mod.dotted_name(expression.func), aliases
@@ -491,7 +554,23 @@ def prove_text(
     source_name: str = "<string>",
     extra_allowed_imports: Iterable[str] = (),
     capture_observations: bool = False,
+    grant: Sequence[str] | None = None,
+    grant_clauses: Sequence[str] = (),
 ) -> list[ProofResult]:
+    """Prove the guarantees of ``target`` (every function when ``None``).
+
+    ``grant`` names the kinds of a standing grant, each as ``module.attribute``
+    for an event class or effect relation of the trusted layer. Each proof then
+    also has to show that the program makes no call outside them
+    (:class:`clauz3.events.Complement`): the empty-complement half of a grant,
+    which the approval service adds for a permit rule with ``within`` kinds.
+
+    ``grant_clauses`` is the text of the grant's own constraint, which the
+    caller has added as the first guarantees of ``target``, in this order. One
+    that reads ``effect(f)``, or a fluent ``f`` updates, where the grant
+    authorizes an event class ``f`` performs is refused
+    (:meth:`clauz3.events.Complement.check_constraint`).
+    """
     _validate_target_binding(
         module=ast.parse(source, filename=source_name),
         path=Path(source_name),
@@ -537,6 +616,25 @@ def prove_text(
         if source == submitted_source:
             locations = None
         results = []
+        complement = None
+        if grant is not None:
+            kinds = [_grant_kind(name) for name in grant]
+            try:
+                complement = outside(*kinds)
+                complement.check_names(effects)
+                if grant_clauses:
+                    assert target is not None
+                    contracts = _concrete_contracts(
+                        source=submitted_source,
+                        source_name=source_name,
+                        target=target,
+                        first=len(grant_clauses),
+                    )
+                    for clause, contract in zip(grant_clauses, contracts, strict=True):
+                        complement.check_constraint(clause, contract)
+            except RelationError as exc:
+                # Same type as an unresolvable name: both are policy mistakes.
+                raise ProverConfigError(str(exc)) from exc
         module = astroid.parse(source)
         with proof_monitor.source_scope(module, locations):
             for node in module.body:
@@ -548,6 +646,7 @@ def prove_text(
                 if target is not None and node.name != target:
                     continue
                 theorem = AgentTheorem(node=node)
+                theorem.grant = complement
                 proof = theorem.prove()
                 observation = (
                     theorem.observation(source=source, source_name=source_name)
@@ -556,9 +655,30 @@ def prove_text(
                     else None
                 )
                 results.append(
-                    ProofResult(name=theorem.name, proof=proof, observation=observation)
+                    ProofResult(
+                        name=theorem.name,
+                        proof=proof,
+                        observation=observation,
+                        scopes=dict(theorem.scopes),
+                    )
                 )
         return results
+
+
+def _grant_kind(name: str) -> Kind:
+    """The attribute ``module.attribute`` names, for :func:`outside` to check.
+
+    The module must already be loaded by the selected trusted layer; the
+    approval service imports every policy module into the program it proves.
+    """
+    module_name, _, attribute = name.rpartition(".")
+    module = sys.modules.get(module_name)
+    if module is None or not hasattr(module, attribute):
+        raise ProverConfigError(
+            f"grant kind {name!r} does not name an attribute of a loaded trusted module"
+        )
+    kind: Kind = getattr(module, attribute)
+    return kind
 
 
 def _inject_required_guarantees(
@@ -809,6 +929,11 @@ def _selected_layer_context(
         raise ProverConfigError(str(exc)) from exc
 
 
+#: The open trusted window: its selected layer image and declared effects.
+#: Only touched while that selection holds the layer lock.
+_OPEN_WINDOW: tuple[LayerImage, dict[str, tuple[str, ...]]] | None = None
+
+
 @contextmanager
 def _trusted_layer_context(
     trusted_roots: list[Path], import_paths: list[Path]
@@ -817,28 +942,46 @@ def _trusted_layer_context(
 
     Importing a contract before this window would build its relations without
     known fields. A later import from the cache cannot repeat those checks.
+
+    A window opened inside one already open on the same layer (selection
+    refuses any other nesting) reuses it: the layer was loaded and checked
+    when the outer window opened and stays selected until it closes, so a
+    second load would repeat the same work. A proof nests twice (module-level
+    checks, then policies inside the proof), and each load costs a sizeable
+    share of a small program's CPU budget. Separate windows still load and
+    check the layer afresh.
     """
-    try:
-        effects = load_trusted_effects(trusted_roots)
-    except DuplicateEffectError as exc:
-        raise ProverConfigError(str(exc)) from exc
-    # Relation origins use resolved filenames; keep symlinked layers covered.
-    layer_files = {
-        str(path.resolve())
-        for root in trusted_roots
-        for path in root.resolve().rglob("*.py")
-    }
-    with (
-        _selected_layer_context(trusted_roots, import_paths) as image,
-        spec.known_effects(effects, files=layer_files),
-    ):
+    global _OPEN_WINDOW
+    with _selected_layer_context(trusted_roots, import_paths) as image:
+        if _OPEN_WINDOW is not None and _OPEN_WINDOW[0] is image:
+            yield _OPEN_WINDOW[1]
+            return
         try:
-            loaded = _load_trusted_modules(trusted_roots, import_paths=import_paths)
-            image.refresh_registrations()
-            spec.validate_relations(effects, files=loaded)
-        except (spec.RelationError, interp.TrustedBoundaryError, ImportError) as exc:
+            effects = load_trusted_effects(trusted_roots)
+        except DuplicateEffectError as exc:
             raise ProverConfigError(str(exc)) from exc
-        yield effects
+        # Relation origins use resolved filenames; keep symlinked layers covered.
+        layer_files = {
+            str(path.resolve())
+            for root in trusted_roots
+            for path in root.resolve().rglob("*.py")
+        }
+        with spec.known_effects(effects, files=layer_files):
+            try:
+                loaded = _load_trusted_modules(trusted_roots, import_paths=import_paths)
+                image.refresh_registrations()
+                spec.validate_relations(effects, files=loaded)
+            except (
+                spec.RelationError,
+                interp.TrustedBoundaryError,
+                ImportError,
+            ) as exc:
+                raise ProverConfigError(str(exc)) from exc
+            _OPEN_WINDOW = (image, effects)
+            try:
+                yield effects
+            finally:
+                _OPEN_WINDOW = None
 
 
 def _load_trusted_modules(
@@ -1224,33 +1367,17 @@ def _unannotated(signature: inspect.Signature) -> inspect.Signature:
     )
 
 
-# Trusted-only decorators, by fully-qualified target. Aliases are resolved back
-# to these before matching so ``import clauz3 as c; @c.trusted`` (or the
-# legacy ``import deal as d; @d.has``) cannot slip through.
-_FORBIDDEN_QUALIFIED = frozenset(
-    {
-        "clauz3.trusted",
-        "clauz3.effects.trusted",
-        "clauz3.requires",
-        "clauz3.conditions.requires",
-        "clauz3.ensures",
-        "clauz3.conditions.ensures",
-        "deal.has",
-        "clauz3.spec.contract",
-        "clauz3.spec.effect",
-        decorators_mod.FLUENT_EFFECT,
-        decorators_mod.PERFORMS,
-        "clauz3.solver",
-    }
-)
 # Trusted-only leaf names, matched against the *resolved* final attribute of any
-# decorator however it is imported — including ``clauz3``'s own re-exports
-# (``clauz3.contract`` / ``clauz3.effect`` are the trusted ``clauz3.spec`` /
-# ``clauz3.fluent`` decorators). ``guarantee`` is intentionally absent, so
-# ``@clauz3.guarantee`` stays allowed. Matching the leaf (rather than gating on
-# an unqualified name) is robust to future re-exports and avoids the regression
-# where ``from clauz3 import contract`` resolved to a dotted name and slipped
-# past an unqualified-only check.
+# decorator however it is imported. Aliases are resolved before matching, so
+# ``import clauz3 as c; @c.trusted`` (or the legacy ``import deal as d;
+# @d.has``) cannot slip through. The leaf covers the defining modules and
+# ``clauz3``'s own re-exports alike: ``clauz3.contract`` / ``clauz3.effect`` are
+# the trusted ``clauz3.spec.contract`` / ``clauz3.spec.effect``, and the fluent
+# decorator ``clauz3.fluent.effect`` shares the ``effect`` leaf. ``guarantee``
+# is intentionally absent, so ``@clauz3.guarantee`` stays allowed. Matching the
+# leaf (rather than gating on an unqualified name) is robust to future
+# re-exports and avoids the regression where ``from clauz3 import contract``
+# resolved to a dotted name and slipped past an unqualified-only check.
 _FORBIDDEN_LEAF = frozenset(
     {
         "has",
@@ -1297,7 +1424,7 @@ def validate_untrusted_source(
             spelled = decorators_mod.dotted_name(decorator)
             canonical = decorators_mod.canonical_target(spelled, aliases)
             leaf = canonical.rsplit(".", 1)[-1]
-            if canonical in _FORBIDDEN_QUALIFIED or leaf in _FORBIDDEN_LEAF:
+            if leaf in _FORBIDDEN_LEAF:
                 raise ProverConfigError(
                     f"{path}: @{spelled} is only allowed in trusted roots",
                 )

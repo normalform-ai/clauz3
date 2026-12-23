@@ -55,9 +55,14 @@ nav:
     - LIMS: examples/lims.md
     - Home automation: examples/home-automation.md
     - Cloud spend caps: examples/cloud.md
+    - Out-of-office replies: examples/out-of-office.md
+    - Notes service (connect): examples/notes-service.md
+    - Meeting notes (Google Docs): examples/meeting-notes.md
   - How-to guides:
     - Defend against malicious repos: how-to/malware-repo-defense.md
     - Install trusted layers: how-to/install-layers.md
+    - Connect a service: how-to/connect-service.md
+    - Declare auth in a library: how-to/declare-auth.md
     - Publish trusted layers: how-to/publish-layers.md
     - Avoid vacuous proofs: how-to/vacuous-proofs.md
     - Run the approval service: how-to/approval-service.md
@@ -65,6 +70,7 @@ nav:
     - Write a chat bridge: how-to/chat-bridges.md
     - Integration testing: how-to/integration-testing.md
     - Use Pi as a harness: how-to/pi-harness.md
+    - Let the agent edit project files: how-to/workspace-edit.md
     - MCP integration: how-to/mcp.md
     - Extra runtime enforcement with deal: how-to/deal.md
   - Reference:
@@ -87,20 +93,24 @@ nav:
     - git: stdlib/git.md
     - gh: stdlib/gh.md
     - rsync: stdlib/rsync.md
+    - auth: stdlib/auth.md
   - Explanation:
     - How ClauZ3 compares: explanation/comparison.md
     - Concepts: explanation/concepts.md
+    - Service auth security model: explanation/auth-security.md
     - Background: explanation/background.md
     - Instructions and contracts: explanation/instructions-and-contracts.md
     - Cedar: explanation/cedar.md
     - Distributed trusted layers: explanation/distributed-trusted-layers.md
     - FAQ: explanation/faq.md
     - Symbolic iteration: explanation/symbolic-iteration.md
+    - Row fields and sealed rows: explanation/row-fields.md
     - Differential testing: explanation/differential-testing.md
     - Cloud Dots: explanation/cloud-dots.md
 
 not_in_nav: |
   todos/
+  design/
   examples/*-all-cases.md
   stdlib/*-all-cases.md
 

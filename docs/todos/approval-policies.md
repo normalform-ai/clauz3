@@ -94,6 +94,7 @@ through, pointing at trusted contract modules) and an ordered list of rules:
       "name": "auto-pass-internal",
       "decision": "auto_approved",
       "reason": "bounded, unique, internal-only email",
+      "within": ["pol.Email"],
       "when_proven": [
         "pol.only(['bob@example.com', 'ann@example.com'])",
         "pol.unique_recipients()",
@@ -109,6 +110,11 @@ The clause vocabulary (`only`, `unique_recipients`, `at_most`,
 has no email-, bank-, or db-specific knowledge, matching the rest of clauz3.
 Clause expressions are syntax-checked at load time; their references are
 resolved when a request is proved.
+
+A policy can also be written in the Datalog-style [rule language](../design/rule-language.md)
+(a `.rules` file), whose rules have variables bound by user facts such as a
+contacts table. It compiles to this JSON form; `clauz3 policy-compile` prints
+the result. `examples/email/approval.rules` restates the policy above.
 
 ## Decision semantics
 
@@ -128,16 +134,27 @@ did not prove the count and uniqueness contracts, the rule does not fire and the
 request falls through to a human. The prover, not the policy engine, closes the
 hole.
 
+An `auto_approved` rule may also list `within`, the kinds (event classes or
+effect relations, named through `imports`) of a standing **grant**. The service
+then also proves that the program makes no trusted call outside them, so the
+rule approves only programs that do nothing but send email, here. Without
+`within`, the rule approves a program that entails its clauses whatever else it
+does (sending one email to Bob *and* deleting a file, say), and loading the
+policy prints a warning. A rule whose `within` names an event class does not
+fire if a clause reads `effect(f)` for a function that performs it.
+See [Grants](../design/rule-language.md#grants-approvals-other-programs-can-reuse).
+
 ## Precedence and fallbacks
 
 Deny wins. Every `auto_rejected` rule is evaluated before any `auto_approved`
 rule, so an allow-list can never override a block-list. The first matching rule
 of the winning kind supplies the decision and its `reason`.
 
-The fallback is always **ask the human** — never a silent pass. A request whose
-clauses can't be evaluated (an unresolvable expression, a prover error) skips
-that rule rather than guessing, and a program matching no rule is sent to the
-UI. Auto-decisions are recorded on the request (`auto_decision`: rule + reason)
+The fallback is always **ask the human** — never a silent pass. A rule whose
+clauses can't be evaluated (an unresolvable expression, a prover error) does
+not fire. If it is a deny rule, no allow rule is tried either, since the deny
+might have fired, so the request goes to a human; a program matching no rule
+is sent to the UI as well. Auto-decisions are recorded on the request (`auto_decision`: rule + reason)
 and shown on the detail page, so a pass is still auditable.
 
 ## Trying it
@@ -199,10 +216,11 @@ Those features are proposed, not part of the implementation described above.
   "avoid this set" contract, so each blocked address is one clause. Richer
   avoidance and set predicates are trusted-layer work, not policy-engine work.
 - **Policy provenance.** Only an explicit `--policy <file>` is supported,
-  loaded once at startup. A default location (e.g.
-  `.clauz3/approval-policy.json`), hot reload, and signing — the policy is what
-  auto-issues receipts without a human, so its integrity matters — are future
-  work.
+  loaded once at startup. If it, or a fact file a `.rules` policy loads,
+  changes afterwards, the service refuses requests (HTTP 503) until restarted.
+  A default location (e.g. `.clauz3/approval-policy.json`), deliberate hot
+  reload, and signing — the policy is what auto-issues receipts without a
+  human, so its integrity matters — are future work.
 - **Inherits the receipt-enforcement gap.** An auto-approval issues an `auto-…`
   receipt, but trusted functions do not yet verify receipts against bound
   arguments at execution time; auto-approval is exactly as strong as the proof,

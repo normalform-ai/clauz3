@@ -263,6 +263,51 @@ This proves policies like "Bob and Ann receive the same email content." It is an
 existential join: at least one Bob row and at least one Ann row must be
 reachable with equal selected values.
 
+## What the prover refuses
+
+A refused guarantee ends the proof with `SKIP` or `PARTIAL` and an
+`UnsupportedError` naming the reason; it never yields a counterexample, and a
+human decides. These are the refusals that depend on how the contract meets
+the program's loops; refusals of the relation lambda itself (an unknown
+field, a lambda that may raise, an unchecked obligation) are under
+[Lambda Subset](#lambda-subset). `tests/test_aggregate_refusals.py` pins the
+aggregate, `shares_value` and comparison rows, together with the neighbouring
+cases that are encoded rather than refused; `tests/test_fluents.py` pins the
+fluent row.
+
+| Refused | Where | Why |
+|---|---|---|
+| A lower bound (`>=`, `>`) on a `count()` or `sum()` whose relation has a fact counted per iteration of a `for` loop that can `break` | `ComparisonSpec.solve` | Such a fact contributes the per-iteration term, an over-approximation that is sound only for upper bounds. A fact that occurs only on the breaking iteration (its condition implies the break) is counted exactly at the stop index, so a lower bound over it is encoded. The refusal looks only at the relation's own facts: a lower bound on `book` is encoded when the breaking loop emits only `note`. |
+| A `sum(selector)` that reads the row, over nested loops whose inner query is called inside the outer loop | `_promotion_bound` | The promotion law needs the row count `n` as the product of the loop lengths, which holds only when the inner length does not depend on the outer row. `count()` over the same loops is encoded. |
+| A `sum(selector)` that reads the row, inside a loop, whose selector is not an `int` | `_promotion_bound` | The promotion law's fresh total is an `Int`; a `Real` term could make its axioms unsatisfiable. |
+| `shares_value` over a relation with a fact emitted in a loop | `SharedValueSpec.solve` | The existential join is encoded over unquantified facts only. |
+| `distinct` over a loop fact whose argument proxy cannot be rebuilt after renaming the index | `_substituted_proxy` | The pairwise clause needs both copies of the argument. |
+| A fluent-changing call inside a symbolic loop | `clauz3.fluent` | A quantified fact has no order, and a fluent's final value depends on order. Unrolled loops over literal sequences are fine. |
+| A break whose at-most-once check is undecided by Z3 within its timeout | `_mark_at_stop` | A timeout must not surface as a counterexample. |
+| `==` or `!=` between an aggregate and a value, or any comparison between two aggregates | `SumSpec`, `_as_proxy` | Only `<=`, `<`, `>=` and `>` against a value build a contract; anything else is not a `ContractSpec`, and the helper is refused. |
+
+Not refused, although it is easy to assume otherwise:
+
+- A `sum(selector)` whose selector reads the loop row is **encoded**, in both
+  directions, by the promotion law `n * min <= sum <= n * max`
+  (`_promotion_bound`). Only the two nested-loop and non-`int` cases above are
+  refused.
+- A lower bound on a `count()` or `sum()` in a loop *without* `break` is
+  encoded. It is conservative: a loop whose source may be empty proves only
+  bounds that already hold without the loop.
+- An upper bound over a breaking loop is encoded.
+
+The refusals on loop *statements* (`continue`, `return`, `for`-`else`, a
+`break` in a nested or unrolled loop, rebinding a name bound before the loop,
+container writes in a query loop, iteration over anything but a trusted query
+result, a literal sequence or `range(N)`) are listed with the
+[Python subset](python-subset.md#supported-statements).
+
+Failure paths do not add refusals. A lower bound is checked only on runs
+that complete; an upper bound is also checked on paths that stop early (see
+`docs/design/failure-paths.md`). Being completion-only is a scope, not a
+refusal.
+
 ## Lambda Subset
 
 Relation lambdas are parsed from source and compiled by `clauz3.spec`.
@@ -270,7 +315,9 @@ Supported today:
 
 - constants: `bool`, `int`, `str`
 - list literals and captured lists
-- row attributes: `e.addr`, `w.amount`
+- fact fields: `e.addr`, `w.amount`
+- fields of a row-typed fact field: `e.value.kind`, `b.r.deposit` (see
+  [Row fields](#row-fields))
 - comparisons: `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`
 - boolean operators: `and`, `or`, `not`
 - numeric `+` and `-`
@@ -304,6 +351,74 @@ arbitrary function calls inside relation lambdas (other than `len(...)` and the
 whitelisted string methods above), loops, mutation, and dynamic attribute
 access are not supported in the spec layer yet. See
 [ClauZ3 Python Subset](python-subset.md) for the full current subset.
+
+## Row fields
+
+A trusted function's parameter, and an event field, may be a `clauz3.Row`.
+A relation lambda then reads that row's fields by projecting through it:
+
+```python
+class Released(clauz3.Row, sealed=True):
+    kind: str
+    k: int
+
+
+class Egress(Event):
+    destination: str
+    value: Released
+
+
+@contract
+def released_only() -> ContractSpec:
+    return Egress.all(lambda e: e.value.kind == "released")
+
+
+@contract
+def min_cell_size(k: int) -> ContractSpec:
+    return Egress.all(lambda e: e.value.k >= k)
+```
+
+Projection works in every relation operator: `all`, `where`, `empty`,
+`count`, `sum`, `distinct` and `shares_value`, over events and over
+`effect(...)` relations alike (`Book.all(lambda b: b.r.name in names)`).
+
+A row is a value of its schema's Z3 datatype, with one constructor and one
+selector per field, so `e.value.kind` is the selector `kind` applied to the
+argument's term. That is the same term the program's own `value.kind`
+denotes and the same one the producing function's `ensures` constrains, so a
+branch such as `if v.kind == "released": send(..., v)` discharges the
+guarantee, and so does a value returned by a trusted function whose
+`ensures` fixes the field. The schema is the value's own, not the parameter's
+annotation, because Python reads the attribute off whatever row was passed;
+a field the value's schema lacks is refused with `UnsupportedError`. Row
+fields are `str`, `int` or `bool`, so projection is one level deep.
+
+A trusted parameter annotated with a Row schema accepts only a row of
+exactly that schema, in the prover and in the interpreter. The schema may be
+spelled `Data`, `Data | None`, `Optional[Data]`, `Union[...]` or as a
+postponed string; a `None` argument is accepted only where the annotation
+allows it. A parameter typed `clauz3.Row` itself names no schema and
+accepts any row. If any name in the annotation cannot be resolved (for
+example a type imported only under `if TYPE_CHECKING:`, even inside
+`Optional[...]`, a union or a quoted string), a row argument is refused,
+because that name might be a Row schema; other arguments are accepted. A
+name bound only inside `if TYPE_CHECKING:` counts as unresolved even when its
+import would succeed: it does not exist when the program runs, so both
+engines treat it the same way. Import Row schemas used in trusted signatures
+at module level. A row of another
+schema, including a look-alike the program declares with the same fields,
+is refused at the call.
+
+A field of a row only says where the row came from if the program cannot
+build one itself. Declare such a schema **sealed**: `class Data(Row,
+sealed=True)`. The prover and the interpreter both refuse to construct a
+sealed row in a program, so a program holds one only as a trusted function's
+result. In `examples/datagate/`, `read_dataset` and `release` both return a
+sealed `Data` row, with `ensures` fixing `kind` to `"sensitive"` and
+`"released"`, and `send(destination, value: Data)` performs the egress.
+`released_only()` then proves that nothing but the output of `release` is
+egressed, and a program that sends the handle from `read_dataset` fails with
+a counterexample.
 
 ## What Is Still Trusted
 

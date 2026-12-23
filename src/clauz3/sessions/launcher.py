@@ -51,24 +51,52 @@ from clauz3.libraries.setup import choose_libraries
 from clauz3.runner import discover_trusted_roots
 from clauz3.sessions import providers
 from clauz3.sessions.bridges import enabled_bridge_names
+from clauz3.sessions.protected import (
+    Snapshot,
+    changes,
+    relative_extras,
+    take_snapshot,
+)
 from clauz3.sessions.records import (
     SessionRecord,
+    load_protected_snapshot,
     load_session,
+    save_protected_snapshot,
     save_session,
     selection_fingerprints,
     session_lease,
 )
-from clauz3.sessions.runs import PROOF_TIMEOUT_ENV, proof_timeout
+from clauz3.sessions.runs import (
+    BRIDGE_TOKEN_ENV,
+    PROOF_TIMEOUT_ENV,
+    PROOF_WALL_TIMEOUT_ENV,
+    proof_wall_timeout,
+)
 from clauz3.sessions.skills import snapshot_skills
 from clauz3.sessions.terminal_bridge import (
     TERMINAL_ATTACHED_ENV,
     TERMINAL_ENV,
     read_input,
 )
+from clauz3.sessions.workspace_edit import (
+    CLAUDE_EDIT_TOOLS,
+    check_claude_tools,
+    claude_deny_rules,
+)
+from clauz3.sessions.workspace_edit import (
+    INSTRUCTIONS as WORKSPACE_EDIT_INSTRUCTIONS,
+)
 
 STARTUP_TIMEOUT = 15.0
+WORKSPACE_EDIT_AGENTS = providers.WORKSPACE_EDIT_AGENTS
 # The native-command configuration below was verified with this CLI version.
 MIN_CLAUDE_VERSION = (2, 1, 283)
+# Workspace edit also relies on Claude's permission-rule matching (deny-rule
+# globs, gitignore folder semantics), verified with this version in CI.
+WORKSPACE_EDIT_MIN_CLAUDE_VERSION = (2, 1, 325)
+# The browser workspace runs the Claude bundled with the pinned claude-agent-acp
+# adapter; CI runs the same deny-rule checks against that binary too.
+WORKSPACE_EDIT_MIN_ADAPTER_CLAUDE_VERSION = (2, 1, 293)
 SESSION_INSTRUCTIONS = """You are running inside a clauz3 session.
 First read_skill(id="builtin:clauz3-authoring") for the supported Python subset
 and submission workflow. Use list_skills for previews of tested recipes and
@@ -78,6 +106,8 @@ Use mcp__clauz3__libraries (clauz3 libraries) to list/search available libraries
 Use mcp__clauz3__status to inspect a backgrounded run. Only an explicit
 awaiting_approval phase means a pending approval request exists. A timeout or
 unresolved proof never executes; do not infer success from a long-running call.
+A proof deadline is not a disproof. approval_expired means nobody decided in
+time and nothing ran; resubmit only when the user says the approver is ready.
 This is read-only catalogue access; ask the user to install missing libraries
 and restart the session. Only the selected project libraries can execute.
 Submit Python source directly to mcp__clauz3__run (the clauz3 run command).
@@ -140,6 +170,7 @@ SCRUBBED_ENV_NAMES = [
     "CLAUZ3_BROWSER_URL",
     "CLAUZ3_ALLOWED_HOSTS",
     "CLAUZ3_DOT_DECISION_TOKEN",
+    BRIDGE_TOKEN_ENV,
     TERMINAL_ENV,
     TERMINAL_ATTACHED_ENV,
 ]
@@ -167,15 +198,16 @@ def local_no_proxy(env: Mapping[str, str]) -> str:
 
 
 BROWSER_APPROVAL = "waits for the user to approve in their browser"
+EMBEDDED_HOST = """
+The host application shows approval requests to the user in its own
+approvals panel; there is no browser page and no terminal for this session.
+"""
 EMBEDDED_INSTRUCTIONS = (
     SESSION_INSTRUCTIONS.replace(
         BROWSER_APPROVAL, "waits for the user to approve in the host's panel"
     )
-    + """
-The host application shows approval requests to the user in its own
-approvals panel; there is no browser page and no terminal for this session.
-All file access and effects must go through installed tools and clauz3 run.
-"""
+    + EMBEDDED_HOST
+    + "All file access and effects must go through installed tools and clauz3 run.\n"
 )
 
 
@@ -185,8 +217,18 @@ def embedded_session(
     bridge: list[str],
     runner_env: dict[str, str],
     no_proxy: str,
+    workspace_edit_deny: list[str] | None = None,
 ) -> dict[str, object]:
     """What an embedding host needs to drive a restricted Claude session itself.
+
+    With ``workspace_edit_deny`` the spec is the workspace-edit tier instead:
+    ``Read``, ``Edit`` and ``Write`` besides the bridge, these deny rules,
+    and ``verify``: the host must compare the ``tools`` and ``mcp_servers``
+    of Claude's ``system``/``init`` event with it exactly, as clauz3 start's
+    probe does (as sets: order does not matter), and stop the session on any
+    difference. The host's Claude binary and configuration must live outside
+    the project, which clauz3 cannot check for it. The bridge refuses runs
+    after protected-path changes either way.
 
     The host (for example Orca's SDK chat) starts Claude with exactly these
     options: the bridge as the only MCP server, only the bridge's tools, no
@@ -216,6 +258,10 @@ def embedded_session(
     False
     """
     local = {"no_proxy": no_proxy, "NO_PROXY": no_proxy}
+    edit = workspace_edit_deny is not None
+    settings: dict[str, object] = dict(CLAUDE_SESSION_SETTINGS)
+    if edit:
+        settings["permissions"] = {"deny": workspace_edit_deny}
     return {
         "session_id": session_id,
         "mcp_server_name": "clauz3",
@@ -224,10 +270,21 @@ def embedded_session(
             "args": bridge[1:],
             "env": {**runner_env, **local},
         },
-        "allowed_tools": list(SESSION_TOOLS),
-        "tools": [],
+        "allowed_tools": [*SESSION_TOOLS, *(CLAUDE_EDIT_TOOLS if edit else ())],
+        "tools": list(CLAUDE_EDIT_TOOLS) if edit else [],
         "setting_sources": [],
-        "settings": dict(CLAUDE_SESSION_SETTINGS),
+        "settings": settings,
+        "workspace_edit": edit,
+        **(
+            {
+                "verify": {
+                    "tools": [*CLAUDE_EDIT_TOOLS, *SESSION_TOOLS],
+                    "mcp_servers": ["clauz3"],
+                }
+            }
+            if edit
+            else {}
+        ),
         "permission_mode": "dontAsk",
         "cli_flags": list(RESTRICTED_CLI_FLAGS),
         "agent_env": {**AGENT_ENV, **local},
@@ -235,8 +292,19 @@ def embedded_session(
             "prefixes": list(SCRUBBED_ENV_PREFIXES),
             "names": list(SCRUBBED_ENV_NAMES),
         },
-        "min_claude_version": ".".join(map(str, MIN_CLAUDE_VERSION)),
-        "instructions": EMBEDDED_INSTRUCTIONS,
+        "min_claude_version": ".".join(
+            map(str, WORKSPACE_EDIT_MIN_CLAUDE_VERSION if edit else MIN_CLAUDE_VERSION)
+        ),
+        # One file-access rule, as for clauz3 start: the tier's own.
+        "instructions": (
+            SESSION_INSTRUCTIONS.replace(
+                BROWSER_APPROVAL, "waits for the user to approve in the host's panel"
+            )
+            + EMBEDDED_HOST
+            + WORKSPACE_EDIT_INSTRUCTIONS
+            if edit
+            else EMBEDDED_INSTRUCTIONS
+        ),
     }
 
 
@@ -284,14 +352,19 @@ class _Terminated(BaseException):
     pass
 
 
-def _check_claude_version(executable: str) -> None:
-    minimum = ".".join(map(str, MIN_CLAUDE_VERSION))
+def _check_claude_version(
+    executable: str,
+    required: tuple[int, int, int] = MIN_CLAUDE_VERSION,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    minimum = ".".join(map(str, required))
     try:
         result = subprocess.run(
             [executable, "--version"],
             capture_output=True,
             text=True,
             timeout=STARTUP_TIMEOUT,
+            env=env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StartError(
@@ -302,10 +375,11 @@ def _check_claude_version(executable: str) -> None:
         raise StartError(
             f"could not identify Claude Code version; {minimum} or newer is required"
         )
-    if tuple(map(int, match.groups())) < MIN_CLAUDE_VERSION:
+    if tuple(map(int, match.groups())) < required:
         raise StartError(
-            f"Claude Code {minimum} or newer is required for restricted native "
-            f"commands; found {match.group(0)}. Update Claude Code and retry."
+            f"Claude Code {minimum} or newer is required for this session's "
+            f"native-command and permission-rule handling; found "
+            f"{match.group(0)}. Update Claude Code and retry."
         )
 
 
@@ -494,11 +568,16 @@ def _bridge_command(cwd: Path, roots: list[Path]) -> list[str]:
 
 
 def _session_bridge_command(
-    cwd: Path, roots: list[Path], skills_snapshot: Path | None
+    cwd: Path,
+    roots: list[Path],
+    skills_snapshot: Path | None,
+    protected_snapshot: Path | None = None,
 ) -> list[str]:
     command = _bridge_command(cwd, roots)
     if skills_snapshot is not None:
         command += ["--skills-snapshot", str(skills_snapshot)]
+    if protected_snapshot is not None:
+        command += ["--protected-snapshot", str(protected_snapshot)]
     return command
 
 
@@ -507,12 +586,14 @@ def _check_bridge(
     roots: list[Path],
     env: dict[str, str],
     skills_snapshot: Path | None = None,
+    protected_snapshot: Path | None = None,
 ) -> None:
     # Probe in the exact interpreter and working directory Claude will use.
     # A development lockfile can hide incompatible dependencies in uvx/wheels.
+    bridge = _session_bridge_command(cwd, roots, skills_snapshot, protected_snapshot)
     try:
         result = subprocess.run(
-            [*_session_bridge_command(cwd, roots, skills_snapshot), "--check"],
+            [*bridge, "--check"],
             cwd=cwd,
             env=env,
             capture_output=True,
@@ -542,6 +623,110 @@ def _check_bridge(
         raise StartError("MCP bridge is missing the expected session tools")
 
 
+def _http_bridge_config(url: str, token: str) -> dict[str, object]:
+    """Claude's MCP entry for a bridge the trusted launcher runs itself.
+
+    >>> config = _http_bridge_config("http://127.0.0.1:5/mcp", "t")
+    >>> config["type"], config["headers"]
+    ('http', {'Authorization': 'Bearer t'})
+    """
+    return {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {token}"}}
+
+
+def _write_http_bridge_config(directory: Path, url: str, token: str) -> Path:
+    """Claude's ``--mcp-config`` for the HTTP bridge, as a file only we can read.
+
+    The bearer token lets its holder run programs in the launcher's trusted
+    environment, so it must not be in Claude's argv, which other local users
+    can read (``/proc/<pid>/cmdline``, ``ps``). The file lives in the session's
+    private temporary directory and goes with it.
+    """
+    path = directory / "mcp-config.json"
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, "w") as stream:
+        json.dump({"mcpServers": {"clauz3": _http_bridge_config(url, token)}}, stream)
+    return path
+
+
+def _start_http_bridge(
+    command: list[str], *, cwd: Path, env: dict[str, str], log: Path
+) -> tuple[subprocess.Popen[bytes], tuple[str, str]]:
+    """Serve the bridge from this (trusted) process over loopback HTTP.
+
+    Started by Claude as a stdio server, the bridge and the workers that run
+    approved programs would be the agent's children, inheriting whatever
+    environment and OS sandbox the host gives the agent. Here they are the
+    launcher's children with its environment; the agent reaches the six tools
+    over HTTP with a per-session bearer token and nothing else.
+
+    Returns once the bridge answers HTTP (401 without the token); the agent is
+    never started against a bridge that failed to serve. Its stderr goes to
+    ``log``, whose last line explains a failed start.
+    """
+    token = secrets.token_urlsafe(32)
+    # Bind here and hand the bridge the descriptor, as for the service: the
+    # port is never released, so no other process can take it between choosing
+    # it and serving, and connections queue until the bridge accepts them.
+    with socket.socket() as listener, log.open("wb") as stderr:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        bridge = subprocess.Popen(
+            [*command, "--http-fd", str(listener.fileno())],
+            cwd=cwd,
+            env={**env, BRIDGE_TOKEN_ENV: token},
+            stdin=subprocess.DEVNULL,
+            # The agent owns the terminal; the bridge's output must not reach it.
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+            pass_fds=(listener.fileno(),),
+            start_new_session=True,
+        )
+    url = f"http://127.0.0.1:{port}/mcp"
+    opener = build_opener(ProxyHandler({}))
+    deadline = time.monotonic() + STARTUP_TIMEOUT
+    while True:
+        if bridge.poll() is not None:
+            reason = _last_line(log)
+            raise StartError(
+                f"MCP bridge exited before serving; agent not started ({reason})"
+            )
+        try:
+            opener.open(url, timeout=1).close()
+        except HTTPError as exc:
+            if exc.code == 401:
+                return bridge, (url, token)
+            _stop(bridge)
+            raise StartError(
+                f"MCP bridge answered {exc.code} without its token"
+            ) from exc
+        except OSError:
+            # Not serving yet (refused, or reset by a bridge that is exiting).
+            if time.monotonic() > deadline:
+                _stop(bridge)
+                raise StartError(
+                    "MCP bridge did not start serving; agent not started"
+                ) from None
+            time.sleep(0.1)
+        else:
+            _stop(bridge)
+            raise StartError("MCP bridge served a request without its token")
+
+
+def _last_line(log: Path) -> str:
+    """The last line a failed bridge wrote (its exception), at most 300 chars.
+
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     log = Path(d) / "log"
+    ...     _ = log.write_text("Traceback ...\\nOSError: bad fd\\n")
+    ...     _last_line(log)
+    'OSError: bad fd'
+    """
+    lines = log.read_text(errors="replace").strip().splitlines()
+    return lines[-1][:300] if lines else "no output"
+
+
 def _claude_command(
     executable: str,
     *,
@@ -554,10 +739,26 @@ def _claude_command(
     skills_snapshot: Path | None = None,
     session_id: str | None = None,
     resume: bool = False,
+    protected_snapshot: Path | None = None,
+    workspace_edit_deny: list[str] | None = None,
+    bridge: list[str] | None = None,
+    bridge_http_config: Path | None = None,
 ) -> list[str]:
+    """The Claude command line; ``workspace_edit_deny`` selects workspace edit.
+
+    A workspace-edit session gets Read, Edit and Write besides the bridge, and
+    these ``Edit(...)`` deny rules for the protected paths.
+    ``bridge_http_config`` is the private config file of a bridge the launcher
+    serves over HTTP (``_write_http_bridge_config``); without it Claude starts
+    the bridge itself over stdio.
+    """
     # Inline configuration is session-local: no project or user files to edit
     # or restore. The bridge accepts source, never a shell command or root flags.
-    bridge = _session_bridge_command(cwd, roots, skills_snapshot)
+    workspace_edit = workspace_edit_deny is not None
+    if bridge is None:
+        bridge = _session_bridge_command(
+            cwd, roots, skills_snapshot, protected_snapshot
+        )
     config = {
         "mcpServers": {
             "clauz3": {
@@ -567,17 +768,22 @@ def _claude_command(
             }
         }
     }
+    settings = dict(CLAUDE_SESSION_SETTINGS)
+    allowed = list(SESSION_TOOLS)
+    if workspace_edit:
+        settings["permissions"] = {"deny": workspace_edit_deny}
+        allowed += CLAUDE_EDIT_TOOLS
     command = [
         executable,
         *SESSION_CLI_FLAGS,
         "--mcp-config",
-        json.dumps(config),
+        str(bridge_http_config) if bridge_http_config else json.dumps(config),
         "--setting-sources",
         "",
         "--settings",
-        json.dumps(CLAUDE_SESSION_SETTINGS),
+        json.dumps(settings),
         "--allowedTools",
-        ",".join(SESSION_TOOLS),
+        ",".join(allowed),
         "--append-system-prompt",
         SESSION_INSTRUCTIONS
         + CLI_SESSION_INSTRUCTIONS
@@ -585,13 +791,16 @@ def _claude_command(
             "Debug mode: you may also use native tools directly; they bypass "
             "clauz3 proofs and approval."
             if unrestricted
+            else WORKSPACE_EDIT_INSTRUCTIONS
+            if workspace_edit
             else "All file access and effects must go through installed tools "
             "and clauz3 run."
         ),
     ]
     if not unrestricted:
         command += RESTRICTED_ONLY_FLAGS
-        command += ["--tools", "", "--permission-mode", "dontAsk"]
+        tools = ",".join(CLAUDE_EDIT_TOOLS) if workspace_edit else ""
+        command += ["--tools", tools, "--permission-mode", "dontAsk"]
     else:
         command += ["--permission-mode", "default"]
     if session_id is not None:
@@ -624,6 +833,8 @@ def start_session(
     remote: Literal["lan", "tailscale"] | None = None,
     show_qr: bool = True,
     embedded: bool = False,
+    workspace_edit: bool = False,
+    bridge_outside_agent: bool = False,
     _resume: SessionRecord | None = None,
 ) -> int:
     """Start in the current directory, returning the agent's exit status.
@@ -637,6 +848,10 @@ def start_session(
             "--remote and --tailscale add their own listener; they cannot be "
             "combined with --host"
         )
+    if workspace_edit:
+        _check_workspace_edit(agent=agent, unrestricted=unrestricted)
+        if tutorial:
+            raise StartError("The tutorial requires a restricted browser UI session")
     host_stdin = -1
     if embedded:
         _check_embedded(
@@ -649,6 +864,10 @@ def start_session(
             remote=remote,
         )
         host_stdin = _check_host_stdin(sys.stdin)
+    if bridge_outside_agent and (agent != "claude" or browser_ui or embedded):
+        raise StartError(
+            "--bridge-outside-agent applies to a terminal claude session only"
+        )
     if remote == "tailscale":
         tailscale = Tailscale().status()
         if tailscale.name is None:
@@ -663,7 +882,7 @@ def start_session(
     if os.name != "posix":
         raise StartError("clauz3 start currently supports macOS and Linux")
     try:
-        proof_timeout()
+        proof_wall_timeout()  # Also checks the CPU budget it is measured against.
     except ValueError as exc:
         raise StartError(str(exc)) from exc
     executable: str | None
@@ -697,11 +916,31 @@ def start_session(
             raise StartError(str(exc)) from exc
     if not 0 <= port <= 65535:
         raise StartError("--port must be between 0 and 65535")
+    # The policy file and every fact file it loads are approval authority.
+    policy_data: tuple[Path, ...] = ()
     if policy is not None:
         policy = policy.resolve()
-        load_approval_policy(policy)
+        policy_data = tuple(path for path, _ in load_approval_policy(policy).sources)
     cwd = Path.cwd().resolve()
-    if tutorial and (not browser_ui or unrestricted):
+    if workspace_edit:
+        # This process and everything it starts look programs up outside the
+        # project only.
+        os.environ["PATH"] = outside_path(cwd, os.environ.get("PATH", ""))
+        _check_runtime_outside(
+            cwd,
+            [
+                # The interpreter or executable that starts the agent and, for
+                # Pi and Antigravity, the native CLI it wraps (its last part).
+                *([agent_command[0], agent_command[-1]] if agent_command else []),
+                # An embedded host runs its own Claude: there is none here.
+                *([executable] if executable and not embedded else []),
+                # Restricted Pi runs its SDK under Node and reads its auth and
+                # settings from its agent folder.
+                *([node] if agent == "pi" and (node := shutil.which("node")) else []),
+                *([pi_agent_dir()] if agent == "pi" else []),
+            ],
+        )
+    if tutorial and (not browser_ui or unrestricted or workspace_edit):
         raise StartError("The tutorial requires a restricted browser UI session")
     roots = (
         []
@@ -740,7 +979,7 @@ def start_session(
                 "Warning: no SKILL.md documents found in the selected folders.",
                 file=sys.stderr,
             )
-    selection = selection_fingerprints(cwd, roots, policy, skills)
+    selection = selection_fingerprints(cwd, roots, policy, skills, policy_data[1:])
     if _resume is not None:
         changed = [
             name for name in selection if selection[name] != _resume.selection.get(name)
@@ -752,16 +991,21 @@ def start_session(
                 + " changed; use clauz3 start to review a new session selection"
             )
     if not use_acp and not embedded:
-        _check_claude_version(executable)
+        _check_claude_version(
+            executable,
+            WORKSPACE_EDIT_MIN_CLAUDE_VERSION if workspace_edit else MIN_CLAUDE_VERSION,
+        )
     record = _resume or SessionRecord(
         session_id=str(uuid4()),
         cwd=str(cwd),
         agent=agent,
         model=model,
         unrestricted=unrestricted,
+        workspace_edit=workspace_edit,
         policy=str(policy) if policy else None,
         skills_dirs=list(map(str, folders)),
         selection=selection,
+        bridge_outside_agent=bridge_outside_agent,
     )
     signing, verifying = generate_keypair()
     submission = secrets.token_urlsafe(32)
@@ -791,8 +1035,19 @@ def start_session(
     # previously exported by the operator in this shell.
     base_env = {k: v for k, v in os.environ.items() if not scrubbed_env_name(k)}
     base_env["no_proxy"] = base_env["NO_PROXY"] = local_no_proxy(base_env)
+    protected_extra = relative_extras(cwd, [*policy_data, *folders])
+    deny = None
+    if workspace_edit:
+        # Proofs must not leave bytecode caches in protected folders.
+        base_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        if agent == "claude":
+            try:
+                deny = claude_deny_rules(cwd, protected_extra)
+            except ValueError as exc:
+                raise StartError(str(exc)) from exc
     service: subprocess.Popen[bytes] | None = None
     harness: subprocess.Popen[bytes] | None = None
+    bridge: subprocess.Popen[bytes] | None = None
     saved_link: str | None = None
     # The terminal chat bridge reads what the operator types here, relayed
     # by this process; otherwise the service gets no input at all.
@@ -823,7 +1078,39 @@ def start_session(
                 skills_snapshot.write_text(
                     json.dumps([skill.record() for skill in skills])
                 )
-            _check_bridge(cwd, roots, base_env, skills_snapshot)
+            protected_snapshot = None
+            snapshot = None
+            # One snapshot for the whole server: every bridge it issues, in
+            # every conversation, enforces it.
+            if workspace_edit:
+                if _resume is not None:
+                    # A resume continues the original session: protected
+                    # changes made since it started are not silently accepted.
+                    try:
+                        original = Snapshot.from_json(
+                            load_protected_snapshot(record.session_id)
+                        )
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        raise StartError(
+                            "cannot resume: this session's protected-path snapshot "
+                            "is missing or damaged; use clauz3 start for a new "
+                            "session"
+                        ) from exc
+                    if found := changes(original):
+                        raise StartError(
+                            "cannot resume: protected paths changed since this "
+                            "session started: "
+                            + ", ".join(found[:10])
+                            + "; review them and use clauz3 start for a new session"
+                        )
+                # Taken before any agent starts, outside the project.
+                try:
+                    snapshot = take_snapshot(cwd, protected_extra)
+                except ValueError as exc:  # git cannot read the configuration
+                    raise StartError(str(exc)) from exc
+                protected_snapshot = Path(session_directory) / "protected.json"
+                protected_snapshot.write_text(snapshot.to_json())
+            _check_bridge(cwd, roots, base_env, skills_snapshot, protected_snapshot)
             print(
                 "MCP bridge checked: run, tools, libraries, status, "
                 "list_skills, read_skill. "
@@ -851,8 +1138,13 @@ def start_session(
                 APPROVAL_TOKEN_ENV: submission,
                 VERIFY_KEY_ENV: verifying,
             }
-            if PROOF_TIMEOUT_ENV in base_env:
-                runner_env[PROOF_TIMEOUT_ENV] = base_env[PROOF_TIMEOUT_ENV]
+            for name in (
+                PROOF_TIMEOUT_ENV,
+                PROOF_WALL_TIMEOUT_ENV,
+                "PYTHONDONTWRITEBYTECODE",
+            ):
+                if name in base_env:
+                    runner_env[name] = base_env[name]
             service_env = {
                 **base_env,
                 APPROVAL_TOKEN_ENV: submission,
@@ -873,11 +1165,15 @@ def start_session(
                             "tutorial": tutorial,
                             "agent": agent,
                             "unrestricted": unrestricted,
+                            # Rules are computed when a conversation arms.
+                            "workspace_edit": {} if workspace_edit else None,
+                            "workspace_edit_available": workspace_edit,
+                            "protected_extra": list(protected_extra),
                             "select_provider": browser_ui,
                             "command": agent_command,
                             "cwd": str(cwd),
                             "bridge": _session_bridge_command(
-                                cwd, roots, skills_snapshot
+                                cwd, roots, skills_snapshot, protected_snapshot
                             ),
                             "runner_env": runner_env,
                             "model": model,
@@ -955,9 +1251,12 @@ def start_session(
                         decision,
                         embedded_session(
                             session_id=record.session_id,
-                            bridge=_session_bridge_command(cwd, roots, skills_snapshot),
+                            bridge=_session_bridge_command(
+                                cwd, roots, skills_snapshot, protected_snapshot
+                            ),
                             runner_env=runner_env,
                             no_proxy=base_env["no_proxy"],
+                            workspace_edit_deny=deny,
                         ),
                     )
                     print(
@@ -1027,8 +1326,62 @@ def start_session(
                         "Debug mode: native agent tools can bypass clauz3 approval.",
                         file=sys.stderr,
                     )
+                bridge_http_config: Path | None = None
+                if bridge_outside_agent:
+                    bridge, (bridge_url, bridge_token) = _start_http_bridge(
+                        _session_bridge_command(
+                            cwd, roots, skills_snapshot, protected_snapshot
+                        ),
+                        cwd=cwd,
+                        env={**base_env, **runner_env},
+                        log=Path(session_directory) / "bridge.log",
+                    )
+                    bridge_http_config = _write_http_bridge_config(
+                        Path(session_directory), bridge_url, bridge_token
+                    )
+                # With the bridge outside, the agent needs none of the runner's
+                # credentials: it reaches the bridge over HTTP.
+                agent_env = {
+                    **base_env,
+                    **({} if bridge_http_config else runner_env),
+                    **AGENT_ENV,
+                }
+                if workspace_edit and not use_acp:
+                    # Fail closed: the tools Claude itself reports must be
+                    # exactly its editor and the bridge's six, from the bridge
+                    # the session uses.
+                    try:
+                        check_claude_tools(
+                            _claude_command(
+                                executable,
+                                cwd=cwd,
+                                roots=roots,
+                                env=runner_env,
+                                model=model,
+                                prompt=None,
+                                unrestricted=False,
+                                skills_snapshot=skills_snapshot,
+                                protected_snapshot=protected_snapshot,
+                                workspace_edit_deny=deny,
+                                bridge_http_config=bridge_http_config,
+                            ),
+                            cwd=cwd,
+                            env=agent_env,
+                            expected=[*CLAUDE_EDIT_TOOLS, *SESSION_TOOLS],
+                        )
+                    except ValueError as exc:
+                        raise StartError(str(exc)) from exc
+                if workspace_edit:
+                    print(
+                        "Workspace-edit session: the agent may edit project files "
+                        "natively; protected paths are denied and checked before "
+                        "every proof.",
+                        file=sys.stderr,
+                    )
                 if _resume is None:
                     save_session(record)
+                    if snapshot is not None:
+                        save_protected_snapshot(record.session_id, snapshot.to_json())
                 print(f"Clauz3 session: {record.session_id}", file=sys.stderr)
                 harness = subprocess.Popen(
                     (
@@ -1053,18 +1406,19 @@ def start_session(
                             skills_snapshot=skills_snapshot,
                             session_id=record.session_id,
                             resume=_resume is not None,
+                            protected_snapshot=protected_snapshot,
+                            workspace_edit_deny=deny,
+                            bridge_http_config=bridge_http_config,
                         )
                     ),
                     cwd=cwd,
-                    env={
-                        **base_env,
-                        **runner_env,
-                        **AGENT_ENV,
-                    },
+                    env=agent_env,
                 )
                 while True:
                     if service.poll() is not None:
                         raise StartError("approval service exited; stopping the agent")
+                    if bridge is not None and bridge.poll() is not None:
+                        raise StartError("MCP bridge exited; stopping the agent")
                     try:
                         code = harness.wait(timeout=0.2)
                         return code if code >= 0 else 128 - code
@@ -1072,6 +1426,7 @@ def start_session(
                         pass
             finally:
                 _stop(harness)
+                _stop(bridge)
                 _stop(service)
                 if saved_link is not None:
                     forget_link(saved_link)
@@ -1091,6 +1446,107 @@ def start_session(
             # Startup failed before the relay began.
             for fd in relay:
                 os.close(fd)
+
+
+def pi_agent_dir() -> str:
+    """Where Pi reads auth.json and settings.json."""
+    return os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi/agent"))
+
+
+def outside_path(project: Path, path: str) -> str:
+    """``path`` without the entries that resolve inside ``project``.
+
+    Programs found by name (git, node) must not be files the agent may edit;
+    ``.`` and relative entries resolve against the project.
+
+    >>> outside_path(Path("/p"), os.pathsep.join(["/usr/bin", ".", "/p/bin", "bin"]))
+    '/usr/bin'
+    """
+    kept = [
+        entry
+        for entry in path.split(os.pathsep)
+        if entry
+        and not (project / os.path.expanduser(entry)).resolve().is_relative_to(project)
+    ]
+    return os.pathsep.join(kept)
+
+
+def _check_runtime_outside(project: Path, executables: list[str]) -> None:
+    """Refuse workspace edit when the agent could edit what runs Clauz3.
+
+    The agent may edit anything unprotected inside the project, so Clauz3's
+    own Python environment, its package and the agent runtime must live
+    outside it (a project ``.venv`` would let a ``.pth`` file or a patched
+    prover run before any check).
+
+    >>> _check_runtime_outside(Path("/nonexistent-project"), ["/usr/bin/env"])
+    >>> _check_runtime_outside(Path(sys.prefix).resolve(), [])
+    Traceback (most recent call last):
+    ...
+    clauz3.sessions.launcher.StartError: --workspace-edit needs ...
+    """
+    import clauz3
+    from clauz3.libraries.discovery import global_library_root
+
+    home = Path.home()
+    claude_config = os.environ.get("CLAUDE_CONFIG_DIR")
+    candidates = [
+        Path(sys.prefix),
+        Path(sys.base_prefix),
+        Path(sys.executable),
+        Path(clauz3.__file__).parent,
+        *map(Path, executables),
+        # Everything Python may import from, here and in every subprocess.
+        *(Path(entry) for entry in sys.path if entry),
+        *(
+            project / entry
+            for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE")
+            for entry in os.environ.get(name, "").split(os.pathsep)
+            if entry
+        ),
+        # Temporary files (PATH is cleaned instead; see outside_path).
+        Path(tempfile.gettempdir()),
+        # Session records (their fingerprints guard resume) and Claude's own
+        # configuration.
+        global_library_root(),
+        Path(claude_config) if claude_config else home / ".claude",
+        home / ".claude.json",
+    ]
+    for candidate in candidates:
+        real = candidate.resolve()
+        if real.is_relative_to(project):
+            raise StartError(
+                "--workspace-edit needs Clauz3's Python environment, its import "
+                "path (PYTHONPATH), its session store and the agent runtime and "
+                f"configuration outside the project, but {real} is inside it: the "
+                "agent could edit what checks it. Install clauz3 with "
+                "`uv tool install clauz3` (or another environment outside the "
+                "project), unset PYTHONPATH, and install the agent CLI outside "
+                "the project."
+            )
+
+
+def _check_workspace_edit(*, agent: str, unrestricted: bool) -> None:
+    """Refuse a workspace-edit start this agent or mode cannot confine.
+
+    >>> _check_workspace_edit(agent="claude", unrestricted=False)
+    >>> _check_workspace_edit(agent="claude", unrestricted=True)
+    Traceback (most recent call last):
+    ...
+    clauz3.sessions.launcher.StartError: --workspace-edit and --unrestricted ...
+    """
+    if agent not in WORKSPACE_EDIT_AGENTS:
+        raise StartError(
+            f"--workspace-edit supports {', '.join(WORKSPACE_EDIT_AGENTS)}; "
+            f"{agent} cannot be confined to the workspace yet. See "
+            "https://normalform-ai.github.io/clauz3/reference/cli/#workspace-edit"
+        )
+    if unrestricted:
+        raise StartError(
+            "--workspace-edit and --unrestricted are different tiers; choose one"
+        )
+    # The browser workspace arms each workspace-edit conversation when its
+    # agent starts; --embedded hands the host the workspace-edit spec.
 
 
 def _check_embedded(
@@ -1139,8 +1595,13 @@ def resume_session(
     port: int = 0,
     prompt: str | None = None,
     approver_key_fd: int | None = None,
+    bridge_outside_agent: bool = False,
 ) -> int:
-    """Resume only a recorded selection, with a new supervised approval service."""
+    """Resume only a recorded selection, with a new supervised approval service.
+
+    A session started with ``bridge_outside_agent`` resumes that way: the host
+    stripped or sandboxed its agent, so the bridge must stay outside it.
+    """
     record = load_session(session_id)
     previous = Path.cwd()
     try:
@@ -1149,12 +1610,14 @@ def resume_session(
             agent=record.agent,
             model=record.model,
             unrestricted=record.unrestricted,
+            workspace_edit=record.workspace_edit,
             policy=Path(record.policy) if record.policy else None,
             skills_dirs=[Path(folder) for folder in record.skills_dirs],
             open_browser=open_browser,
             port=port,
             prompt=prompt,
             approver_key_fd=approver_key_fd,
+            bridge_outside_agent=bridge_outside_agent or record.bridge_outside_agent,
             _resume=record,
         )
     finally:

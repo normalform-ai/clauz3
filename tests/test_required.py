@@ -142,7 +142,7 @@ def main() -> None:
         and node.func.attr == "only"
     )
     events: list[dict[str, object]] = []
-    with proof.monitoring(proof.Monitor(time.monotonic() + 30, events.append)):
+    with proof.monitoring(proof.Monitor(time.process_time() + 30, events.append)):
         assert _conclusions(_prove(source)) == [Conclusion.OK]
     locations = [event for event in events if "description" in event]
     effect = next(event for event in locations if "call" in event)
@@ -169,7 +169,7 @@ def main() -> None:
     # The context must not leak into a subsequent ordinary proof.
     events.clear()
     monkeypatch.setattr("clauz3.prover.load_domain_policies", lambda **_: [])
-    with proof.monitoring(proof.Monitor(time.monotonic() + 30, events.append)):
+    with proof.monitoring(proof.Monitor(time.process_time() + 30, events.append)):
         assert _conclusions(_prove(source)) == [Conclusion.OK]
     assert next(event for event in events if "call" in event)["line"] == 11
 

@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { connectBridge } from "./pi_bridge.mjs";
+import { EDITOR_NAMES, editorTools } from "./workspace_editor.mjs";
 
 export const TOOL_NAMES = ["run", "status", "tools", "libraries", "list_skills", "read_skill"]
   .map(name => `mcp__clauz3__${name}`);
@@ -17,9 +18,15 @@ export function startupFailure(error) {
       : "Restricted Pi startup failed; check runtime, authentication and model." };
 }
 
-export function checkTools(session) {
+// The exact tools a session offers: the bridge's six, plus the Clauz3-owned
+// editor in a workspace-edit session.
+export function expectedTools(config) {
+  return config.workspaceEdit ? [...TOOL_NAMES, ...EDITOR_NAMES] : [...TOOL_NAMES];
+}
+
+export function checkTools(session, expected = TOOL_NAMES) {
   const actual = session.getActiveToolNames().slice().sort();
-  if (JSON.stringify(actual) !== JSON.stringify(TOOL_NAMES.slice().sort())) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected.slice().sort())) {
     throw new RestrictedPiError("Restricted Pi tool allowlist changed; session stopped");
   }
 }
@@ -29,6 +36,10 @@ export async function createRestrictedSession(sdk, config, modelRuntime, tools) 
   if (JSON.stringify(tools.map(t => t.name).sort()) !== JSON.stringify(TOOL_NAMES.slice().sort())) {
     throw new RestrictedPiError("Unexpected Clauz3 tool catalogue");
   }
+  const names = expectedTools(config);
+  const customTools = config.workspaceEdit
+    ? [...tools, ...editorTools(config.cwd, config.workspaceEdit)]
+    : tools;
   // Implement the SDK's ResourceLoader interface with an empty resource set.
   // Never instantiate discovery loaders, package managers, or config-file loaders.
   const extensions = { extensions: [], errors: [], runtime: sdk.createExtensionRuntime() };
@@ -61,7 +72,7 @@ export async function createRestrictedSession(sdk, config, modelRuntime, tools) 
       compaction: { enabled: false }, retry: { enabled: false },
     }),
     resourceLoader: resources,
-    tools: TOOL_NAMES, customTools: tools,
+    tools: names, customTools,
   });
   if (!session.model || (config.resume && modelFallbackMessage)) {
     session.dispose();
@@ -69,7 +80,7 @@ export async function createRestrictedSession(sdk, config, modelRuntime, tools) 
       ? "Could not restore Pi model; start a new conversation with an available --model provider/model."
       : "No authenticated Pi model is available");
   }
-  try { checkTools(session); }
+  try { checkTools(session, names); }
   catch (error) { session.dispose(); throw error; }
   return session;
 }
@@ -95,7 +106,7 @@ async function main() {
     for await (const line of lines) {
       const request = JSON.parse(line);
       try {
-        checkTools(session);
+        checkTools(session, expectedTools(config));
         if (request.type === "get_state") {
           emit({ type: "response", id: request.id, success: true,
             data: { sessionFile: session.sessionFile } });

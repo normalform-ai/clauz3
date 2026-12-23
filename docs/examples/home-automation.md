@@ -56,9 +56,11 @@ fluent's final valuation:
 {{ include_file("examples/home-automation/cases/locked_at_end_pass.py") }}
 
 The door is unlocked partway through but re-locked before the end, so
-`all_doors_locked_at_end()` holds. Leaving any door open fails — and unlike a
-balanced unlock/lock *count*, the final-state check pins down *which* door is
-left open:
+`all_doors_locked_at_end()` holds. Leaving any door open fails. The failing
+case below has one unlock and one lock, so a check that the unlock and lock
+counts balance would pass it; the lock went to the back door, which was already
+locked, and the front door is left open. Only the final-state check, which
+tracks which door each call touched and in what order, catches it:
 
 {{ include_file("examples/home-automation/cases/locked_at_end_fail.py") }}
 

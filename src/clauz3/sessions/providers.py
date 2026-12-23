@@ -129,7 +129,64 @@ def command(name: str) -> list[str]:
     return [executable, *selected.args]
 
 
-def inventory(unrestricted: bool) -> list[dict[str, object]]:
+# Agents whose workspace-edit tier is implemented; anything else is refused,
+# so a new provider is never offered the tier by omission.
+WORKSPACE_EDIT_AGENTS = ("claude", "pi")
+WORKSPACE_EDIT_DOCS = (
+    "https://normalform-ai.github.io/clauz3/reference/cli/#workspace-edit"
+)
+# Why an agent has no workspace-edit tier yet (docs/todos/workspace-edit.md).
+WORKSPACE_EDIT_UNSUPPORTED = {
+    "codex": "Codex has no exact tool allowlist or tool attestation yet, so its "
+    "editor cannot be confined to the project.",
+    "agy": "Antigravity's confinement has not been verified yet (it needs a "
+    "signed-in check of its tool list and deny rules).",
+    "opencode": "OpenCode's tool surface has not been confined.",
+}
+
+
+def workspace_edit_support(
+    name: str, unrestricted: bool, *, server: bool = True
+) -> dict[str, object]:
+    """Whether a new conversation with ``name`` may use workspace edit, and why not.
+
+    >>> workspace_edit_support("claude", False)["available"]
+    True
+    >>> workspace_edit_support("codex", False)["reason"][:5]
+    'Codex'
+    >>> workspace_edit_support("pi", True)["available"]
+    False
+    >>> workspace_edit_support("future-agent", False)["available"]
+    False
+    """
+    reason = (
+        ""
+        if name in WORKSPACE_EDIT_AGENTS
+        else WORKSPACE_EDIT_UNSUPPORTED.get(
+            name, "Workspace edit is not implemented for this agent."
+        )
+    )
+    if not reason and unrestricted:
+        reason = (
+            "This workspace runs with --unrestricted; workspace edit is a "
+            "confined tier. Restart without --unrestricted to use it."
+        )
+    if not reason and not server:
+        reason = (
+            "This workspace was not started with workspace edit. Restart it "
+            "with `clauz3 ui --workspace-edit` in this project, so every "
+            "conversation's runs are checked against protected paths."
+        )
+    return {"available": not reason, "reason": reason, "docs": WORKSPACE_EDIT_DOCS}
+
+
+def check_workspace_edit(name: str, unrestricted: bool, *, server: bool = True) -> None:
+    support = workspace_edit_support(name, unrestricted, server=server)
+    if not support["available"]:
+        raise ValueError(f"Workspace edit is unavailable: {support['reason']}")
+
+
+def inventory(unrestricted: bool, *, server: bool = True) -> list[dict[str, object]]:
     return [
         {
             "id": p.name,
@@ -143,6 +200,9 @@ def inventory(unrestricted: bool) -> list[dict[str, object]]:
             if not p.restricted and not unrestricted
             else "",
             "install": p.install,
+            "workspaceEdit": workspace_edit_support(
+                p.name, unrestricted, server=server
+            ),
         }
         for p in PROVIDERS.values()
     ]

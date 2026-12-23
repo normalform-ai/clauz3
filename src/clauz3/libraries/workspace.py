@@ -5,19 +5,23 @@ import json
 import re
 import shutil
 import tempfile
+import threading
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from clauz3.credentials import credential_statuses
+from clauz3.auth import host as auth_host
+from clauz3.auth.spec import AuthError, AuthSpec, auth_spec, installed_specs
 from clauz3.libraries.discovery import (
     SUPERSEDED,
     Library,
     catalog,
     global_catalog,
+    global_library_root,
     installed_domains,
     installed_libraries,
+    reconcile_registry,
     superseded_message,
 )
 from clauz3.libraries.health import library_problems
@@ -29,7 +33,17 @@ from clauz3.libraries.layout import (
     trusted_dirs,
 )
 from clauz3.libraries.mock_metadata import MockDeclarations, mock_declarations
+from clauz3.libraries.registry import refresh_in_background
 from clauz3.sessions.catalogue import snapshot_catalogue
+from clauz3.settings import (
+    SettingStatus,
+    clear_setting,
+    declared_setting,
+    library_statuses,
+    operator_domains,
+    save_setting,
+    setup_problem,
+)
 
 
 def safe_path(project: Path, domain: str) -> Path:
@@ -83,18 +97,19 @@ class WorkspaceLibraries:
             if isinstance(data, list) and all(isinstance(d, str) for d in data):
                 self.selected = data
         self.busy = False
+        #: Consent flows started from the Connect card, by service.
+        self.flows: dict[str, auth_host.Flow] = {}
+        #: How each service's last Connect-card flow ended.
+        self.outcomes: dict[str, str] = {}
         self.review: dict[str, Any] | None = None
         self.staging: tempfile.TemporaryDirectory[str] | None = None
 
     def sources(self) -> dict[str, Library]:
-        return {
-            lib.source: lib
-            for lib in [
-                *catalog(),
-                *global_catalog(),
-                *installed_libraries(self.project),
-            ]
-        }
+        # Every catalogue entry stays a key, so a gh:org/repo dependency
+        # resolves even when a pinned copy gh:org/repo@<sha> is installed.
+        catalogue = catalog()
+        local, _ = reconcile_registry(catalogue, installed_libraries(self.project))
+        return {lib.source: lib for lib in [*catalogue, *global_catalog(), *local]}
 
     def installed(self) -> list[str]:
         return sorted(installed_domains(self.project))
@@ -133,6 +148,9 @@ class WorkspaceLibraries:
         return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
     def snapshot(self) -> dict[str, Any]:
+        # The page reads the cached registry and never waits on the network;
+        # a stale copy is refreshed for the next look, clearing its label.
+        refresh_in_background(global_library_root() / "catalog")
         installed = self.installed()
         declarations: dict[str, MockDeclarations] = {}
         for domain in installed:
@@ -148,13 +166,14 @@ class WorkspaceLibraries:
             else:
                 declarations[domain] = mock_declarations(self.project, [root])
         sources = self.sources()
-        declared_credentials = [
-            cred
-            for lib in sources.values()
-            for manifest in lib.manifests
-            for step in manifest.get("requirements", {}).get("setup", [])
-            for cred in step.get("credentials", [])
-        ]
+        manifests = self.manifests()
+        # Only operator-installed libraries' settings are shown and can be
+        # saved; every known manifest still decides which names are secret.
+        operator = operator_domains(self.project)
+        settings = library_statuses(
+            {d: m for d, m in manifests.items() if d in operator},
+            manifests.values(),
+        )
         return {
             "catalog": [
                 {
@@ -167,10 +186,142 @@ class WorkspaceLibraries:
             "installed": installed,
             "problems": library_problems(self.project, installed),
             "mockDeclarations": declarations,
-            "credentials": credential_statuses(declared_credentials),
+            "connections": self.connections(sources, installed),
+            "settings": settings,
+            "setup": {
+                domain: problem
+                for domain, statuses in settings.items()
+                if (problem := setup_problem(statuses))
+            },
             "selected": self.selected,
             "busy": self.busy,
         }
+
+    def auth_specs(self, sources: dict[str, Library] | None = None) -> list[AuthSpec]:
+        return [
+            spec
+            for lib in (sources or self.sources()).values()
+            for manifest in lib.manifests
+            if (spec := auth_spec(manifest)) is not None
+        ]
+
+    def connections(
+        self, sources: dict[str, Library], installed: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Each declared service's connection, for the library cards.
+
+        Only an operator-installed library can be connected (its manifest is
+        the one shown); a manifest in the project's own ``cz3tools``, which
+        the agent can write, gets a card but no Connect.
+        """
+        store = auth_host.current().store
+        problem: str | None = None
+        try:
+            connectable = installed_specs(self.project)
+        except AuthError as exc:
+            # Two installed libraries claim one service: show why on the cards.
+            connectable, problem = {}, str(exc)
+        result: dict[str, dict[str, Any]] = {}
+        for spec in self.auth_specs(sources):
+            real = connectable.get(spec.service)
+            result[spec.service] = {
+                **auth_host.connection_status(real or spec, store),
+                "installed": real is not None,
+                "pending": spec.service in self.flows,
+                "outcome": self.outcomes.get(spec.service),
+                **({"problem": problem} if problem else {}),
+            }
+        return result
+
+    def _installed_spec(self, service: str) -> AuthSpec:
+        specs = installed_specs(self.project)
+        if service not in specs:
+            raise AuthError(
+                f"No installed library declares the service {service!r}; "
+                "install it with clauz3 install before connecting it"
+            )
+        return specs[service]
+
+    def connect(self, service: str, scope: str, token: str | None) -> dict[str, Any]:
+        """Start consent from the Connect card, or save a pasted token.
+
+        OAuth returns the consent page address for the browser to open; the
+        flow finishes on a background thread when the provider redirects to
+        the loopback callback, and the next snapshot shows the result.
+        """
+        spec = self._installed_spec(service)
+        host = auth_host.current()
+        if host.store.path.resolve().is_relative_to(self.project.resolve()):
+            raise AuthError(
+                "The credential store must be outside the workspace; "
+                "set CLAUZ3_HOME to a directory outside this project"
+            )
+        if spec.kind == "token":
+            if token is None:
+                raise AuthError("Paste the access token to connect")
+            return {"status": auth_host.save_token(spec, scope, token, host)}
+        previous = self.flows.pop(service, None)
+        if previous is not None:
+            previous.cancel()  # its consent link stops working
+        flow = auth_host.start(spec, scope, host)
+        self.flows[service] = flow
+        self.outcomes.pop(service, None)
+
+        def finish() -> None:
+            outcome: str
+            try:
+                outcome = flow.finish(host.consent_timeout())
+            except auth_host.ClientRejected:
+                # The provider dropped Clauz3's stored registration; the next
+                # Connect registers afresh.
+                auth_host.forget_client(spec, host)
+                outcome = (
+                    "error: the provider no longer recognises Clauz3's "
+                    "registration. Press Connect again."
+                )
+            except Exception as exc:
+                # A thread boundary: anything not reported here would leave
+                # the card waiting forever, so every failure becomes its
+                # outcome (keyring errors, for one, are RuntimeErrors).
+                outcome = f"error: {exc}"
+            if self.flows.get(service) is flow:
+                del self.flows[service]
+                self.outcomes[service] = outcome
+
+        threading.Thread(target=finish, daemon=True).start()
+        return {"url": flow.url, "grant": flow.grant}
+
+    def disconnect(self, service: str) -> dict[str, Any]:
+        result = auth_host.revoke(service)
+        return {"revoked": result.removed, "providerError": result.provider_error}
+
+    def manifests(self) -> dict[str, dict[str, Any] | None]:
+        """Each library's manifest by domain; the installed copy's wins."""
+        return {
+            manifest["name"]: manifest
+            for library in self.sources().values()
+            for manifest in library.manifests
+        }
+
+    def set_setting(
+        self, domain: str, name: str, value: str | None
+    ) -> list[SettingStatus]:
+        """Save (or with ``None`` clear) a setting ``domain`` declares.
+
+        Returns the domain's statuses, which never carry a secret's value.
+        """
+        manifests = self.manifests()
+        if domain not in manifests or domain not in operator_domains(self.project):
+            raise ValueError(
+                "Install this library with clauz3 install (or the Libraries "
+                "page) before entering its settings"
+            )
+        setting = declared_setting(manifests, domain, name)
+        if value is None:
+            clear_setting(setting)
+        else:
+            save_setting(setting, value)
+        return library_statuses({domain: manifests[domain]}, manifests.values())[domain]
 
     def dependencies(self, domains: list[str]) -> list[str]:
         chosen = set(domains)

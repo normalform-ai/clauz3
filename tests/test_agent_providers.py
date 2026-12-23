@@ -230,7 +230,7 @@ def test_inventory_cached_and_not_persisted(
 
     calls = 0
 
-    def inventory(unrestricted: bool) -> list[dict[str, object]]:
+    def inventory(unrestricted: bool, **_: object) -> list[dict[str, object]]:
         nonlocal calls
         calls += 1
         return [{"id": "codex", "available": True}]

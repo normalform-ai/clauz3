@@ -138,6 +138,86 @@ symlink policy are unchanged. Installation never runs those tests or setup
 instructions. Legacy sources without a package manifest keep their existing
 behavior.
 
+## Library settings
+
+`settings` declares the values a library's trusted code reads at run time:
+an endpoint, an API key, a backend choice. Users set them on the Libraries
+page of `clauz3 ui`, with `clauz3 settings set <library> <NAME>`, or in the
+environment. web_search, for example, declares:
+
+```yaml
+settings:
+  - name: CLAUZ3_SEARCH_URL
+    description: Search endpoint, a SearXNG /search URL or a JSON adapter.
+    documentation: https://normalform-ai.github.io/clauz3/stdlib/web_search/#choosing-a-backend
+    required: true
+    format: url
+  - name: CLAUZ3_SEARCH_BACKEND
+    description: How to call CLAUZ3_SEARCH_URL, searxng or adapter.
+    default: adapter
+    choices: [adapter, searxng]
+  - name: CLAUZ3_SEARCH_API_KEY
+    description: Key the adapter forwards to its search API.
+    secret: true
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Uppercase name, also the environment variable that overrides the stored value. Unique within the manifest. |
+| `description` | One line: what the value is and what it is used for. |
+| `documentation` | Optional link explaining how to obtain or choose a value. |
+| `secret` | Masked and write-only once saved: never shown by the Libraries page, `clauz3 settings list`, errors or the agent. Default `false`. A secret cannot have a `default`. |
+| `required` | The library's effects cannot run without it. Until it is set, the library shows as **Needs setup** (greyed, with a link to the setting) and the agent's `libraries` and `tools` calls report it as unavailable. Default `false`. |
+| `default` | Used when neither the environment nor the store sets a value. |
+| `format` | `text` (default) or `url` (an `http://` or `https://` URL). |
+| `choices` | The only accepted values. |
+
+A value resolves from, in order:
+
+1. the environment variable of the same name in the process running Clauz3;
+2. the host's store, `credentials.json` under `$CLAUZ3_HOME` (default
+   `~/.local/share/clauz3`, mode `0600`), shared with
+   [`clauz3 credentials`](cli.md#clauz3-credentials);
+3. the manifest `default`.
+
+This is the order `clauz3.credentials.get_credential` uses.
+
+Only libraries the operator installed (`clauz3 install` copies under
+`.clauz3/`, and user-wide installs) have their settings checked, shown or
+saved, as with service connections. A project's own `cz3tools/` is writable
+by the agent, so a manifest there could otherwise declare any name and learn
+from "is not set" or "must be one of" whether a stored or environment value
+exists or matches a guess. Install a library you author (`clauz3 install
+./path`) to give it settings. Values are never
+written into a workspace, and agent programs cannot import `clauz3.settings`
+or `clauz3.credentials`. A value that fails validation (a malformed URL, a
+value outside `choices`) is refused when saved; one that comes from the
+environment is reported as invalid, without repeating a secret.
+
+Trusted code reads a setting inside the effect body, at call time, passing
+its own `__file__` so the declaration is found in the library's manifest:
+
+```python
+from clauz3.settings import get_setting, require_setting
+
+
+@clauz3.trusted
+def web_search(query: str) -> list[str]:
+    endpoint = require_setting(__file__, "CLAUZ3_SEARCH_URL")
+    api_key = get_setting(__file__, "CLAUZ3_SEARCH_API_KEY") or ""
+    ...
+```
+
+`require_setting` raises an error saying how to set a missing value;
+`get_setting` returns `None` (or the default). Both refuse a name the
+manifest does not declare, so every value a library reads is listed where
+users can set it. Never assign a setting to a module-level name such as
+`TOKEN = get_setting(__file__, "SLACK_BOT_TOKEN")`: agent programs can see a
+trusted module's module-level constants, so the value would reach the agent.
+
+Settings hold values a person pastes once. OAuth consent and tokens that
+must be refreshed are not settings.
+
 ## Requirements are more than package installs
 
 | Field | Purpose | Example |
@@ -151,16 +231,10 @@ Each tool has a `name`, `description`, optional `instructions`, and optional
 `description`, and `instructions`. Optional fields are `documentation`,
 `permissions`, `credentials`, and `applies_to` (public effect names).
 
-`credentials` lists uppercase credential names (such as `SLACK_BOT_TOKEN` or
-`CLAUZ3_SEARCH_API_KEY`) that the library reads via `clauz3.credentials.get_credential`.
-Operators can save them with `clauz3 credentials set <NAME>` or in the
-**Setup requirements** section on the Libraries page without putting secret
-values in manifests or shell history.
-
-Read a credential inside the trusted effect's body, at call time. Never assign
-one to a module-level name such as `TOKEN = get_credential("SLACK_BOT_TOKEN")`.
-Agent programs can see a trusted module's module-level constants, so the
-secret would reach the agent.
+`credentials` lists uppercase credential names (such as `SLACK_BOT_TOKEN`)
+that the library reads. It predates `settings` (below); each name it lists is
+treated as an optional secret setting described by its step. New libraries
+should declare `settings` instead.
 
 Setup kinds are:
 
@@ -217,9 +291,46 @@ A failed runtime operation can still indicate expired access, an unavailable
 service, or missing configuration. The manifest's `permissions` list describes
 provider permissions to arrange; it does not grant them or enforce proof scope.
 
+## Service auth
+
+A domain manifest can declare how its library connects to an account-backed
+service in an `auth` section: the provider kind (`oauth` with PKCE and
+optional dynamic client registration, or a pasted `token`), named scopes,
+and which trusted effects need which scope. The host runs consent, keeps the
+token outside every workspace, and gives trusted code a token at call time
+through `clauz3.auth.access_token(service, effect=...)`. Programs ask for
+access with the `connect` effect of `stdlib:auth`.
+
+```yaml
+auth:
+  service: notes
+  title: Notes
+  kind: oauth
+  oauth:
+    authorization_url: https://id.example.org/authorize
+    token_url: https://id.example.org/token
+    registration_url: https://id.example.org/register
+  scopes:
+    - {name: read, description: See your notes., provider_scopes: [notes.read]}
+    - {name: write, description: Add notes., provider_scopes: [notes.write], includes: [read]}
+  effects:
+    - {effect: list_notes, scope: read}
+    - {effect: add_note, scope: write}
+```
+
+The LinkML classes are `AuthDeclaration`, `OAuthProvider`, `TokenProvider`,
+`AuthScope`, `EffectScope` and the `AuthKind` enum. Package manifests cannot
+declare auth. See [Declare auth in a library](../how-to/declare-auth.md) and
+the [security model](../explanation/auth-security.md). Use `auth` rather
+than a `setup` step with `kind: authentication` for services the host can
+connect itself; setup steps remain for tools that manage their own login,
+such as gog.
+
 ## Registry, installed copies, and discovery
 
-`src/clauz3/library_registry.yaml` contains only a list of source references:
+`src/clauz3/library_registry.yaml` contains only a list of source references
+(external libraries are listed in the [shared registry](../registry.md), which
+replaces this file's `gh:` sources when it can be read):
 
 ```yaml
 sources:

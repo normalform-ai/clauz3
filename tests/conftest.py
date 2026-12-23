@@ -96,8 +96,22 @@ def dependent_library(
     )
     entries = [*catalog(), library]
     for module in ("discovery", "install", "setup", "workspace"):
-        monkeypatch.setattr(f"clauz3.libraries.{module}.catalog", lambda: entries)
+        monkeypatch.setattr(
+            f"clauz3.libraries.{module}.catalog", lambda fetch=False: entries
+        )
     return library
+
+
+@pytest.fixture(autouse=True)
+def _no_os_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep service grants out of the developer's real OS keychain."""
+    monkeypatch.setenv("CLAUZ3_CREDENTIAL_BACKEND", "file")
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read only the built-in registry; tests never fetch the shared one."""
+    monkeypatch.setenv("CLAUZ3_REGISTRY_URL", "off")
 
 
 @pytest.fixture(autouse=True)

@@ -7,6 +7,7 @@ import inspect
 import itertools
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
@@ -302,18 +303,30 @@ class _ContractSolver:
             ) from exc
         if not isinstance(result, ContractSpec):
             raise UnsupportedError("contract helper must return ContractSpec")
-        try:
-            return result.solve(ctx=ctx)
-        except (UnsupportedError, z3.Z3Exception):
-            raise
-        except Exception as exc:
-            # Encoding faults (row fields, lambda compilation, substitution)
-            # arise here rather than in the helper body; contain them the
-            # same way so no proof ends in a traceback (#133).
-            raise UnsupportedError(
-                f"contract helper {func.__module__}.{func.__qualname__} could "
-                f"not be encoded: {type(exc).__name__}: {exc}"
-            ) from exc
+        captured = _CAPTURED.get()
+        if captured is not None:
+            captured.append(result)
+        return solve_contract(
+            result, ctx=ctx, helper=f"{func.__module__}.{func.__qualname__}"
+        )
+
+
+def solve_contract(contract: ContractSpec, *, ctx: Any, helper: str) -> BoolSort:
+    """Encode ``contract``, turning an encoding fault into a refusal.
+
+    Encoding faults (row fields, lambda compilation, substitution) are
+    ordinary Python exceptions; contain them so no proof ends in a traceback
+    (#133). ``helper`` names the contract helper in the message.
+    """
+    try:
+        return contract.solve(ctx=ctx)
+    except (UnsupportedError, z3.Z3Exception):
+        raise
+    except Exception as exc:
+        raise UnsupportedError(
+            f"contract helper {helper} could not be encoded: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def _unwrap_proxy_arg(value: Any) -> Any:
@@ -330,8 +343,56 @@ def _unwrap_proxy_arg(value: Any) -> Any:
 
 
 class ContractSpec:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # The method was briefly called ``prefix_closed_part``. An override
+        # under that name would be ignored, leaving the weaker completion-only
+        # reading in silence, so refuse it where the class is defined.
+        if "prefix_closed_part" in cls.__dict__:
+            raise TypeError(
+                f"{cls.__name__}.prefix_closed_part is now called safety_part"
+            )
+
     def solve(self, *, ctx: Any) -> BoolSort:
         raise NotImplementedError
+
+    def safety_part(self) -> ContractSpec | None:
+        """The part of this contract checked on every path, or None.
+
+        A safety contract can be asked of the effects performed so far at any
+        point of a run, so it is checked on every path, including one that ends
+        in an exception or a refused trusted call. ``all``, ``empty``,
+        ``distinct`` and count upper bounds are also prefix-closed; a sum upper
+        bound is a running-total bound, whatever the signs of the
+        contributions, and a sum lower bound applies on a path once a
+        contribution has lowered the total. The rest is checked on runs that
+        complete normally. ``self`` means the whole
+        contract is checked on every path; the default, for contracts not
+        known to be safety contracts, is None. See
+        ``docs/design/failure-paths.md``.
+        """
+        return None
+
+    def tools_read(self) -> Mapping[str, str]:
+        """See :func:`tools_read`, which looks inside this module's own specs.
+
+        Any other contract must say, or a grant cannot be checked against it.
+        """
+        raise RelationError(f"cannot tell which tools {type(self).__name__} reads")
+
+
+_CAPTURED: ContextVar[list[ContractSpec] | None] = ContextVar("_CAPTURED", default=None)
+
+
+@contextmanager
+def capture_contracts() -> Iterator[list[ContractSpec]]:
+    """Collect the contracts that guarantee evaluation solves, in order."""
+    captured: list[ContractSpec] = []
+    token = _CAPTURED.set(captured)
+    try:
+        yield captured
+    finally:
+        _CAPTURED.reset(token)
 
 
 @dataclass(frozen=True)
@@ -343,11 +404,21 @@ class ConjunctionSpec(ContractSpec):
     def solve(self, *, ctx: Any) -> BoolSort:
         return and_expr(*(spec.solve(ctx=ctx) for spec in self.specs), ctx=ctx)
 
+    def safety_part(self) -> ContractSpec | None:
+        parts = [spec.safety_part() for spec in self.specs]
+        if all(part is spec for part, spec in zip(parts, self.specs, strict=True)):
+            return self
+        kept = tuple(part for part in parts if part is not None)
+        return ConjunctionSpec(kept) if kept else None
+
 
 @dataclass(frozen=True)
 class NoGuaranteesSpec(ContractSpec):
     def solve(self, *, ctx: Any) -> BoolSort:
         return types.bool.val(True, ctx=ctx)
+
+    def safety_part(self) -> ContractSpec | None:
+        return self
 
 
 class Relation:
@@ -366,6 +437,10 @@ class Relation:
 
     def facts(self, ctx: Any) -> list[Any]:
         raise NotImplementedError
+
+    def tools_read(self) -> Mapping[str, str]:
+        """The tools this relation selects by name; see :func:`tools_read`."""
+        raise RelationError(f"cannot tell which tools {type(self).__name__} reads")
 
     def _checked(self, predicate: Callable[[Any], Any]) -> LambdaSpec:
         """Compile a predicate, refusing a field the matched facts cannot have."""
@@ -429,6 +504,9 @@ class EffectRelation(Relation):
 
     def describe(self) -> str:
         return f"effect({', '.join(self.names)})"
+
+    def tools_read(self) -> Mapping[str, str]:
+        return {name: f"effect({name})" for name in self.names}
 
     def check_names(self, signatures: Mapping[str, tuple[str, ...]]) -> None:
         """Refuse a name that is not a trusted effect of the layer being proved."""
@@ -513,6 +591,9 @@ class AllSpec(ContractSpec):
     predicate: LambdaSpec
     fact_filter: LambdaSpec | None = None
 
+    def safety_part(self) -> ContractSpec | None:
+        return self
+
     def solve(self, *, ctx: Any) -> BoolSort:
         clauses = []
         for fact in self.relation.facts(ctx):
@@ -532,6 +613,9 @@ class EmptySpec(ContractSpec):
     relation: Relation
     fact_filter: LambdaSpec | None = None
 
+    def safety_part(self) -> ContractSpec | None:
+        return self
+
     def solve(self, *, ctx: Any) -> BoolSort:
         clauses = []
         for fact in self.relation.facts(ctx):
@@ -547,6 +631,9 @@ class DistinctSpec(ContractSpec):
     relation: Relation
     key: LambdaSpec
     fact_filter: LambdaSpec | None = None
+
+    def safety_part(self) -> ContractSpec | None:
+        return self
 
     def solve(self, *, ctx: Any) -> BoolSort:
         clauses = []
@@ -692,10 +779,10 @@ def _distinct_same_fact_clause(
         *[z3.substitute(q.bounds_expr(), subs_left) for q in fact.quantifiers],
         *[z3.substitute(q.bounds_expr(), subs_right) for q in fact.quantifiers],
     )
-    cond_left_z3 = cond_left.expr if hasattr(cond_left, "expr") else cond_left
-    cond_right_z3 = cond_right.expr if hasattr(cond_right, "expr") else cond_right
+    cond_left_z3 = _z3_expr(cond_left)
+    cond_right_z3 = _z3_expr(cond_right)
     key_diff = key_left.m_ne(key_right, ctx=ctx)
-    key_diff_z3 = key_diff.expr if hasattr(key_diff, "expr") else key_diff
+    key_diff_z3 = _z3_expr(key_diff)
 
     body = z3.Implies(
         z3.And(different_iteration, bounds, cond_left_z3, cond_right_z3),
@@ -799,6 +886,12 @@ class SumSpec:
                 base = self.selector.evaluate(row=fact.args, ctx=ctx)
 
             quantifiers = getattr(fact, "quantifiers", ())
+            if getattr(fact, "at_stop", False):
+                total = total.m_add(
+                    _at_stop_contribution(fact=fact, cond=cond, base=base, ctx=ctx),
+                    ctx=ctx,
+                )
+                continue
             if not quantifiers:
                 contrib = if_expr(cond, base, zero, ctx=ctx)
             else:
@@ -873,6 +966,38 @@ class SumSpec:
         return total, axioms
 
 
+def _at_stop_contribution(*, fact: Any, cond: Any, base: Any, ctx: Any) -> ProxySort:
+    """The exact contribution of a fact that occurs only at its loop's stop.
+
+    ``eval_for`` marks a fact ``at_stop`` when its condition implies the
+    loop's ``break``, so it can happen only on the iteration that breaks:
+    once, at ``stop``, and only when some iteration does break
+    (``stop < length``). Substituting ``stop`` for the loop index gives the
+    real term, so the result is exact and usable for lower bounds too.
+    """
+    quantifier = fact.quantifiers[-1]
+    subs = [(quantifier.bound_var, quantifier.stop)]
+    broke = types.bool(expr=quantifier.stop < quantifier.length)
+    reached = and_expr(broke, _substituted_proxy(cond, subs), ctx=ctx)
+    zero = types.int.val(0, ctx=ctx)
+    return cast(
+        ProxySort, if_expr(reached, _substituted_proxy(base, subs), zero, ctx=ctx)
+    )
+
+
+def _counted_per_iteration_after_break(facts: list[Any]) -> bool:
+    """Whether a fact is counted per iteration of a loop that can ``break``.
+
+    Such a fact's per-iteration term is an over-approximation, sound for an
+    upper bound only. See ``ComparisonSpec.solve``.
+    """
+    return any(
+        not getattr(fact, "at_stop", False)
+        and any(q.stop is not None for q in getattr(fact, "quantifiers", ()))
+        for fact in facts
+    )
+
+
 def _promotion_bound(
     *, quantifiers: Any, cond: Any, base: Any, ctx: Any
 ) -> tuple[ProxySort, list[z3.BoolRef]]:
@@ -915,8 +1040,8 @@ def _promotion_bound(
                 "docs/todos/quantified-aggregates.md"
             )
     zero = z3.IntVal(0)
-    cond_z3 = cond.expr if hasattr(cond, "expr") else cond
-    base_z3 = base.expr if hasattr(base, "expr") else base
+    cond_z3 = _z3_expr(cond)
+    base_z3 = _z3_expr(base)
     # The fresh total is an Int, so the real sum must be an Int too: a Real
     # term could make the axioms unsatisfiable and prove a bound vacuously.
     if not isinstance(base_z3, z3.ExprRef) or not base_z3.sort().eq(z3.IntSort()):
@@ -969,13 +1094,19 @@ def _promotion_bound(
             ),
         ),
     ]
-    caps = [_literal_upper_bounds(q.upper - q.lower, ctx=ctx) for q in quantifiers]
+    # A loop that can break runs ``If(stop < length, stop + 1, length)``
+    # iterations, never more than ``length``, so a cap on the source length
+    # bounds the trip count too, and that is where the givens state it.
+    spans = [
+        (q.length if q.stop is not None else q.upper) - q.lower for q in quantifiers
+    ]
+    caps = [_literal_upper_bounds(span, ctx=ctx) for span in spans]
     for combo in itertools.islice(itertools.product(*caps), _MAX_RELAXATIONS):
         k_total = 1
         within_caps = []
-        for q, cap in zip(quantifiers, combo, strict=True):
+        for span, cap in zip(spans, combo, strict=True):
             k_total *= cap
-            within_caps.append(q.upper - q.lower <= cap)
+            within_caps.append(span <= cap)
         k = z3.IntVal(k_total)
         axioms.append(
             z3.Implies(
@@ -1022,7 +1153,7 @@ def _literal_upper_bounds(expr: z3.ArithRef, *, ctx: Any) -> list[int]:
                 walk(child)
 
     for given in ctx.given:
-        raw = given.expr if hasattr(given, "expr") else given
+        raw = _z3_expr(given)
         if isinstance(raw, z3.BoolRef):
             walk(z3.simplify(raw))
     return sorted(found)
@@ -1057,6 +1188,31 @@ def _match_upper_bound(atom: z3.ExprRef, target: z3.ExprRef) -> int | None:
     return None
 
 
+def tools_read(contract: ContractSpec) -> dict[str, str]:
+    """The tools a contract selects by name, each with how to describe that.
+
+    >>> def send(to: str) -> None: ...
+    >>> both = ConjunctionSpec((effect(send).empty(), effect().count() <= 2))
+    >>> tools_read(both)
+    {'send': 'effect(send)'}
+    """
+
+    tools: dict[str, str] = {}
+    pending: list[object] = [contract]
+    while pending:
+        part = pending.pop()
+        if isinstance(part, tuple | list):
+            pending.extend(part)
+        elif type(part).__module__ == __name__ and isinstance(
+            part, ContractSpec | SumSpec
+        ):
+            # This module's own specs hold everything they read in fields.
+            pending.extend(vars(part).values())
+        elif isinstance(part, ContractSpec | Relation):
+            tools.update(part.tools_read())
+    return tools
+
+
 @dataclass(frozen=True)
 class ComparisonSpec(ContractSpec):
     left: SumSpec
@@ -1064,6 +1220,19 @@ class ComparisonSpec(ContractSpec):
     right: Any
 
     def solve(self, *, ctx: Any) -> BoolSort:
+        if self.op in (">=", ">") and _counted_per_iteration_after_break(
+            self.left.relation.facts(ctx)
+        ):
+            # A loop that can break runs only up to its first breaking
+            # iteration, and that iteration runs only the statements before
+            # the break. Facts off the break path are counted with the
+            # per-iteration term, an over-approximation that is not
+            # established as sound for lower bounds, so refuse instead.
+            raise UnsupportedError(
+                "a lower bound (>= or >) on a count or sum over effects in a "
+                "for-loop that can break is not supported, except for effects "
+                "that occur only on the breaking iteration"
+            )
         left, axioms = self.left.value_with_axioms(ctx=ctx)
         result = self._compare(left, _as_proxy(self.right, ctx=ctx), ctx=ctx)
         if not axioms:
@@ -1072,6 +1241,21 @@ class ComparisonSpec(ContractSpec):
         # with them is sound in either polarity (the fresh symbols are
         # universally quantified by the validity check).
         return types.bool(expr=z3.Implies(z3.And(*axioms), result.expr))
+
+    def safety_part(self) -> ContractSpec | None:
+        # What decides it is whether stopping early can violate the bound
+        # through an effect that happened, not the operator. An upper bound
+        # can be crossed by any contribution, so it is required of the effects
+        # performed so far on every path, whatever their signs: a run that
+        # stops after a charge and before its refund has spent the charge. A
+        # lower bound is crossed by stopping early only through a negative
+        # contribution; otherwise the run merely fell short, which a lower
+        # bound excuses (``count() >= n``: a count never decreases).
+        if self.op in ("<=", "<"):
+            return self
+        if self.left.selector is None:
+            return None
+        return LowerBoundAfterDecreaseSpec(self)
 
     def _compare(self, left: ProxySort, right: Any, *, ctx: Any) -> BoolSort:
         if self.op == "<=":
@@ -1083,6 +1267,42 @@ class ComparisonSpec(ContractSpec):
         if self.op == ">":
             return left.m_gt(right, ctx=ctx)
         raise RuntimeError("unreachable")
+
+
+@dataclass(frozen=True)
+class LowerBoundAfterDecreaseSpec(ContractSpec):
+    """A sum lower bound, required on a path once a contribution has lowered the total.
+
+    ``Charge.sum(lambda c: 0 - c.amount) >= -50`` is a spending cap written
+    as a lower bound. On a path that stops early, the effects performed so
+    far must satisfy it as soon as one of them was negative: after
+    ``charge(-10); charge(100)`` a refusal leaves 90 spent. While every
+    contribution so far is non-negative, a total below the bound can only
+    come from stopping before the rest, which a lower bound excuses.
+
+    The running total is not tracked, so this is stronger than "a negative
+    contribution took the total below the bound": a goal that is still short
+    of the bound when a negative contribution comes is held to it from then
+    on (``charge(30); charge(-20)`` then a refusal fails ``>= 50``). That can
+    only cost completeness.
+    """
+
+    bound: ComparisonSpec
+
+    def solve(self, *, ctx: Any) -> BoolSort:
+        selector = self.bound.left.selector
+        assert selector is not None
+        zero = types.int.val(0, ctx=ctx)
+        clauses = []
+        for fact in self.bound.left.relation.facts(ctx):
+            cond = _fact_cond(fact=fact, predicate=self.bound.left.predicate, ctx=ctx)
+            contribution = selector.evaluate(row=fact.args, ctx=ctx)
+            clause = or_expr(
+                cond.m_not(ctx=ctx), contribution.m_ge(zero, ctx=ctx), ctx=ctx
+            )
+            clauses.append(_wrap_with_quantifiers(fact, clause, ctx=ctx))
+        never_decreased = and_expr(*clauses, ctx=ctx)
+        return or_expr(never_decreased, self.bound.solve(ctx=ctx), ctx=ctx)
 
 
 @dataclass(frozen=True)
@@ -1283,7 +1503,9 @@ class LambdaSpec:
         # state must not short-circuit a pure predicate. These predicates are
         # encoded after the theorem's ordinary exception checks, so a possible
         # new error must refuse here rather than append an unchecked exception.
-        predicate_ctx = ctx.make_child().evolve(returns=Layer(), exceptions=Layer())
+        predicate_ctx = ctx.make_child().evolve(
+            returns=Layer(), exceptions=Layer(), breaks=Layer()
+        )
         result = _ExpressionCompiler(
             arg_name=self.arg_name,
             row=row,
@@ -1335,11 +1557,28 @@ class _ExpressionCompiler:
         )
 
     def _eval_attribute(self, node: ast.Attribute) -> ProxySort:
+        """``e.field``, or a field of a row-typed field: ``e.value.kind``.
+
+        A row argument is a value of its schema's Z3 datatype, so projecting
+        a field applies that field's selector, the same term the program's
+        own ``value.kind`` and the producing function's ``ensures`` denote.
+        The schema is the value's, not the parameter's annotation: Python
+        reads the attribute off whatever row was passed, and a field the
+        value's schema lacks is refused rather than guessed.
+        """
+        from clauz3._vendor.deal_solver._proxies._row import RowSort
+
         if isinstance(node.value, ast.Name) and node.value.id == self.arg_name:
             if node.attr not in self.row:
                 raise UnsupportedError("unknown effect field", node.attr)
             return self.row[node.attr]
-        raise UnsupportedError("only effect row attributes are supported")
+        if isinstance(node.value, ast.Attribute):
+            value = self.eval(node.value)
+            if isinstance(value, RowSort):
+                return value.field(node.attr, ctx=self.ctx)
+        raise UnsupportedError(
+            "only effect fields and fields of row-typed effect fields are supported"
+        )
 
     def _eval_compare(self, node: ast.Compare) -> ProxySort:
         if len(node.ops) != 1 or len(node.comparators) != 1:
@@ -1481,7 +1720,7 @@ def _compare_column_ref(arg_proxy: Any, column_ref: ColumnRef, *, ctx: Any) -> B
     """
     from clauz3._vendor.deal_solver._proxies._row import z3_datatype_for_row
 
-    expr = arg_proxy.expr if hasattr(arg_proxy, "expr") else arg_proxy
+    expr = _z3_expr(arg_proxy)
     if not isinstance(expr, z3.ExprRef):
         return types.bool.val(False, ctx=ctx)
 
@@ -1526,7 +1765,7 @@ def _expr_uses_any_bound_var(proxy: Any, bound_vars: list[Any]) -> bool:
     >>> _expr_uses_any_bound_var(z3.IntVal(42), [i])
     False
     """
-    expr = proxy.expr if hasattr(proxy, "expr") else proxy
+    expr = _z3_expr(proxy)
     if not isinstance(expr, z3.ExprRef):
         return False
 

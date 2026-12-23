@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from clauz3._vendor.deal_solver import Conclusion
-from clauz3.prover import prove_path
+from clauz3.prover import prove_path, prove_text
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -19,18 +19,26 @@ EXAMPLES = ROOT / "examples"
 #: ``examples/<example>/tools/<domain>/trusted`` and are globbed from it.
 PINNED_EXAMPLES = (
     "cloud",
+    "datagate",
+    "dining",
     "gh-triage",
+    "invoices",
     "email-from-db",
     "home-automation",
     "http",
     "lims",
+    "meetings",
+    "out-of-office",
+    "tennis",
     "text",
     "trading",
 )
-# Bank and email have dedicated proof tables. Name them so adding a new example
+# Bank, email, notes-service (which also needs stdlib:auth's root) and
+# meeting-notes (which uses stdlib:google_workspace's Docs root) have
+# dedicated proof tables. Name them so adding a new example
 # requires an explicit decision about exact conclusion coverage: ``just test``
 # no longer runs the example Justfiles, so these tables are where cases prove.
-SEPARATELY_PINNED_EXAMPLES = {"bank", "email"}
+SEPARATELY_PINNED_EXAMPLES = {"bank", "email", "meeting-notes", "notes-service"}
 
 CASES = [
     # cloud: hard spend caps on deploys, plus a cap-restored-at-end fluent.
@@ -241,6 +249,102 @@ CASES = [
     ),
     ("lims", "total_runtime_fail.py", Conclusion.FAIL, "guarantee"),
     ("lims", "total_runtime_pass.py", Conclusion.OK, "assertion, assertion, guarantee"),
+    # dining: book the first acceptable restaurant, then break.
+    ("dining", "book_once_pass.py", Conclusion.OK, "guarantee, guarantee, guarantee"),
+    ("dining", "book_twice_fail.py", Conclusion.FAIL, "guarantee"),
+    ("dining", "no_deposit_check_fail.py", Conclusion.FAIL, "guarantee"),
+    ("dining", "wrong_date_fail.py", Conclusion.FAIL, "guarantee"),
+    # A guarantee over a field of the booked Restaurant row argument.
+    ("dining", "listed_restaurant_pass.py", Conclusion.OK, "guarantee, guarantee"),
+    ("dining", "unlisted_restaurant_fail.py", Conclusion.FAIL, "guarantee"),
+    # datagate: bare row returns, sealed rows, and guarantees over the fields
+    # of the egressed row: only released data leaves the program.
+    (
+        "datagate",
+        "release_then_send_pass.py",
+        Conclusion.OK,
+        "assertion, guarantee, guarantee, guarantee",
+    ),
+    ("datagate", "send_sensitive_fail.py", Conclusion.FAIL, "guarantee"),
+    ("datagate", "small_cells_fail.py", Conclusion.FAIL, "guarantee"),
+    (
+        "datagate",
+        "loop_release_pass.py",
+        Conclusion.OK,
+        "assertion, guarantee, guarantee",
+    ),
+    ("datagate", "loop_send_sensitive_fail.py", Conclusion.FAIL, "guarantee"),
+    (
+        "datagate",
+        "two_datasets_pass.py",
+        Conclusion.OK,
+        "assertion, assertion, guarantee, guarantee, guarantee, guarantee",
+    ),
+    ("datagate", "send_twice_fail.py", Conclusion.FAIL, "guarantee"),
+    ("datagate", "over_budget_fail.py", Conclusion.FAIL, "guarantee"),
+    ("datagate", "never_egress_fail.py", Conclusion.FAIL, "guarantee"),
+    # invoices: pay extracted invoices to known vendors under a total cap.
+    (
+        "invoices",
+        "per_invoice_cap_pass.py",
+        Conclusion.OK,
+        "assertion, guarantee, guarantee",
+    ),
+    ("invoices", "no_cap_fail.py", Conclusion.FAIL, "guarantee"),
+    ("invoices", "unknown_vendor_fail.py", Conclusion.FAIL, "guarantee"),
+    # meetings: follow-up emails and reminders to meeting attendees.
+    (
+        "meetings",
+        "follow_up_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee, guarantee",
+    ),
+    (
+        "meetings",
+        "only_event_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee",
+    ),
+    ("meetings", "attach_notes_fail.py", Conclusion.FAIL, "guarantee"),
+    ("meetings", "reply_all_list_fail.py", Conclusion.FAIL, "guarantee"),
+    ("meetings", "too_many_attendees_fail.py", Conclusion.FAIL, "guarantee"),
+    ("meetings", "wrong_event_fail.py", Conclusion.FAIL, "guarantee"),
+    (
+        "meetings",
+        "reminder_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee",
+    ),
+    (
+        "meetings",
+        "reminder_extra_recipient_fail.py",
+        Conclusion.FAIL,
+        "guarantee",
+    ),
+    ("meetings", "reminder_too_many_fail.py", Conclusion.FAIL, "guarantee"),
+    ("meetings", "reminder_wrong_day_fail.py", Conclusion.FAIL, "guarantee"),
+    # out-of-office: replies only within the domain (docs worked example).
+    (
+        "out-of-office",
+        "auto_reply_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee",
+    ),
+    ("out-of-office", "no_domain_check_fail.py", Conclusion.FAIL, "guarantee"),
+    ("out-of-office", "attaches_calendar_fail.py", Conclusion.FAIL, "guarantee"),
+    ("out-of-office", "replies_twice_fail.py", Conclusion.FAIL, "guarantee"),
+    # tennis: loop over one trusted query's rows, book with break, email.
+    (
+        "tennis",
+        "weekly_booking_pass.py",
+        Conclusion.OK,
+        "guarantee, guarantee, guarantee, guarantee",
+    ),
+    ("tennis", "missing_break_fail.py", Conclusion.FAIL, "guarantee"),
+    ("tennis", "wrong_recipient_fail.py", Conclusion.FAIL, "guarantee"),
+    ("tennis", "no_price_check_fail.py", Conclusion.FAIL, "guarantee"),
+    ("tennis", "books_twice_fail.py", Conclusion.FAIL, "guarantee"),
+    ("tennis", "wrong_day_fail.py", Conclusion.FAIL, "guarantee"),
     # trading
     (
         "trading",
@@ -320,3 +424,54 @@ def test_every_example_has_an_explicit_coverage_decision() -> None:
         "Examples and the proof coverage inventory disagree; classify each new "
         f"example. Difference: {sorted(on_disk ^ declared)}"
     )
+
+
+DOOR_COUNTS = '''
+from tools.home.trusted.effects import lock_door, unlock_door
+
+from clauz3.spec import ConjunctionSpec, ContractSpec, contract, effect
+
+
+@contract
+def unlocks_and_locks(count: int) -> ContractSpec:
+    """Exactly ``count`` unlocks and exactly ``count`` locks."""
+    unlocks = effect(unlock_door).count()
+    locks = effect(lock_door).count()
+    return ConjunctionSpec(
+        (unlocks >= count, unlocks <= count, locks >= count, locks <= count)
+    )
+'''
+
+
+def test_locked_at_end_fail_has_balanced_counts(tmp_path: Path) -> None:
+    """Only the fluent catches ``locked_at_end_fail.py``.
+
+    The case unlocks the front door and locks the already-locked back door, so
+    its trace has one unlock and one lock. A count guarantee that the two
+    balance proves for the same body; the final-state fluent pinned in
+    ``CASES`` fails it.
+    """
+
+    home = EXAMPLES / "home-automation"
+    package = tmp_path / "doorcounts"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "contracts.py").write_text(DOOR_COUNTS)
+    case = (home / "cases" / "locked_at_end_fail.py").read_text()
+    guarantee = "@clauz3.guarantee(home.all_doors_locked_at_end())"
+    assert guarantee in case
+    program = case.replace(
+        guarantee,
+        "from doorcounts import contracts as counts\n\n\n"
+        "@clauz3.guarantee(counts.unlocks_and_locks(1))",
+    )
+
+    results = prove_text(
+        program,
+        import_paths=[home, tmp_path],
+        trusted_roots=[home / "tools/home/trusted", package],
+    )
+
+    assert len(results) == 1
+    assert results[0].proof.conclusion is Conclusion.OK
+    assert results[0].proof.error is None

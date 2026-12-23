@@ -138,6 +138,9 @@ class EventRelation(Relation):
     def describe(self) -> str:
         return f"event {self.event.__name__}"
 
+    def tools_read(self) -> Mapping[str, str]:
+        return {}  # by event class, whichever tool performs it
+
     def derive(
         self, qualified_name: str, args: Mapping[str, Any]
     ) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -232,7 +235,7 @@ def _performed_in_layer(
         return cached[2]
     keys = frozenset(
         _qualified(cls)
-        for events in _layer_declarations(effects, files)
+        for _, events in _layer_declarations(effects, files)
         for event in events
         for cls in type(event).__mro__
     )
@@ -257,8 +260,8 @@ def _declared(func: object) -> tuple[Event, ...]:
 
 def _layer_declarations(
     effects: Container[str], files: Container[str]
-) -> Iterator[tuple[Event, ...]]:
-    """The declarations of the trusted effects in the selected layer's modules."""
+) -> Iterator[tuple[str, tuple[Event, ...]]]:
+    """Each trusted effect in the selected layer's modules, with its events."""
 
     for module in list(sys.modules.values()):
         source = getattr(module, "__file__", None)
@@ -266,7 +269,7 @@ def _layer_declarations(
             continue
         for name, value in list(vars(module).items()):
             if name in effects and callable(value):
-                yield _declared(value)
+                yield name, _declared(value)
 
 
 def performed(qualified_name: str) -> tuple[Event, ...]:
@@ -392,3 +395,172 @@ def performs(builder: Callable[..., Event | list[Event]]) -> Callable[[F], F]:
         return func
 
     return decorate
+
+
+#: What a grant may authorize: an event class (with its subclasses) or an
+#: effect relation (the calls of the functions it names).
+Kind = type[Event] | spec.EffectRelation
+
+
+class Complement(Relation):
+    """The trusted calls that fall outside a set of authorized kinds.
+
+    A call is *inside* the kinds when an effect relation among them names its
+    function, or when it declares at least one event and every event it
+    declares is of a kind's class or a subclass of one. Every other call is
+    outside, including a call that declares no events and is not named: the
+    trace is closed-world, so an action no kind covers is not silently
+    allowed. Whether a call is inside depends only on its function's
+    declarations, never on its arguments, so the complement is itself a set
+    of functions, and ``outside(...).empty()`` is an ordinary ``empty``
+    contract over it.
+
+    ``outside(Email).empty()`` holds for a program whose every trusted call
+    sends email, by any tool that performs ``Email`` or a subclass of it. A
+    tool installed later is covered exactly when its events are.
+
+    >>> class Mail(Event):
+    ...     to: str
+    >>> class Newsletter(Mail): ...
+    >>> class Booking(Event):
+    ...     day: str
+    >>> import types
+    >>> errands = sys.modules["errands"] = types.ModuleType("errands")
+    >>> @performs(lambda to: Mail(to))
+    ... def send(to: str) -> None: ...
+    >>> @performs(lambda to: Newsletter(to))
+    ... def blast(to: str) -> None: ...
+    >>> @performs(lambda to, day: [Mail(to), Booking(day)])
+    ... def book_and_tell(to: str, day: str) -> None: ...
+    >>> def lookup(name: str) -> str: ...
+    >>> errands.send, errands.blast = send, blast
+    >>> errands.book_and_tell, errands.lookup = book_and_tell, lookup
+    >>> calls = ["errands.send", "errands.blast", "errands.book_and_tell",
+    ...          "errands.lookup"]
+    >>> [name for name in calls if outside(Mail).excludes(name)]
+    ['errands.book_and_tell', 'errands.lookup']
+    >>> [name for name in calls if outside(Mail, Booking).excludes(name)]
+    ['errands.lookup']
+    >>> del sys.modules["errands"]
+    """
+
+    #: A predicate over the complement may read no field: its calls share none.
+    fields: frozenset[str] = frozenset()
+
+    def __init__(self, kinds: tuple[Kind, ...]) -> None:
+        for kind in kinds:
+            if not (
+                isinstance(kind, spec.EffectRelation)
+                or (isinstance(kind, type) and issubclass(kind, Event))
+            ):
+                raise RelationError(
+                    f"a grant authorizes event classes and effect relations, "
+                    f"not {kind!r}"
+                )
+        if any(
+            (isinstance(kind, spec.EffectRelation) and not kind.names) or kind is Event
+            for kind in kinds
+        ):
+            # ``effect()`` covers every trusted call and ``Event`` every tool
+            # that declares events, now and later, so the grant would be
+            # (nearly) unbounded; a permit without ``within`` says so, and warns.
+            raise RelationError(
+                "effect() and Event cover every tool and cannot be grant kinds; "
+                "name the effects or event classes the grant authorizes"
+            )
+        self.kinds = kinds
+        self._effects = [
+            kind for kind in kinds if isinstance(kind, spec.EffectRelation)
+        ]
+        self._event_keys = frozenset(
+            _qualified(kind) for kind in kinds if isinstance(kind, type)
+        )
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Complement) and other.kinds == self.kinds
+
+    def __hash__(self) -> int:
+        return hash(self.kinds)
+
+    def describe(self) -> str:
+        names = [
+            kind.__name__ if isinstance(kind, type) else kind.describe()
+            for kind in self.kinds
+        ]
+        return f"calls outside {{{', '.join(names)}}}"
+
+    def tools_read(self) -> Mapping[str, str]:
+        return {}  # every tool but those named, so later ones too
+
+    def excludes(self, qualified_name: str) -> bool:
+        """Whether a call of the function ``module.function`` is outside."""
+
+        name = qualified_name.rpartition(".")[2]
+        if any(not effect.names or name in effect.names for effect in self._effects):
+            return False
+        events = performed(qualified_name)
+        return not events or any(
+            self._event_keys.isdisjoint(map(_qualified, type(event).__mro__))
+            for event in events
+        )
+
+    def check_names(self, signatures: Mapping[str, tuple[str, ...]]) -> None:
+        """Refuse an effect kind that names no trusted effect of the layer.
+
+        A misspelt effect would authorize nothing; say so rather than send
+        every request to a person without a reason.
+        """
+        for effect in self._effects:
+            effect.check_names(signatures)
+
+    def check_constraint(self, clause: str, contract: ContractSpec) -> None:
+        """Refuse a grant clause that reads the calls of a tool, not its events.
+
+        An authorized event class also authorizes tools installed later that
+        perform it. A clause over ``effect(f)`` selects calls by function, so
+        it would say nothing about those tools and the grant would approve
+        their calls whatever the arguments. A clause over ``effect()`` reads
+        every call, and one over the event class every tool that performs it,
+        so both still constrain a later tool. A clause over a fluent reads the
+        tools that update it, and a later tool need not. ``clause`` is the contract's
+        source text, for the message.
+
+        Checked only inside a proof, where the layer's effects are known.
+        """
+
+        if spec._EFFECT_SIGNATURES is None or not self._event_keys:
+            return
+        tools = spec.tools_read(contract)
+        performers = {
+            (name, kind.__name__)
+            for name, events in _layer_declarations(
+                spec._EFFECT_SIGNATURES, spec._CHECKED_FILES
+            )
+            if name in tools
+            for event in events
+            for kind in self.kinds
+            if isinstance(kind, type)
+            and _qualified(kind) in map(_qualified, type(event).__mro__)
+        }
+        if not performers:
+            return
+        name, kind_name = min(performers)
+        raise RelationError(
+            f"grant clause {clause} reads {tools[name]}, but 'within' "
+            f"authorizes the event class {kind_name}, which {name} performs. "
+            f"Another tool that performs {kind_name} would be authorized and "
+            f"not constrained by this clause. Write the contract over "
+            f"{kind_name} (such as {kind_name}.all(...)), or authorize "
+            f"effect({name}) in 'within' instead of {kind_name}."
+        )
+
+    def facts(self, ctx: Any) -> list[Any]:
+        if spec._EFFECT_SIGNATURES is not None:
+            self.check_names(spec._EFFECT_SIGNATURES)
+        return [fact for fact in ctx.facts if self.excludes(fact.qualified_name)]
+
+
+def outside(*kinds: Kind) -> Complement:
+    """The calls outside ``kinds``; ``outside(*kinds).empty()`` says there are none."""
+
+    return Complement(tuple(kinds))

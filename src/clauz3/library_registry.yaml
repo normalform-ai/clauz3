@@ -1,4 +1,5 @@
 sources:
+  - stdlib:auth
   - stdlib:db
   - stdlib:env
   - stdlib:filesystem

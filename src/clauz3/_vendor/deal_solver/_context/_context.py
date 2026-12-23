@@ -5,7 +5,7 @@ import typing
 import z3
 
 from .._ownership import Ownership
-from ._layer import ExceptionInfo, FactInfo, Layer, ReturnInfo
+from ._layer import BreakInfo, ExceptionInfo, FactInfo, LazyDomain, Layer, ReturnInfo
 from ._quantifier import Quantifier
 from ._scope import Scope
 from ._trace import Trace
@@ -35,11 +35,17 @@ class Context(typing.NamedTuple):
     # there are no other assumptions. Keep provenance for that fast path.
     pure_domains: Layer[BoolSort]
 
+    # Unicode domains whose truth in a model can be checked by decoding the
+    # model's strings (see ``_domains.lazy_domain_holds``). The theorem
+    # solves without them first and keeps a model only after that check.
+    lazy_domains: Layer[LazyDomain]
+
     # Expected are checks we do validate. For example, all `assert` statements.
     expected: Layer[BoolSort]
 
     exceptions: Layer[ExceptionInfo]    # all raised exceptions
     returns: Layer[ReturnInfo]          # all returned values
+    breaks: Layer[BreakInfo]            # breaks of the innermost loop body
     facts: Layer[FactInfo]              # trusted function invocations
     quantifiers: Layer[Quantifier]      # for-loop quantifier frames
 
@@ -65,9 +71,11 @@ class Context(typing.NamedTuple):
             frame=object(),
             given=Layer(),
             pure_domains=Layer(),
+            lazy_domains=Layer(),
             expected=Layer(),
             exceptions=Layer(),
             returns=Layer(),
+            breaks=Layer(),
             facts=Layer(),
             quantifiers=Layer(),
             trace=Trace(),
@@ -83,6 +91,7 @@ class Context(typing.NamedTuple):
         return or_expr(
             *[exc.cond.m_bool(ctx=self) for exc in self.exceptions],
             *[ret.cond.m_bool(ctx=self) for ret in self.returns],
+            *[brk.cond.m_bool(ctx=self) for brk in self.breaks],
             ctx=self,
         )
 
@@ -117,9 +126,11 @@ class Context(typing.NamedTuple):
             scope=self.scope.make_child(),
             given=self.given.make_child(),
             pure_domains=self.pure_domains.make_child(),
+            lazy_domains=self.lazy_domains.make_child(),
             expected=self.expected.make_child(),
             exceptions=self.exceptions.make_child(),
             returns=self.returns.make_child(),
+            breaks=self.breaks.make_child(),
             facts=self.facts.make_child(),
             quantifiers=self.quantifiers.make_child(),
         )

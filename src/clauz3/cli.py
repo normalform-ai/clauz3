@@ -6,19 +6,22 @@ import json
 import os
 import secrets
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from clauz3 import __version__, interp
 from clauz3 import decorators as decorators_mod
 from clauz3._vendor import deal_solver
+from clauz3.approvals.asker import ASKER_KINDS
 from clauz3.approvals.authority import ApprovalAuthorizationError, ApprovedLayer
 from clauz3.approvals.client import (
     APPROVAL_DECISION_TOKEN_ENV,
+    APPROVAL_EXPIRED_EXIT,
     APPROVAL_TOKEN_ENV,
     DEFAULT_APPROVAL_TIMEOUT,
+    ApprovalExpiredError,
     ApprovalServiceError,
     load_mock_config,
     serve_mock_approval_service,
@@ -26,6 +29,7 @@ from clauz3.approvals.client import (
 from clauz3.approvals.decisions import UnknownDecisionError
 from clauz3.approvals.policy import (
     ApprovalPolicyError,
+    approval_policy_from_dict,
     evaluate_policy,
     load_approval_policy,
 )
@@ -35,7 +39,7 @@ from clauz3.approvals.receipts import (
     ReceiptError,
     generate_keypair,
 )
-from clauz3.approvals.service import serve_approval_service
+from clauz3.approvals.rules import compile_program, parse_rules, read_fact_files
 from clauz3.config import ConfigError, configure_repo
 from clauz3.credentials import (
     CredentialError,
@@ -45,6 +49,7 @@ from clauz3.credentials import (
     set_credential,
     validate_credential_name,
 )
+from clauz3.diagnostics import proof as proof_diagnostics
 from clauz3.diagnostics.proof import ProofDeadlineExceeded
 from clauz3.libraries.discovery import (
     format_libraries,
@@ -65,6 +70,17 @@ from clauz3.runner import (
     RunProofError,
     discover_trusted_roots,
     run_source,
+)
+from clauz3.settings import (
+    Setting,
+    SettingError,
+    clear_setting,
+    declared_setting,
+    declared_settings,
+    library_statuses,
+    operator_domains,
+    project_setup_problems,
+    save_setting,
 )
 
 
@@ -130,6 +146,16 @@ def _build_parser() -> argparse.ArgumentParser:
             "--no-browser and saves no resumable session"
         ),
     )
+    start.add_argument(
+        "--bridge-outside-agent",
+        action="store_true",
+        help=(
+            "claude in a terminal: serve the MCP bridge (and the workers that run "
+            "approved programs) from clauz3 over loopback HTTP instead of as the "
+            "agent's own child, so a host can strip the agent's environment or "
+            "sandbox it without starving the trusted layers"
+        ),
+    )
     start.add_argument("--policy", type=Path, help="operator-authored approval policy")
     start.add_argument("--model", help="agent model name")
     start.add_argument("--prompt", help="initial agent prompt")
@@ -142,6 +168,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "--unrestricted",
         action="store_true",
         help="debug: enable native agent tools with normal permissions",
+    )
+    start.add_argument(
+        "--workspace-edit",
+        action="store_true",
+        help=(
+            "let the agent edit files inside the project with its own editor; "
+            "protected paths stay off limits and everything else still needs "
+            "a clauz3 proof (claude and pi; with --embedded, claude)"
+        ),
     )
     start.add_argument(
         "--skills-dir",
@@ -217,6 +252,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="allow providers whose native tools can bypass Clauz3 approval",
     )
     ui.add_argument(
+        "--workspace-edit",
+        action="store_true",
+        help=(
+            "start new conversations in workspace edit (the agent edits project "
+            "files with its own editor; protected paths blocked); each "
+            "conversation can still choose (claude and pi)"
+        ),
+    )
+    ui.add_argument(
         "--max-sessions",
         type=_positive_int,
         default=None,
@@ -257,6 +301,11 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_approver_key_fd(resume)
     resume.add_argument("--port", type=int, default=0)
     resume.add_argument("--prompt")
+    resume.add_argument(
+        "--bridge-outside-agent",
+        action="store_true",
+        help=("as for start; a session started with it always resumes with it"),
+    )
     resume.set_defaults(handler=_resume)
     login_url = subparsers.add_parser(
         "login-url",
@@ -396,7 +445,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--policy",
         type=Path,
         default=None,
-        help="JSON approval policy authored by the policy admin for auto-decisions",
+        help="approval policy (JSON or .rules) the policy admin authored",
     )
     _add_trusted_root_args(approval_service)
     _add_import_root_args(approval_service)
@@ -437,11 +486,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "--policy",
         required=True,
         type=Path,
-        help="JSON approval policy to evaluate",
+        help="approval policy to evaluate (JSON, or .rules)",
     )
     _add_trusted_root_args(policy_check)
     _add_import_root_args(policy_check)
     policy_check.add_argument("--target", default="main")
+    policy_check.add_argument(
+        "--asker",
+        choices=ASKER_KINDS,
+        default=None,
+        help="the host-attested asker kind, for rules that select on 'asker'",
+    )
     policy_check.add_argument(
         "--expect",
         choices=["auto_approved", "auto_rejected", "ask"],
@@ -449,6 +504,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="exit non-zero unless the decision matches this value",
     )
     policy_check.set_defaults(handler=_policy_check)
+
+    policy_compile = subparsers.add_parser(
+        "policy-compile",
+        help="check a .rules approval policy and print its ground JSON form",
+        description=(
+            "Parse a rule-language approval policy, ground its rules against "
+            "the facts it states or loads from fact files, and print the JSON "
+            "policy it compiles to, with the path and sha256 of each fact file "
+            "read. Nothing is proved and no trusted module is imported."
+        ),
+    )
+    policy_compile.add_argument("rules", type=Path, help="the .rules file")
+    policy_compile.set_defaults(handler=_policy_compile)
 
     install = subparsers.add_parser(
         "install",
@@ -593,7 +661,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     cred_list = credentials_sub.add_parser(
         "list",
-        help="list configured and library-declared credentials (never shows values)",
+        help=(
+            "list credentials and service connections, configured or "
+            "library-declared (never shows values)"
+        ),
     )
     cred_list.add_argument(
         "--json", action="store_true", help="output JSON status metadata"
@@ -606,6 +677,77 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     cred_unset.add_argument("name", help="credential name to remove")
     cred_unset.set_defaults(handler=_credentials_unset)
+
+    cred_connect = credentials_sub.add_parser(
+        "connect",
+        help="connect a service a visible library declares, in your browser",
+        description=(
+            "Grant a service a scope declared in its library's manifest. "
+            "Opens the provider's consent page (or Clauz3's token page) and "
+            "waits for you; the token is kept in Clauz3's credential store."
+        ),
+    )
+    cred_connect.add_argument("service", help="service name, such as monarch")
+    cred_connect.add_argument(
+        "--scope", required=True, help="scope name, such as read or write"
+    )
+    _add_trusted_root_args(cred_connect)
+    cred_connect.set_defaults(handler=_credentials_connect)
+
+    cred_revoke = credentials_sub.add_parser(
+        "revoke",
+        help="revoke a connected service's token and forget the connection",
+        description=(
+            "Revoke a service connection made with the connect effect or the "
+            "Libraries page. The token is revoked at the provider when its "
+            "library declares a revocation endpoint, then removed from the "
+            "keychain or Clauz3's token file."
+        ),
+    )
+    cred_revoke.add_argument("service", help="service name, such as monarch")
+    cred_revoke.set_defaults(handler=_credentials_revoke)
+    settings = subparsers.add_parser(
+        "settings",
+        help="list, set or clear the settings libraries declare",
+        description=(
+            "Settings are values a library's manifest declares, such as "
+            "web_search's CLAUZ3_SEARCH_URL. They are stored by the host in "
+            "credentials.json under $CLAUZ3_HOME (or ~/.local/share/clauz3), "
+            "never in a project, and read only by trusted library code. An "
+            "environment variable of the same name takes precedence over the "
+            "stored value, which takes precedence over the manifest default."
+        ),
+    )
+    settings_sub = settings.add_subparsers(dest="settings_command", required=True)
+    settings_list = settings_sub.add_parser(
+        "list",
+        help="show each setting's status (secret values are never shown)",
+    )
+    settings_list.add_argument(
+        "library",
+        nargs="?",
+        help="library name such as web_search (default: every installed library)",
+    )
+    settings_list.add_argument("--json", action="store_true", help="output JSON")
+    settings_list.set_defaults(handler=_settings_list)
+    settings_set = settings_sub.add_parser(
+        "set",
+        help="save a setting's value, read from a prompt or standard input",
+        description=(
+            "Save a value for a setting LIBRARY declares. The value is read "
+            "from a prompt (hidden for secrets) or from standard input, never "
+            "from the command line."
+        ),
+    )
+    settings_set.add_argument("library", help="library name such as web_search")
+    settings_set.add_argument("name", help="setting name such as CLAUZ3_SEARCH_URL")
+    settings_set.set_defaults(handler=_settings_set)
+    settings_unset = settings_sub.add_parser(
+        "unset", help="remove a stored value (the environment and default still apply)"
+    )
+    settings_unset.add_argument("library", help="library name such as web_search")
+    settings_unset.add_argument("name", help="setting name such as CLAUZ3_SEARCH_URL")
+    settings_unset.set_defaults(handler=_settings_unset)
     return parser
 
 
@@ -747,6 +889,8 @@ def _start(args: argparse.Namespace) -> int:
             ),
             show_qr=not getattr(args, "no_qr", False),
             embedded=getattr(args, "embedded", False),
+            workspace_edit=getattr(args, "workspace_edit", False),
+            bridge_outside_agent=getattr(args, "bridge_outside_agent", False),
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -763,6 +907,7 @@ def _resume(args: argparse.Namespace) -> int:
             port=args.port,
             prompt=args.prompt,
             approver_key_fd=args.approver_key_fd,
+            bridge_outside_agent=args.bridge_outside_agent,
         )
     except (StartError, OSError, ValueError, ApprovalPolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -827,6 +972,49 @@ def _login_url(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    try:
+        return _run_program(args)
+    finally:
+        _finish_pending_consent()
+
+
+def _finish_pending_consent() -> None:
+    """Hand consent a program stopped waiting for to whoever outlives the run.
+
+    Under the session bridge, the worker gives each unfinished flow to the
+    bridge on its private progress channel and exits at once; the bridge
+    keeps the callback open and stores the grant if the user finishes. Run
+    from a plain terminal, nothing outlives the process, so it says how to
+    finish connecting later instead of holding the terminal.
+    """
+    host = sys.modules.get("clauz3.auth.host")
+    if host is None or not host.has_pending():
+        return
+    consent = sys.modules["clauz3.auth.consent"]
+    if consent.inherited_callback() and proof_diagnostics.active():
+        handoffs, finished = host.hand_off_pending()
+        for handoff in handoffs:
+            proof_diagnostics.phase(proof_diagnostics.CONSENT_PENDING, handoff=handoff)
+        for service, outcome in finished:
+            print(f"clauz3: {service} consent: {outcome}", file=sys.stderr)
+        if handoffs:
+            print(
+                "clauz3: you can still finish consent in the browser; Clauz3 "
+                "will save access when you do",
+                file=sys.stderr,
+            )
+        return
+    for flow in host.take_pending():
+        flow.cancel()
+        print(
+            f"clauz3: {flow.spec.title} was not connected in time. Connect it on "
+            "the Libraries page, or run: clauz3 credentials connect "
+            f"{flow.spec.service} --scope {flow.scope}",
+            file=sys.stderr,
+        )
+
+
+def _run_program(args: argparse.Namespace) -> int:
     effects: list[interp.Effect] = []
     try:
         source, source_name, import_roots = _read_run_program(
@@ -836,6 +1024,10 @@ def _run(args: argparse.Namespace) -> int:
         trusted_roots = list(args.trusted_roots)
         if not trusted_roots:
             trusted_roots = discover_trusted_roots(import_roots=import_roots)
+        # connect and access_token resolve services only from these roots.
+        from clauz3.auth.host import trust_roots
+
+        trust_roots(trusted_roots)
         outcome = run_source(
             source,
             source_name=source_name,
@@ -849,8 +1041,8 @@ def _run(args: argparse.Namespace) -> int:
         )
     except ProofDeadlineExceeded as exc:
         print(
-            f"proof timeout: {exc}; approval was not requested "
-            "and the program did not execute.",
+            f"proof deadline: {exc}. This is a deadline, not a disproof; approval "
+            "was not requested and the program did not execute.",
             file=sys.stderr,
         )
         return 2
@@ -870,6 +1062,11 @@ def _run(args: argparse.Namespace) -> int:
         if exc.response.feedback:
             print(f"feedback: {exc.response.feedback}", file=sys.stderr)
         return 3
+    except ApprovalExpiredError as exc:
+        # Its own exit code: the session supervisor reports it as the
+        # approval_expired phase rather than as a refusal or a crash.
+        print(f"approval expired: {exc}", file=sys.stderr)
+        return APPROVAL_EXPIRED_EXIT
     except (
         ApprovalServiceError,
         LayoutError,
@@ -889,6 +1086,7 @@ def _run(args: argparse.Namespace) -> int:
         if effects:
             _print_effects(effects)
         print(f"runtime error: {exc}", file=sys.stderr)
+        _print_not_connected(exc)
         return 1
 
     _print_proofs(outcome.proofs)
@@ -898,6 +1096,21 @@ def _run(args: argparse.Namespace) -> int:
     print(f"executed: {args.target}")
     _print_effects(outcome.effects)
     return 0
+
+
+def _print_not_connected(exc: Exception) -> None:
+    """Report a missing service grant on the worker's private progress channel.
+
+    The UI offers a Connect card only from the run record this builds, never
+    from program output, which an approved program could forge. Only a
+    trusted layer that asked :func:`clauz3.auth.access_token` raises this, so
+    the module is loaded already whenever it applies.
+    """
+    host = sys.modules.get("clauz3.auth.host")
+    if host is not None and isinstance(exc, host.NotConnectedError):
+        proof_diagnostics.phase(
+            proof_diagnostics.NOT_CONNECTED, not_connected=exc.to_dict()
+        )
 
 
 def _positive_int(text: str) -> int:
@@ -983,8 +1196,14 @@ def _install(args: argparse.Namespace) -> int:
 def _libraries(args: argparse.Namespace) -> int:
     try:
         project = Path.cwd()
-        problems = library_problems(project, installed_domains(project))
-        records = library_records(project, " ".join(args.query), problems)
+        domains = installed_domains(project)
+        records = library_records(
+            project,
+            " ".join(args.query),
+            library_problems(project, domains),
+            fetch=True,
+            setup=project_setup_problems(project, domains),
+        )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1019,20 +1238,26 @@ def _config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_value(prompt: str, *, hidden: bool = True) -> str:
+    """A value from a prompt on a terminal, else all of standard input."""
+    if not sys.stdin.isatty():
+        return sys.stdin.read()
+    if not hidden:
+        return input(prompt)
+    # Imported lazily: a module-level import would pull getpass and termios
+    # into the CLI's cold-start stdlib closure, which must match the
+    # prover's (tests/test_layer_engine_bootstrap.py).
+    import getpass
+
+    return getpass.getpass(prompt)
+
+
 def _credentials_set(args: argparse.Namespace) -> int:
     try:
         validate_credential_name(args.name)
         value = args.value
         if value is None:
-            if sys.stdin.isatty():
-                # Imported lazily: a module-level import would pull getpass and
-                # termios into the CLI's cold-start stdlib closure, which must
-                # match the prover's (tests/test_layer_engine_bootstrap.py).
-                import getpass
-
-                value = getpass.getpass(f"Enter value for {args.name}: ")
-            else:
-                value = sys.stdin.read()
+            value = _read_value(f"Enter value for {args.name}: ")
         path = set_credential(args.name, value)
     except (CredentialError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -1045,24 +1270,36 @@ def _credentials_set(args: argparse.Namespace) -> int:
 
 
 def _credentials_list(args: argparse.Namespace) -> int:
+    # Imported here: the CLI's cold start must not load the auth host.
+    from clauz3.auth.host import connections
+
     try:
         records = library_records(Path.cwd())
+        manifests = [m for record in records for m in record.get("manifests", [])]
         declared = [
-            cred
-            for record in records
-            for manifest in record.get("manifests", [])
-            for step in manifest.get("requirements", {}).get("setup", [])
-            for cred in step.get("credentials", [])
+            setting.name
+            for manifest in manifests
+            for setting in declared_settings(manifest)
+            if setting.secret
         ]
         statuses = credential_statuses(declared)
+        services = connections(manifests)
     except (CredentialError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(statuses, indent=2))
+        print(json.dumps({**statuses, "connections": services}, indent=2))
         return 0
+    for service, connection in services.items():
+        granted = ", ".join(connection["granted"])
+        print(
+            f"{service}: connected ({granted}; {connection['backend']})"
+            if connection["connected"]
+            else f"{service}: not connected"
+        )
     if not statuses:
-        print(f"no credentials configured ({credentials_path()})")
+        if not services:
+            print(f"no credentials configured ({credentials_path()})")
         return 0
     for name, info in statuses.items():
         if info["configured"]:
@@ -1072,6 +1309,108 @@ def _credentials_list(args: argparse.Namespace) -> int:
         else:
             state = "not configured"
         print(f"{name}: {state}")
+    return 0
+
+
+def _setting_manifests(project: Path) -> dict[str, dict[str, Any]]:
+    """Every known library's manifest by name; an installed copy wins."""
+    result: dict[str, dict[str, Any]] = {}
+    for record in sorted(library_records(project), key=lambda r: r["installed"]):
+        for manifest in record["manifests"]:
+            result[manifest["name"]] = manifest
+    return result
+
+
+def _settings_list(args: argparse.Namespace) -> int:
+    try:
+        project = Path.cwd()
+        manifests = _setting_manifests(project)
+        installed = operator_domains(project).keys() & manifests.keys()
+        if args.library:
+            _require_installed(args.library, installed)
+            chosen = [args.library]
+        else:
+            chosen = sorted(installed)
+        statuses = library_statuses(
+            {name: manifests[name] for name in chosen}, manifests.values()
+        )
+    except (CredentialError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(statuses, indent=2))
+        return 0
+    if not statuses:
+        print("no installed library declares settings")
+        return 0
+    for library, entries in statuses.items():
+        print(library)
+        for status in entries:
+            kind = ", ".join(
+                [
+                    *(["secret"] if status["secret"] else []),
+                    "required" if status["required"] else "optional",
+                ]
+            )
+            state: str = status["state"]
+            if state == "set":
+                shown = f" = {status['value']}" if "value" in status else ""
+                state = f"set ({status['source']}){shown}"
+            print(f"  {status['name']} [{kind}]: {state}")
+            print(f"    {status['description']}")
+            if problem := status.get("problem"):
+                print(f"    {problem}")
+    return 0
+
+
+def _require_installed(library: str, installed: Collection[str]) -> None:
+    if library not in installed:
+        raise SettingError(
+            f"library {library} is not installed in this project "
+            f"(installed: {', '.join(sorted(installed)) or 'none'})"
+        )
+
+
+def _declared_setting(library: str, name: str) -> Setting:
+    project = Path.cwd()
+    manifests = _setting_manifests(project)
+    _require_installed(library, operator_domains(project).keys() & manifests.keys())
+    return declared_setting(manifests, library, name)
+
+
+def _settings_set(args: argparse.Namespace) -> int:
+    try:
+        setting = _declared_setting(args.library, args.name)
+        hint = " (hidden)" if setting.secret else ""
+        value = _read_value(f"Value for {setting.name}{hint}: ", hidden=setting.secret)
+        save_setting(setting, value)
+    except (CredentialError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (EOFError, KeyboardInterrupt):
+        print("\ncancelled", file=sys.stderr)
+        return 130
+    print(f"saved {args.library} setting {setting.name}")
+    if os.environ.get(setting.name, "").strip():
+        print(
+            f"note: {setting.name} is also set in the environment, which "
+            "takes precedence over the saved value"
+        )
+    return 0
+
+
+def _settings_unset(args: argparse.Namespace) -> int:
+    try:
+        setting = _declared_setting(args.library, args.name)
+        removed = clear_setting(setting)
+    except (CredentialError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"removed {args.library} setting {setting.name}"
+        if removed
+        else f"{args.library} setting {setting.name} was not stored"
+    )
     return 0
 
 
@@ -1085,6 +1424,57 @@ def _credentials_unset(args: argparse.Namespace) -> int:
         print(f"removed credential {args.name}")
     else:
         print(f"credential {args.name} was not stored")
+    return 0
+
+
+def _credentials_connect(args: argparse.Namespace) -> int:
+    from clauz3.auth.host import connect
+    from clauz3.auth.oauth import OAuthError
+    from clauz3.auth.spec import AuthError, installed_specs, specs_for
+    from clauz3.auth.store import StoreError
+
+    try:
+        # Installed libraries, or the trusted roots named explicitly; never
+        # the project's own cz3tools, which the agent can write.
+        specs = (
+            specs_for(args.trusted_roots)
+            if args.trusted_roots
+            else installed_specs(Path.cwd())
+        )
+        if args.service not in specs:
+            raise AuthError(
+                f"no installed library declares the service {args.service!r}; "
+                "install it with clauz3 install, or name its --trusted-root"
+            )
+        status = connect(specs[args.service], args.scope)
+    except (AuthError, OAuthError, StoreError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"{args.service}: {status}")
+    return 0 if status == "connected" else 1
+
+
+def _credentials_revoke(args: argparse.Namespace) -> int:
+    from clauz3.auth.host import revoke
+    from clauz3.auth.oauth import OAuthError
+    from clauz3.auth.store import StoreError
+
+    try:
+        result = revoke(args.service)
+    except (OAuthError, StoreError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not result.removed:
+        print(f"{args.service} was not connected")
+        return 0
+    print(f"revoked {args.service}")
+    if result.provider_error is not None:
+        print(
+            f"warning: the provider did not confirm revocation "
+            f"({result.provider_error}); revoke access in its own settings too",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
@@ -1148,6 +1538,10 @@ def _approval_service(args: argparse.Namespace) -> int:
         decision_token = (
             None if auth_token is None else _resolve_decision_token(auth_token)
         )
+        # Imported here: FastAPI is slow to import, and every proof worker
+        # imports this module.
+        from clauz3.approvals.service import serve_approval_service
+
         serve_approval_service(
             host=args.host,
             port=args.port,
@@ -1202,6 +1596,7 @@ def _policy_check(args: argparse.Namespace) -> int:
             "target": args.target,
             "trusted_roots": [str(path) for path in trusted_roots],
             "import_roots": [str(path) for path in import_roots],
+            **({"asker": {"kind": args.asker}} if args.asker else {}),
         }
         decision = evaluate_policy(
             policy, request, authorized_layers=(authorized_layer,)
@@ -1219,6 +1614,40 @@ def _policy_check(args: argparse.Namespace) -> int:
     if args.expect is not None and label != args.expect:
         print(f"error: expected {args.expect}, got {label}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _policy_compile(args: argparse.Namespace) -> int:
+    if not args.rules.is_file():
+        print(f"error: rules not found: {args.rules}", file=sys.stderr)
+        return 2
+    try:
+        program = parse_rules(args.rules.read_text())
+        loaded = read_fact_files(program, args.rules.parent)
+        compiled = compile_program(program, loaded)
+        # Check the output exactly as policy-check and the service would load it.
+        policy = approval_policy_from_dict(compiled)
+    except ApprovalPolicyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for facts in loaded:
+        if not facts.rows:
+            print(
+                f"warning: facts {facts.source.relation} from "
+                f"{facts.source.path!r} has no rows",
+                file=sys.stderr,
+            )
+    for warning in policy.warnings():
+        print(f"warning: {warning}", file=sys.stderr)
+    kept = {rule.name.split("[")[0] for rule in policy.rules}
+    for rule in program.decisions:
+        if rule.name not in kept:
+            print(
+                f"warning: {rule.decision} {rule.name} has no solutions and "
+                "compiles to nothing",
+                file=sys.stderr,
+            )
+    print(json.dumps(compiled, indent=2))
     return 0
 
 

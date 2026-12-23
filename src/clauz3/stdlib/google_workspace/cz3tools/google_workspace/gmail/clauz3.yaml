@@ -29,10 +29,12 @@ requirements:
     - search_messages
     - create_draft
     - send_email
-  - id: email-backend
-    kind: configuration
-    title: Use the gog backend for Gmail drafts
-    description: Draft creation requires gog; the legacy pa backend supports sending only.
-    instructions: Leave CLAUZ3_EMAIL_BACKEND unset to use gog, or set it to gog explicitly.
-      If you intentionally use the legacy pa backend, install and configure pa separately.
-      It does not support create_draft and never substitutes a send.
+settings:
+- name: CLAUZ3_EMAIL_BACKEND
+  description: CLI that sends email, gog (the default, also needed for drafts) or the
+    legacy pa, which can only send and must be installed and configured separately.
+  documentation: https://gogcli.sh/quickstart.html
+  default: gog
+  choices:
+  - gog
+  - pa

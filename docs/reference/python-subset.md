@@ -385,6 +385,13 @@ Inside functions, the current evaluator supports:
   items. A name it does bind is not readable after the loop. Loops over literal
   sequences and `range(N)` are unrolled; these restrictions do not apply when
   they run outside a quantified loop body.
+- `break` inside a loop over a trusted query result that is not nested in
+  another loop. The loop then runs up to its first breaking iteration. An
+  effect whose condition implies the break is counted at most once, exactly.
+  A lower bound (`>=`, `>`) on a `count()` or `sum()` over the loop's other
+  effects is refused. `break` in an unrolled loop (a literal sequence or
+  `range(N)`) or in a nested loop is refused. See
+  [Stopping early with `break`](../explanation/symbolic-iteration.md#stopping-early-with-break).
 - `raise SomeException`
 - nested function definitions
 - `import`, `from ... import ...`, `global`, and `pass` as no-ops
@@ -438,6 +445,8 @@ Unsupported statements include:
 
 - `while`
 - `for` loop shapes other than the supported bounded/query forms above
+- `continue`, `return` inside a `for` loop, `for`/`else`, and `break` outside
+  the shape described above
 - `with`
 - `try` / `except` / `finally`
 - `async` / `await`
@@ -501,6 +510,25 @@ each character is at most U+10FFFF. The prover applies these constraints to
 external symbolic values, including nested strings; it does not narrow the
 runtime string domain. Custom solver models must use the shared string
 constructors rather than native Z3 `StringSort`/`StringVal` values.
+
+The domains of fresh trusted strings, bare rows and query results are
+checked **lazily**. Each obligation is first solved without them. An
+`unsat` answer then holds with them too, because they only add assumptions.
+A `sat` model is reported as a counterexample only after the prover decodes
+every string those domains bound and finds each code point at most
+U+10FFFF, which is exactly what the domains state. Any other outcome
+(`unknown`, an invalid code point, a query result of more than 1,000 rows)
+falls back to the complete check, so no conclusion depends on the shortcut.
+The relaxed check runs for at most 2 s, so an obligation it cannot decide
+can now take up to 2 s longer than the solver timeout before falling back.
+Only domains that reach the assumptions unchanged are lazy: one added under
+a branch or inside a loop body is rewritten on the way and stays in every
+check.
+The vacuity check uses the same rule: a model of the other assumptions
+whose strings decode as valid Unicode shows they are satisfiable. Z3 can
+take a long time to satisfy a domain quantifier, and Z3 5.x markedly so
+over a row field an `ensures` fixes to a literal, while most models never
+need it.
 
 When Z3 cannot decide an obligation involving nested sequences, the prover
 also searches for a small concrete counterexample under the original
@@ -1110,8 +1138,16 @@ effect guarded by the arm it ruled out would be proved unreachable while the
 runtime still takes it.
 
 Supported trusted return values are `bool`, `int`, `float`, `str`, the generic
-containers `ann2type` understands, concrete `list[SomeRow]`, and generic
-`list[T]` when a `clauz3.Row` schema argument is passed at the call site. Any
+containers `ann2type` understands, a bare `SomeRow`, concrete `list[SomeRow]`,
+and generic `list[T]` when a `clauz3.Row` schema argument is passed at the call
+site. A bare row return is a fresh row of the schema's datatype, every field
+ranging over its domain until the function's `ensures` constrain it (for
+example `@clauz3.ensures(lambda data, k, result: result.kind == "released")`);
+inside a loop it is a function of the iteration indices, so iterations may
+return different rows. A `Row` declared with `sealed=True` may be constructed
+only by trusted code: the prover and the interpreter refuse `Released(...)` in
+a program, so its values come only from trusted returns. A trusted parameter
+annotated with a Row schema accepts only a row of exactly that schema. Any
 other return annotation, and a missing one, is refused with `UnsupportedError`
 rather than guessed at, so a trusted function must annotate its return type.
 

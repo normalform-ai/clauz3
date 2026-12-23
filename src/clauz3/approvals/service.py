@@ -3,11 +3,12 @@
 import asyncio
 import hmac
 import json
+import math
 import secrets
 import socket
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from hashlib import sha256
 from html import escape
@@ -22,6 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import Scope
 
+from clauz3.approvals.asker import asker_from_dict, describe_asker
 from clauz3.approvals.authority import (
     ApprovalAuthorizationError,
     ApprovedLayer,
@@ -29,6 +31,7 @@ from clauz3.approvals.authority import (
 )
 from clauz3.approvals.client import (
     APPROVAL_DECISION_TOKEN_ENV,
+    APPROVAL_EXPIRED,
     APPROVAL_SERVICE_ENV,
     APPROVAL_TOKEN_ENV,
     ApprovalServiceError,
@@ -62,7 +65,9 @@ from clauz3.approvals.login_links import (
 )
 from clauz3.approvals.policy import (
     ApprovalPolicy,
+    ApprovalPolicyError,
     auto_approval_response,
+    check_policy_unchanged,
     evaluate_policy,
 )
 from clauz3.approvals.profiles.store import ProfileStore
@@ -209,6 +214,7 @@ def create_approval_app(
             "markdown.js",
             "tool-cards.js",
             "run-status.js",
+            "workspace-edit.js",
             "copy.js",
             "menus.js",
             "history.js",
@@ -229,7 +235,12 @@ def create_approval_app(
 
     @app.get("/ui/approval-assets/{name}")
     def approval_asset(name: str) -> Response:
-        if name not in {"profile.js", "profile.css", "guarantees.js"}:
+        if name not in {
+            "profile.js",
+            "profile.css",
+            "guarantees.js",
+            "approval-wait.js",
+        }:
             raise HTTPException(404)
         return Response(
             (APPROVAL_WEB / name).read_text(),
@@ -341,6 +352,30 @@ def create_approval_app(
     # started; automatic rejections still apply.
     approvals_paused = False
     workspace_generation = 0
+    # Who asked for the current turn, as the session host attests it with its
+    # approver credential (POST /api/asker); stamped on each new request.
+    current_asker: dict[str, str] | None = None
+    # Bumped by every POST /api/asker. A request snapshots the asker and this
+    # generation before verification and fails with 409 if the host changed
+    # the asker meanwhile, so work is never attributed to a later turn.
+    asker_generation = 0
+
+    def _mark_shown(request_ids: Iterable[str]) -> None:
+        """Note the first time an approval page showed each undecided request.
+
+        Called with ``condition`` held, for the cards a page puts on screen,
+        so an expired request can say whether anyone could have seen it.
+        """
+        now = time.time()
+        for request_id in request_ids:
+            record = records[request_id]
+            if "approval" in record or "expired_at" in record:
+                continue
+            if "first_shown_at" in record:
+                continue
+            record["first_shown_at"] = now
+            if profile is not None and record.get("history_id"):
+                profile.shown(str(record["history_id"]), now)
 
     def _list_requests_internal() -> list[dict[str, object]]:
         with condition:
@@ -429,6 +464,7 @@ def create_approval_app(
         def activate_workspace(project: Path, reset: bool) -> dict[str, str]:
             nonlocal profile, policy, workspace_project
             nonlocal authorized_layers, auth_token, workspace_generation
+            nonlocal current_asker, asker_generation
             next_policy = initial_policy if project == initial_project else None
             next_profile = (
                 None if next_policy else ProfileStore(profile_path, project=project)
@@ -440,6 +476,9 @@ def create_approval_app(
                     ).clear()
                 workspace_generation += 1
                 auth_token = secrets.token_urlsafe(32)
+                # A new project starts unattested, like its records and tokens.
+                current_asker = None
+                asker_generation += 1
                 profile, policy = next_profile, next_policy
                 workspace_project = project
                 authorized_layers = ()
@@ -603,7 +642,51 @@ def create_approval_app(
 
             return HTMLResponse(render_workspace())
         with condition:
+            _mark_shown(order)
             return HTMLResponse(_render_index(records=records, order=order))
+
+    @app.post("/api/asker")
+    def set_asker(
+        payload: dict[str, object],
+        request: Request,
+        authorization: str | None = Header(default=None),
+        origin: str | None = Header(default=None),
+        session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
+    ) -> dict[str, object]:
+        """The session host attests who asked for the work that follows.
+
+        Only the approver credential may set it: the agent holds only the
+        submission token, so neither it nor its programs can claim an asker.
+        ``{"asker": null}`` clears it.
+        """
+        nonlocal current_asker, asker_generation
+        _check_origin(origin, request)
+        if decision_token is None:
+            # In the shared-token configuration the agent's submission token
+            # is also the approver credential, so it could claim any asker.
+            raise HTTPException(
+                status_code=403,
+                detail="setting the asker requires a distinct decision_token",
+            )
+        _check_approver(authorization, session, request.scope)
+        # The key is required: a missing or misspelled one must not clear
+        # attribution silently.
+        if set(payload) != {"asker"}:
+            raise HTTPException(
+                status_code=400, detail='body must be {"asker": <asker or null>}'
+            )
+        raw = payload["asker"]
+        try:
+            asker = None if raw is None else asker_from_dict(raw).record()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with condition:
+            # Only a change moves the generation: a host re-asserting the
+            # same asker (before each run) must not fail requests in flight.
+            if asker != current_asker:
+                current_asker = asker
+                asker_generation += 1
+        return {"asker": asker}
 
     @app.post("/requests")
     @app.post("/api/requests")
@@ -616,7 +699,18 @@ def create_approval_app(
         _check_origin(origin, request)
         with condition:
             _check_auth(authorization)
+            if policy is not None:
+                # Never decide against a policy or fact file that changed on
+                # disk after it was loaded: refuse until the service restarts.
+                try:
+                    check_policy_unchanged(policy)
+                except ApprovalPolicyError as exc:
+                    raise HTTPException(
+                        status_code=503, detail=f"approval policy: {exc}"
+                    ) from exc
             generation = workspace_generation
+            request_asker = current_asker
+            request_asker_generation = asker_generation
             request_profile = profile
             request_policy = policy
             request_layers = authorized_layers
@@ -681,7 +775,16 @@ def create_approval_app(
         with condition:
             if generation != workspace_generation:
                 raise HTTPException(409, "Workspace changed during verification")
+            if request_asker_generation != asker_generation:
+                raise HTTPException(409, "Asker changed during verification")
             previous = records.get(request_id)
+            other_asker = (
+                previous is not None and previous.get("asker") != request_asker
+            )
+            if other_asker and previous is not None and not previous.get("approval"):
+                # A pending request belongs to the turn that asked for it: it
+                # never moves to a later asker or re-runs policy as them.
+                raise HTTPException(409, "request ID already belongs to another asker")
             if profile is not None and previous is not None:
                 fields = (
                     "program",
@@ -706,6 +809,12 @@ def create_approval_app(
                     raise HTTPException(
                         409, "verification context changed for a pending request"
                     )
+            if other_asker:
+                # Request IDs are program hashes, so another asker running the
+                # same program reuses a decided request's ID. That is their own
+                # new submission: nothing of the earlier decision carries over,
+                # and policy and remembered rules are consulted as them.
+                previous = None
             previous_approval = (
                 previous.get("approval") if previous is not None else None
             )
@@ -715,15 +824,33 @@ def create_approval_app(
                 "request_id": request_id,
                 "status": "pending",
             }
-            # Decision state belongs to the service, never to the submitter.
+            # Decision state belongs to the service, never to the submitter,
+            # and so does the asker: only the host attests it.
             record.pop("approval", None)
             record.pop("auto_decision", None)
+            record.pop("asker", None)
+            # So is the timing of the wait and of what the approver saw. A
+            # second waiter for a request still waiting shares its card, so
+            # when it was first shown carries over; after an expiry the new
+            # wait must be shown afresh.
+            for field in _WAIT_FIELDS:
+                record.pop(field, None)
+            if (
+                previous is not None
+                and "approval" not in previous
+                and "expired_at" not in previous
+                and "first_shown_at" in previous
+            ):
+                record["first_shown_at"] = previous["first_shown_at"]
+            if request_asker is not None:
+                record["asker"] = dict(request_asker)
             record.pop("library_mock_declarations", None)
             if declarations is not None:
                 record["library_mock_declarations"] = declarations
             record.pop("contract_documentation", None)
             record.pop("contract_descriptions", None)
             record.pop("contract_identities", None)
+            record.pop("contract_scopes", None)
             record.pop("domain_notices", None)
             record.pop("domain_notices_unverified", None)
             record.pop("domain_notices_submitted", None)
@@ -747,6 +874,7 @@ def create_approval_app(
                     "contract_documentation",
                     "contract_descriptions",
                     "contract_identities",
+                    "contract_scopes",
                 ):
                     record[field] = presentation.get(field, {})
             for field in (
@@ -813,12 +941,18 @@ def create_approval_app(
                             request_id=request_id,
                             request_payload=record,
                             decision=decision.decision,
+                            asker=request_asker,
                         )
                     record["approval"] = auto_approval
                     record["status"] = _status_for_decision(auto_approval)
                     record["auto_decision"] = {
                         "rule": decision.rule,
                         "reason": decision.reason,
+                        # The files the policy was grounded against.
+                        "policy_sources": [
+                            {"path": str(path), "sha256": digest}
+                            for path, digest in policy.sources
+                        ],
                     }
             if profile is not None and basis is not None and "approval" not in record:
                 rule = profile.match(str(basis["signature"]))
@@ -865,6 +999,22 @@ def create_approval_app(
                 if max_wait_seconds is None
                 else time.monotonic() + max_wait_seconds
             )
+            # This wait's own wall-clock expiry, for the card's countdown. A
+            # later submission of the same request extends it; only the
+            # waiter whose expiry is still the record's marks it expired.
+            expires_at: float | None = None
+            if max_wait_seconds is not None and "approval" not in records[request_id]:
+                waiting = records[request_id]
+                expires_at = time.time() + max_wait_seconds
+                waiting["expires_at"] = expires_at
+                if profile is not None and waiting.get("history_id"):
+                    # A resubmission reuses the history row: it is waiting
+                    # again, and was shown only if its card carried over.
+                    shown_at = waiting.get("first_shown_at")
+                    profile.rewait(
+                        str(waiting["history_id"]),
+                        float(shown_at) if isinstance(shown_at, (int, float)) else None,
+                    )
             while True:
                 if generation != workspace_generation:
                     raise HTTPException(409, "Workspace changed; request cancelled")
@@ -876,6 +1026,12 @@ def create_approval_app(
                         status_code=409,
                         detail="request superseded by a different authorized layer",
                     )
+                if records[request_id].get("asker") != request_asker:
+                    # Another asker's fresh submission of the same program
+                    # replaced this one: its decision is not this request's.
+                    raise HTTPException(
+                        status_code=409, detail="request superseded by another asker"
+                    )
                 approval = (record if profile is not None else records[request_id]).get(
                     "approval"
                 )
@@ -883,9 +1039,20 @@ def create_approval_app(
                     return dict(cast(dict[str, object], approval))
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
+                    expired, now = records[request_id], time.time()
+                    if expired.get("expires_at") == expires_at:
+                        expired["expired_at"] = now
+                        if profile is not None and expired.get("history_id"):
+                            profile.expired(str(expired["history_id"]), now)
                     raise HTTPException(
                         status_code=503,
-                        detail="approval timed out awaiting a human decision",
+                        detail={
+                            "error": APPROVAL_EXPIRED,
+                            "message": "approval timed out awaiting a human decision",
+                            "waited_seconds": max_wait_seconds,
+                            # None when no approval page ever showed the card.
+                            "shown_at": expired.get("first_shown_at"),
+                        },
                     )
                 condition.wait(timeout=remaining)
 
@@ -940,10 +1107,21 @@ def create_approval_app(
     def index_rows(
         request: Request,
         session: str | None = Cookie(default=None, alias=APPROVER_SESSION_COOKIE),
+        shown: str = "",
     ) -> HTMLResponse:
+        """Every card; ``shown`` lists the requests the polling page displays.
+
+        Pages poll for all cards but display only some (a request's own page,
+        the workspace's current conversation, the list's selected tab), so
+        each says which cards it has on screen rather than counting as having
+        shown them all.
+        """
         if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         with condition:
+            _mark_shown(
+                request_id for request_id in shown.split(",") if request_id in records
+            )
             return HTMLResponse(_render_rows(records=records, order=order))
 
     @app.get("/ui/requests/{request_id}", response_class=HTMLResponse)
@@ -955,13 +1133,10 @@ def create_approval_app(
         if not _is_approver(None, session, request.scope):
             return _approver_login_required()
         with condition:
-            try:
-                record = dict(records[request_id])
-            except KeyError as exc:
-                raise HTTPException(
-                    status_code=404,
-                    detail="request not found",
-                ) from exc
+            if request_id not in records:
+                raise HTTPException(status_code=404, detail="request not found")
+            _mark_shown([request_id])
+            record = dict(records[request_id])
         return HTMLResponse(_render_request(record))
 
     return app
@@ -1146,11 +1321,15 @@ def _decision_receipt(
     key = signing_key()
     if key is None:
         return f"local-{request_id}"
+    # The stored record's asker was set by the service (create_request drops
+    # any submitted one), so it is the attested asker.
+    asker = record.get("asker")
     return sign_approval_receipt(
         signing_key_b64=key,
         request_id=request_id,
         request_payload=record,
         decision=decision,
+        asker=asker if isinstance(asker, Mapping) else None,
     )
 
 
@@ -1227,11 +1406,13 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
       </div>
       <a class="request-link" href="/ui/requests/{escape(request_id)}">
         {escape(request_id)}</a>
+      {_render_asker(record.get("asker"))}
       <h3>Verified limits</h3><ul class="contract-list">{guarantees}</ul>
       {_render_notices(record)}
       {_render_mock_declarations(record.get("library_mock_declarations"))}
       {_render_coverage(record.get("coverage"))}
       {_render_auto_decision(record.get("auto_decision"))}
+      {_render_wait(record, approval)}
       {_render_approval_block(approval=approval)}
       {_render_paused(record, approval)}{_render_remember(record, approval)}
       <details data-panel="source"><summary>Program source</summary>
@@ -1243,6 +1424,13 @@ def _render_card(record: Mapping[str, object], *, single: bool = False) -> str:
         <pre>{escape(dumps(dict(record), indent=2, sort_keys=True))}</pre></details>
     </article>
     """
+
+
+def _render_asker(value: object) -> str:
+    """The host-attested asker, when the host set one."""
+    if not isinstance(value, Mapping):
+        return ""
+    return f'<p class="asker">Asked by {escape(describe_asker(value))}</p>'
 
 
 def _render_mock_declarations(value: object) -> str:
@@ -1329,6 +1517,42 @@ def _render_auto_decision(value: object) -> str:
     )
 
 
+#: Service-owned timing of a request's wait; never taken from a submission.
+_WAIT_FIELDS = ("expires_at", "expired_at", "first_shown_at")
+
+
+def _time_left(seconds: float) -> str:
+    """Remaining wait as the card shows it (the page script keeps it current).
+
+    >>> _time_left(299.2), _time_left(61), _time_left(59.5), _time_left(0.4)
+    ('5 min', '2 min', '60 s', '1 s')
+    """
+    if seconds > 60:
+        return f"{math.ceil(seconds / 60)} min"
+    return f"{max(1, math.ceil(seconds))} s"
+
+
+def _render_wait(record: Mapping[str, object], approval: Mapping[str, object]) -> str:
+    """How long an undecided request still waits, or that its wait ran out."""
+    if approval:
+        return ""
+    if record.get("expired_at") is not None:
+        return (
+            '<p class="request-wait expired">Nobody decided in time; this '
+            "request has expired and nothing ran.</p>"
+        )
+    expires_at = record.get("expires_at")
+    if not isinstance(expires_at, (int, float)):
+        return ""
+    left = expires_at - time.time()
+    if left <= 0:
+        return '<p class="request-wait expired">Approval time has run out.</p>'
+    return (
+        f'<p class="request-wait" data-expires-at="{expires_at:.3f}">'
+        f"Waiting for a decision: {_time_left(left)} left</p>"
+    )
+
+
 def _render_approval_block(
     *,
     approval: Mapping[str, object],
@@ -1386,18 +1610,6 @@ def _page(title: str, body: str) -> str:
       border-bottom: 1px solid #d5d7db;
       margin-bottom: 1.5rem;
     }}
-    section {{
-      margin: 1.5rem 0;
-    }}
-    table {{
-      border-collapse: collapse;
-      width: 100%;
-    }}
-    th, td {{
-      border-bottom: 1px solid #e5e7eb;
-      padding: 0.5rem;
-      text-align: left;
-    }}
     textarea, pre {{
       background: #f7f8fa;
       border: 1px solid #d5d7db;
@@ -1426,7 +1638,7 @@ def _page(title: str, body: str) -> str:
     .approve {{
       font-weight: 700;
     }}
-    .empty, .pending {{
+    .empty {{
       color: #6b7280;
     }}
     ul.coverage {{
@@ -1454,11 +1666,6 @@ def _page(title: str, body: str) -> str:
       margin: 0.3rem 0;
       padding: 0.35rem 0.6rem;
     }}
-    .badge {{
-      border-radius: 999px;
-      font-size: 0.8rem;
-      padding: 0.1rem 0.55rem;
-    }}
     .cov-covered {{
       background: #f2fbf4;
       border-left-color: #1a7f37;
@@ -1479,6 +1686,7 @@ def _page(title: str, body: str) -> str:
     <p>Review what the agent wants to do, then approve or reject.</p>
   </header>
   {body}
+  <script src="/ui/approval-assets/approval-wait.js" defer></script>
 </body>
 </html>
 """

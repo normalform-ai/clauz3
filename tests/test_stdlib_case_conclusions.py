@@ -24,6 +24,13 @@ LIBRARIES = sorted(path.parent.parent.name for path in STDLIB.glob("*/tests/case
 
 #: Why each ``_fail`` case fails, by library and case name.
 FAILS_BY: dict[str, dict[str, str]] = {
+    "auth": {
+        "connections_at_most_fail": "guarantee",
+        "connects_only_to_fail": "guarantee",
+        "grants_only_fail": "guarantee",
+        "no_connections_fail": "guarantee",
+        "scope_only_fail": "guarantee",
+    },
     "db": {
         "insert_limit_fail": "guarantee",
         "no_db_reads_fail": "guarantee",
@@ -150,6 +157,27 @@ FAILS_BY: dict[str, dict[str, str]] = {
         "runs_at_most_fail": "guarantee",
     },
     "google_workspace": {
+        "docs_created_at_most_fail": "guarantee",
+        "docs_created_at_most_loop_fail": "guarantee",
+        "docs_empty_append_fail": "assertion",  # nothing to append
+        "docs_empty_find_fail": "assertion",  # nothing to find
+        "docs_empty_title_fail": "assertion",  # empty title
+        "docs_no_text_contains_fail": "guarantee",
+        "docs_no_text_contains_replace_fail": "guarantee",
+        "docs_no_edits_fail": "guarantee",
+        "docs_only_edit_docs_fail": "guarantee",
+        "docs_only_new_docs_branch_fail": "guarantee",
+        "docs_only_new_docs_fail": "guarantee",
+        "docs_only_new_docs_helper_fail": "guarantee",
+        "docs_only_new_docs_replace_fail": "guarantee",
+        "docs_only_read_docs_fail": "guarantee",
+        "docs_only_titles_fail": "guarantee",
+        "docs_option_doc_id_fail": "assertion",  # document ID starts with '-'
+        "docs_padded_title_fail": "assertion",  # gog would trim the title
+        "docs_read_only_append_fail": "guarantee",
+        "docs_read_only_create_fail": "guarantee",
+        "docs_reads_at_most_fail": "guarantee",
+        "docs_titles_start_with_fail": "guarantee",
         "draft_body_fail": "guarantee",
         "draft_count_fail": "guarantee",
         "draft_invalid_recipient_fail": "assertion",  # recipient is not an address

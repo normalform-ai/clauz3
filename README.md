@@ -59,19 +59,59 @@ Want to try it first? The browser-first quickstarts walk through
 [real file work](docs/quickstarts/real-files.md), with prompts, approval checks,
 expected results, and terminal alternatives.
 
-A run, end to end. The user asks for a bill to be paid (capped); the agent
-writes a small program that looks up the outstanding balance and pays
-`min(balance, $500)`; ClauZ3 proves the spend stays under the cap on *every*
-branch and that only the named account is touched; the user approves the
-*guarantees*, not the code; only then does the runtime execute it.
+A run, end to end. The user asks: *"Book me a court on Saturday morning, $30
+max, and tell Pat."* The agent writes a short program that loops over the free
+slots the club returns, books the first one costing at most $30, emails Pat,
+and stops. ClauZ3 proves its guarantees for *every* list of free slots the club
+could return; the user approves the *guarantees*, not the code; only then does the Python interpreter run it,
+calling the court booking service and the email API.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/normalform-ai/clauz3/main/docs/assets/figure-sequence.png"
-       alt="UML sequence diagram of a ClauZ3 run. Lifelines: User, Agent, ClauZ3 gate, Python runtime. The User asks the Agent to pay a card bill capped at $500. The Agent submits a program plus guarantees to the ClauZ3 gate as a single tool call. The prover proves spending stays under $500 in both branches and that only the card account is paid, then presents only the two guarantees to the User, who approves. ClauZ3 invokes the Python runtime to execute the program; the result returns up through the agent, which summarizes success in plain English."
+  <img src="https://raw.githubusercontent.com/normalform-ai/clauz3/main/docs/assets/figure-tennis.svg"
+       alt="UML sequence diagram of a ClauZ3 run for the tennis booking. The user asks the agent to book a Saturday-morning court for at most $30 and tell Pat. The agent submits a short program with four guarantees; ClauZ3 proves them for any list of free slots. The approval card shows only the four guarantees; the user approves and ClauZ3 verifies the signed receipt. The Python interpreter then runs the program, calling the court booking service to list Saturday's free slots and book one, and the email API to send one email. The result returns to the agent and the user."
        width="900">
 </p>
 
-<sub>Editable vector source: <a href="docs/assets/figure-sequence.svg">docs/assets/figure-sequence.svg</a>.</sub>
+The program is [`examples/tennis/cases/weekly_booking_pass.py`](examples/tennis/cases/weekly_booking_pass.py):
+
+```python
+from cz3tools.tennis.trusted import contracts as tennis
+from cz3tools.tennis.trusted.effects import book, email, free_slots
+
+import clauz3
+
+
+# Book the first slot within budget, tell Pat, stop.
+@clauz3.guarantee(tennis.max_bookings(1))
+@clauz3.guarantee(tennis.max_price(30))
+@clauz3.guarantee(tennis.only_day("saturday"))
+@clauz3.guarantee(tennis.only_email("pat@example.com"))
+def main() -> None:
+    for s in free_slots("saturday", "08:00", "12:00"):
+        if s.price <= 30:
+            book(s, "saturday")
+            email("pat@example.com", "Tennis at " + s.time)
+            break
+```
+
+The approval card shows only its four guarantees: at most one booking, no
+booked slot over $30, Saturday only, and email only to Pat.
+
+```python
+@clauz3.guarantee(tennis.max_bookings(1))
+@clauz3.guarantee(tennis.max_price(30))
+@clauz3.guarantee(tennis.only_day("saturday"))
+@clauz3.guarantee(tennis.only_email("pat@example.com"))
+```
+
+If the agent forgets the `break`, the loop books every free slot within budget,
+and the prover rejects the program with a counterexample: a club with two free
+slots within budget
+([`missing_break_fail.py`](examples/tennis/cases/missing_break_fail.py)).
+Nothing runs. The [docs home page](https://normalform-ai.github.io/clauz3/)
+walks through the example.
+
+<sub>Editable vector source: <a href="docs/assets/figure-tennis.svg">docs/assets/figure-tennis.svg</a>.</sub>
 
 ## Current Shape
 
@@ -315,12 +355,12 @@ with [`just`](https://just.systems)).
 
 ## Examples
 
-The repo has ten worked examples:
+The repo has sixteen worked examples:
 
 | Example | Contracts | What it demonstrates |
 | --- | --- | --- |
 | [`examples/email`](examples/email) | `emails.only`, `emails.none`, `emails.no_guarantees`, `emails.unique_recipients`, `emails.content_length_at_most` | allowlists, explicit absence of guarantees, absence of effects, pairwise uniqueness, string length bounds |
-| [`examples/bank`](examples/bank) | `bank.max_spend`, `bank.only_account` | numeric aggregation, field equality, and fixed-bound loop unrolling over trusted calls |
+| [`examples/bank`](examples/bank) | `bank.max_spend`, `bank.only_account`, `bank.max_payment`, `bank.only_from`, `bank.only_payee`, `bank.no_withdrawals` | numeric aggregation, field equality, absence of effects, and fixed-bound loop unrolling over trusted calls; paying a card from checking with a cap |
 | [`examples/email-from-db`](examples/email-from-db) | `emails.addresses_from`, `db.only_table`, `db.only_where` | for-loops over trusted query returns, column-binding constraints |
 | [`examples/text`](examples/text) | `text.length_between`, `text.must_not_contain`, `text.no_regex_metacharacters`, `text.only_edit_under`, `text.edit_length_at_most` | string-length bounds, required/banned substrings, regex-metacharacter safety before sending, and file-edit path/size policies |
 | [`examples/http`](examples/http) | `http.host_only`, `http.no_posts` | an explicit relation grouping `http_get` and `http_post`, URL-prefix matching, and method-specific absence of effects |
@@ -329,6 +369,12 @@ The repo has ten worked examples:
 | [`examples/lims`](examples/lims) | `lims.only_plate`, `lims.total_pipette_volume_at_most`, `lims.only_instruments`, `lims.total_runtime_at_most`, `lims.no_hazard_sequence` | an autonomous-science analog of `bank`: numeric aggregation, allowlists, and substring guards over pipetting, instrument time, and oligo orders ([walk-through](docs/examples/lims.md)) |
 | [`examples/home-automation`](examples/home-automation) | `home.temp_between`, `home.only_unlock_doors`, `home.all_doors_locked_at_end`, `home.grocery_budget` | everyday-stakes allowlists and budgets, plus [fluents](docs/reference/fluents.md) for end-state properties such as "every door is locked at the end" ([walk-through](docs/examples/home-automation.md)) |
 | [`examples/cloud`](examples/cloud) | `cloud.cap_at_most`, `cloud.total_caps_at_most`, `cloud.never_remove_caps`, `cloud.all_services_capped_at_end` | [hard budget caps](https://simonwillison.net/2026/Oct/3/default-hard-budget-caps/) on agent deploys: per-service and total cap bounds, clamping a cap computed from an unbounded estimate, and a fluent for "no service left uncapped at the end" ([walk-through](docs/examples/cloud.md)) |
+| [`examples/tennis`](examples/tennis) | `tennis.max_bookings`, `tennis.max_price`, `tennis.only_day`, `tennis.only_email`, `tennis.on_days`, `tennis.only_emails`, `tennis.never_email` | a weekly booking run from cron: loop over one trusted query's free slots (a sealed row), book the first within budget, email a partner, then `break`; the effect before the `break` counts at most once. `approval.rules` is the [rule-language](docs/design/rule-language.md) approval policy for it |
+| [`examples/dining`](examples/dining) | `dining.max_bookings`, `dining.max_deposit`, `dining.only_on`, `dining.only_restaurants` | a first-match-then-`break` restaurant booking that, unlike `tennis`, asks a trusted `first_slot` once per row inside the loop; `only_restaurants` reads a field of the booked row argument |
+| [`examples/datagate`](examples/datagate) | `dg.released_only`, `dg.min_cell_size`, `dg.only_datasets`, `dg.each_dataset_once`, `dg.egress_of_at_most`, `dg.threshold_budget`, `dg.never_egress` | guarantees over the fields of a row argument, bare row returns and sealed rows: only data a trusted `release` produced may leave ([row fields](docs/reference/effect-specs.md#row-fields)) |
+| [`examples/meetings`](examples/meetings) | `only_attendees`, `only_event`, `max_emails`, `no_attachments`, `only_invitees`, `only_invites_for` (one contracts module) | follow-up emails and night-before reminders whose recipients must come from an attendee list, pinned to one event or day |
+| [`examples/invoices`](examples/invoices) | `ap.only_payees`, `ap.max_total` | paying invoices an untrusted extractor returns: payee allowlist and a total cap via per-row bounds |
+| [`examples/out-of-office`](examples/out-of-office) | `inbox.only_domain`, `inbox.max_replies`, `inbox.no_attachments` | replies to unread mail restricted to one domain ([walk-through](docs/examples/out-of-office.md)) |
 
 All examples use generic effect relations inferred from trusted function
 signatures. There is no email-specific, bank-specific, or database-specific logic in the core.

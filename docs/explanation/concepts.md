@@ -253,7 +253,16 @@ prover, which cannot discharge the precondition. The same precondition fires
 PreContractError: addr must contain "@" (where addr='not-an-email', msg='hi')
 ```
 
-Same obligation, two enforcement points. See
+Same obligation, two enforcement points. The static obligation is discharged
+using only what holds before the call: the call's own postcondition, and those
+of later calls, are not assumed. Every trusted call may also refuse at run
+time, so contracts that a run cut short can break through what it already
+did (`all`, `empty`, `distinct`, upper bounds on `count` and `sum`, and a
+lower bound on a `sum` once something lowered it) are checked on paths that
+stop early too, with the effects that already happened. The rest (a lower
+bound on a count, `shares_value`, a final-state fluent such as "the door is
+locked at the end") hold if the run completes, and the approval card says so;
+see [failure paths](../design/failure-paths.md). See
 [the email example](../examples/email.md#the-runtime-layer) for the full worked
 case, and [Extra runtime enforcement](../how-to/deal.md) for the further
 checks a trusted layer can put on its *own bodies* — the side effects a body

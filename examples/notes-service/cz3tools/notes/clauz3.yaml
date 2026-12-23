@@ -1,0 +1,35 @@
+schema_version: 1
+name: notes
+title: Notes service
+summary: Read and add notes in a notes service you connect with OAuth (a mock).
+description: |
+  A worked example of manifest-declared auth. The library declares an OAuth
+  provider with read and write scopes, and which effect needs which. Programs
+  ask you to connect with the stdlib connect effect; the effects fetch a
+  token from the host at call time. The endpoints are the offline mock
+  provider in clauz3.auth.mock, served on 127.0.0.1 port 8719.
+dependencies:
+  - stdlib:auth
+auth:
+  service: notes
+  title: Notes
+  kind: oauth
+  documentation: https://normalform-ai.github.io/clauz3/how-to/declare-auth/
+  oauth:
+    authorization_url: http://127.0.0.1:8719/authorize
+    token_url: http://127.0.0.1:8719/token
+    revocation_url: http://127.0.0.1:8719/revoke
+    registration_url: http://127.0.0.1:8719/register
+  scopes:
+    - name: read
+      description: See your notes.
+      provider_scopes: [notes.read]
+    - name: write
+      description: See your notes and add new ones.
+      provider_scopes: [notes.write]
+      includes: [read]
+  effects:
+    - effect: list_notes
+      scope: read
+    - effect: add_note
+      scope: write

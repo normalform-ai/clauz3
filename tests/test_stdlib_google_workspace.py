@@ -29,17 +29,24 @@ def test_email_is_bundled_with_setup_and_documentation(tmp_path: Path) -> None:
     sources = {library.source: library for library in catalog()}
     assert "gh:normalform-ai/clauz3-tools-assistant" not in sources
     email = sources["stdlib:google_workspace"]
-    assert email.domains == ("google_workspace/gmail",)
+    assert email.domains == ("google_workspace/docs", "google_workspace/gmail")
     assert email.visibility == "bundled"
     assert email.title == "Google Workspace"
     assert installed_libraries(tmp_path) == []
     assert "gog" in email.description
-    requirements = email.manifests[0]["requirements"]
+    manifests = {manifest["name"]: manifest for manifest in email.manifests}
+    requirements = manifests["google_workspace/gmail"]["requirements"]
     assert requirements["tools"][0]["name"] == "gog"
     assert {step["id"] for step in requirements["setup"]} >= {
         "google-account",
         "gmail-oauth",
-        "email-backend",
+    }
+    backend = manifests["google_workspace/gmail"]["settings"][0]
+    assert (backend["name"], backend["default"]) == ("CLAUZ3_EMAIL_BACKEND", "gog")
+    docs_requirements = manifests["google_workspace/docs"]["requirements"]
+    assert {step["id"] for step in docs_requirements["setup"]} >= {
+        "google-account",
+        "docs-oauth",
     }
     results = install_library(
         "stdlib:google_workspace", into=tmp_path, generate_skills=True
@@ -52,7 +59,16 @@ def test_email_is_bundled_with_setup_and_documentation(tmp_path: Path) -> None:
     assert "*, dry_run: bool=True" in api
     skill = (tmp_path / ".clauz3/skills/google_workspace/gmail/SKILL.md").read_text()
     assert "gog" in skill and "Gmail" in skill
+    assert "`CLAUZ3_EMAIL_BACKEND` (optional)" in skill
     assert "Save an unsent email" in skill
+    docs_root = tmp_path / ".clauz3/cz3tools/google_workspace/docs"
+    docs_api = "\n".join(snapshot_catalogue(tmp_path, [docs_root / "trusted"])["api"])
+    for effect in ("create_doc", "open_doc", "read_doc", "append_text", "replace_text"):
+        assert f"Effect: {effect}(" in docs_api
+    docs_skill = (
+        tmp_path / ".clauz3/skills/google_workspace/docs/SKILL.md"
+    ).read_text()
+    assert "Create a new, empty Google Doc" in docs_skill
 
 
 def test_selected_email_does_not_block_filesystem_program(tmp_path: Path) -> None:
@@ -103,7 +119,7 @@ def test_migration_backs_up_old_email_and_requires_explicit_selection(
         assert backup.read_text() == old
         assert manager.selected == []
         review = manager.prepare("install", "stdlib:google_workspace", "")
-        assert review["domains"] == ["google_workspace/gmail"]
+        assert review["domains"] == ["google_workspace/docs", "google_workspace/gmail"]
         assert not review["warnings"]
         manager.apply(review["id"], [])
         root = project / ".clauz3/cz3tools/google_workspace/gmail"
@@ -146,7 +162,11 @@ def test_bundle_discovers_services_without_enabling_siblings(
     monkeypatch.setattr(installation, "files", lambda _: bundled)
     (library,) = catalog()
     assert library.title == "Google Workspace"
-    assert library.domains == ("google_workspace/gmail", "google_workspace/sheets")
+    assert library.domains == (
+        "google_workspace/docs",
+        "google_workspace/gmail",
+        "google_workspace/sheets",
+    )
     project = tmp_path / "project"
     install_library("stdlib:google_workspace", into=project, generate_skills=True)
     assert (project / ".clauz3/skills/google_workspace/sheets/SKILL.md").is_file()

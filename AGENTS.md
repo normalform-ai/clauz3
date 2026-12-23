@@ -29,7 +29,8 @@ warning. Declared packages require all domain manifests. See
 Google Workspace integrations are maintained in this repository's stdlib,
 not in the separate assistant repository. The Google Workspace bundle
 lives in `src/clauz3/stdlib/google_workspace/` and installs as
-`stdlib:google_workspace`, with service imports under `cz3tools.google_workspace.gmail.trusted`. Add future services as sibling
+`stdlib:google_workspace`, with service imports under `cz3tools.google_workspace.gmail.trusted`
+and `cz3tools.google_workspace.docs.trusted`. Add future services as sibling
 domains, keeping contracts and conversation selection service-specific.
 The separate gws CLI is not implemented yet.
 
@@ -44,7 +45,7 @@ documented in `docs/development/workspace-ui.md`.
 
 - `uv sync --dev`: install the project and development tools.
 - `just test`: run pytest, ruff, mypy and the web UI node tests. Needs `node`,
-  `just`, `rg` (ripgrep) and `git` on the path. Pytest proves every example and
+  `just`, `rg` (ripgrep), `git`, `bash` and `jq` on the path. Pytest proves every example and
   bundled-library case once, pinning its exact conclusion
   (`tests/test_example_provers.py`, `tests/test_email_prover.py`,
   `tests/test_bank_prover.py`, `tests/test_stdlib_case_conclusions.py`,

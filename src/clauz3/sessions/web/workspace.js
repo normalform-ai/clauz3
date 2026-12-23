@@ -58,7 +58,14 @@
       !state.conversationId || Boolean($("copy-handoff").dataset.copying);
     $("conversation-rename-current").disabled = !state.conversationId;
     const active = (state.runs || []).some(
-      (r) => !["completed", "refused", "failed", "cancelled"].includes(r.phase),
+      (r) =>
+        ![
+          "completed",
+          "refused",
+          "failed",
+          "cancelled",
+          "approval_expired",
+        ].includes(r.phase),
     );
     const ready =
       connected && state.sessionId && !state.ended && !state.stopping;
@@ -185,6 +192,8 @@
     }
     if (message.method === "clauz3/notice") {
       submitting = false;
+      // A refused New leaves the conversation's tier as it was: show that.
+      $("workspace-edit").checked = clauz3WorkspaceEditAfterNotice(state);
       document.dispatchEvent(new CustomEvent("clauz3:workspace-notice", { detail: p.text }));
       notice(p.text);
       return;
@@ -297,6 +306,7 @@
     executing: "Executing approved action",
     completed: "Completed",
     refused: "Did not execute",
+    approval_expired: "Approval expired",
     failed: "Failed",
     cancelled: "Stopped",
   };
@@ -324,6 +334,21 @@
     $("model").textContent = `${state.agentLabel || "Claude"} · ${state.model || "default"}`;
     $("prompt-label").textContent = `Message ${state.agentLabel || "agent"}`;
     $("unrestricted-mode").hidden = !state.unrestricted;
+    const edit = clauz3WorkspaceEdit(state);
+    const editControl = $("workspace-edit-control");
+    editControl.hidden = !edit.visible;
+    editControl.classList.toggle("disabled", edit.disabled);
+    editControl.title = edit.title;
+    $("workspace-edit").checked = edit.checked;
+    $("workspace-edit").disabled = edit.disabled;
+    // Unavailable controls stay visible, greyed out, with the reason one
+    // click away in the docs.
+    $("workspace-edit-why").hidden = !edit.visible || !edit.unavailable;
+    $("workspace-edit-why").textContent = edit.why;
+    $("workspace-edit-why").title = edit.title;
+    $("workspace-edit-why").href = edit.docs;
+    $("workspace-edit-mode").hidden = !edit.badge;
+    $("workspace-edit-mode").textContent = edit.badge;
     if ($("browser-toggle")) {
       $("browser-toggle").hidden = !state.browserUrl;
       if (state.browserUrl && $("browser-popout")) {
@@ -385,7 +410,7 @@
         "phase" +
         (run.phase === "awaiting_approval"
           ? " waiting"
-          : ["failed", "refused"].includes(run.phase)
+          : ["failed", "refused", "approval_expired"].includes(run.phase)
             ? " failed"
             : "");
       const status = window.clauz3RunStatus(run);
@@ -405,6 +430,8 @@
         // A request may have several decisions over time. Only show its
         // immutable request details here; the profile lists the dated decisions.
         card.append(text("h3", "Saved approval request"));
+        const asker = window.clauz3DescribeAsker(event.record.asker);
+        if (asker) card.append(text("p", `Asked by ${asker}`, "asker"));
         const guarantees = window.clauz3RenderGuarantees(event.record);
         const source = text("details", "");
         source.append(
@@ -444,7 +471,13 @@
       old = next;
     }
     const stopped =
-      ["completed", "refused", "failed", "cancelled"].includes(run.phase) ||
+      [
+        "completed",
+        "refused",
+        "failed",
+        "cancelled",
+        "approval_expired",
+      ].includes(run.phase) ||
       state.ended ||
       state.stopping;
     for (const button of old.querySelectorAll("[data-decision]"))
@@ -473,7 +506,14 @@
     if (pollBusy || document.hidden || clauz3SignedOut.active) return;
     pollBusy = true;
     try {
-      const response = await fetch("/ui/rows", { cache: "no-store" });
+      // Only the cards attached to this conversation's runs are on screen.
+      const onScreen = [...log.querySelectorAll(".request-card")]
+        .filter((card) => !card.hidden)
+        .map((card) => card.dataset.requestId);
+      const response = await fetch(
+        `/ui/rows?shown=${encodeURIComponent(onScreen.join(","))}`,
+        { cache: "no-store" },
+      );
       // A 401 replaces the page with the signed-out message and never returns.
       if (!response.ok) throw new Error("Cannot load approvals. Retrying…");
       const template = document.createElement("template");
@@ -630,14 +670,28 @@
   $("new").addEventListener("click", () => {
     notice("");
     navigate("/ui");
-    send("clauz3/new", { agent: state.agent || "claude" });
+    send("clauz3/new", {
+      agent: state.agent || "claude",
+      workspaceEdit: clauz3WorkspaceEditForNew(state),
+    });
   });
   $("agent-select").addEventListener("change", () => {
     // The server replaces an unused conversation rather than adding another.
     notice("");
+    const agent = $("agent-select").value;
     send("clauz3/new", {
-      agent: $("agent-select").value,
+      agent,
       domains: state.libraries || [],
+      workspaceEdit:
+        Boolean(state.workspaceEdit) && clauz3WorkspaceEditAllowed(state, agent),
+    });
+  });
+  $("workspace-edit").addEventListener("change", () => {
+    notice("");
+    send("clauz3/new", {
+      agent: state.agent || "claude",
+      domains: state.libraries || [],
+      workspaceEdit: $("workspace-edit").checked,
     });
   });
   $("resume-new").addEventListener("click", () => {
@@ -646,6 +700,7 @@
     send("clauz3/new", {
       agent: state.agent || "claude",
       domains: state.libraries || [],
+      workspaceEdit: clauz3WorkspaceEditForNew(state),
     });
   });
   log.addEventListener("click", (event) => {

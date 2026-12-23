@@ -1032,6 +1032,8 @@ def test_scalar_subclasses_are_normalised_at_the_boundary() -> None:
 
 @pytest.mark.parametrize("jump", ["break", "continue"])
 def test_loop_jumps_are_refused_statically(jump: str) -> None:
+    # ``break`` is refused here because the loop is over a literal list; over
+    # a trusted query result it runs (tests/test_loop_break.py).
     """``eval_for`` refuses these before evaluating anything, so this does too.
 
     Refusing only when the statement is reached would let an unexecuted branch

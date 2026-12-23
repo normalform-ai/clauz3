@@ -1,23 +1,28 @@
 """Read library-owned metadata without importing code or running setup steps."""
 
 import json
+import re
 from copy import deepcopy
 from functools import lru_cache
 from hashlib import sha256
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
-from jsonschema import Draft202012Validator, ValidationError
 from yaml.nodes import MappingNode
 from yaml.tokens import AliasToken
 
 from clauz3.libraries.layout import TOOLS_PACKAGES
 
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+
 MANIFEST = "clauz3.yaml"
 PACKAGE_SNAPSHOT = ".clauz3-package.yaml"
 MAX_METADATA_BYTES = 128_000
+#: What a ``format: url`` setting accepts.
+URL_PATTERN = re.compile(r"^https?://[^\s/?#]+[^\s]*$")
 
 
 class ManifestError(ValueError):
@@ -59,18 +64,28 @@ def load_yaml(text: str, label: str) -> dict[str, Any]:
 
 
 @lru_cache(maxsize=2)
-def _validator(kind: str) -> Draft202012Validator:
+def _validator(kind: str) -> "Draft202012Validator":
+    # Imported on first use: jsonschema costs a tenth of a second to import,
+    # and every proof worker imports this module without reading a manifest.
+    from jsonschema import Draft202012Validator
+
     schema = json.loads((files("clauz3") / f"schemas/{kind}.schema.json").read_text())
     return Draft202012Validator(schema)
 
 
 def _parse(text: str, *, label: str, kind: str) -> dict[str, Any]:
+    from jsonschema.exceptions import best_match
+
     data = load_yaml(text, label)
     try:
-        _validator(kind).validate(data)
-    except (ValidationError, RecursionError) as exc:
-        detail = exc.message if isinstance(exc, ValidationError) else str(exc)
-        raise ManifestError(f"{label}: {detail}") from exc
+        # best_match descends into the optional (nullable) sections, so a bad
+        # auth URL is reported as that URL rather than as the whole section.
+        error = best_match(_validator(kind).iter_errors(data))
+    except RecursionError as exc:
+        raise ManifestError(f"{label}: {exc}") from exc
+    if error is not None:
+        where = "/".join(str(part) for part in error.absolute_path)
+        raise ManifestError(f"{label}: {where + ': ' if where else ''}{error.message}")
     data = cast(dict[str, Any], _without_nulls(data))
     setup = data.get("requirements", {}).get("setup", [])
     ids = [step["id"] for step in setup]
@@ -79,14 +94,98 @@ def _parse(text: str, *, label: str, kind: str) -> dict[str, Any]:
     names = [tool["name"] for tool in data.get("requirements", {}).get("tools", [])]
     if len(set(names)) != len(names):
         raise ManifestError(f"{label}: tool names must be unique")
+    _check_settings(data.get("settings", []), label)
     return data
+
+
+def _check_settings(settings: list[dict[str, Any]], label: str) -> None:
+    """Cross-field rules the JSON Schema cannot state.
+
+    >>> _check_settings([{"name": "K", "secret": True, "default": "x"}], "m")
+    Traceback (most recent call last):
+    ...
+    clauz3.libraries.manifest.ManifestError: m: secret setting K cannot have a default
+    >>> _check_settings([{"name": "B", "choices": ["a"], "default": "b"}], "m")
+    Traceback (most recent call last):
+    ...
+    clauz3.libraries.manifest.ManifestError: m: default of B is not one of its choices
+    """
+    names = [setting["name"] for setting in settings]
+    if len(set(names)) != len(names):
+        raise ManifestError(f"{label}: setting names must be unique")
+    for setting in settings:
+        name, default = setting["name"], setting.get("default")
+        if default is None:
+            continue
+        if setting.get("secret"):
+            raise ManifestError(f"{label}: secret setting {name} cannot have a default")
+        if setting.get("choices") and default not in setting["choices"]:
+            raise ManifestError(f"{label}: default of {name} is not one of its choices")
+        if setting.get("format") == "url" and not URL_PATTERN.fullmatch(default):
+            raise ManifestError(f"{label}: default of {name} must be a URL")
 
 
 def parse_manifest(text: str, *, label: str, domain: str) -> dict[str, Any]:
     data = _parse(text, label=label, kind="library")
     if data["name"] != domain:
         raise ManifestError(f"{label}: name must match domain {domain!r}")
+    if "auth" in data:
+        check_auth(data["auth"], label=label)
     return data
+
+
+def check_auth(auth: dict[str, Any], *, label: str) -> None:
+    """Cross-field rules the JSON Schema cannot state.
+
+    >>> base = {"service": "notes", "title": "Notes", "kind": "token",
+    ...         "token": {"instructions": "Create a token."},
+    ...         "scopes": [{"name": "read", "description": "Read notes"}],
+    ...         "effects": [{"effect": "list_notes", "scope": "read"}]}
+    >>> check_auth(base, label="demo")
+    >>> check_auth({**base, "effects": [{"effect": "add", "scope": "write"}]},
+    ...            label="demo")
+    Traceback (most recent call last):
+    ...
+    clauz3.libraries.manifest.ManifestError: demo: auth effect 'add' needs \
+undeclared scope 'write'
+    """
+    kind = auth["kind"]
+    other = "token" if kind == "oauth" else "oauth"
+    if kind not in auth:
+        raise ManifestError(f"{label}: auth kind {kind} needs a {kind} section")
+    if other in auth:
+        raise ManifestError(f"{label}: auth kind {kind} must not have {other}")
+    if kind == "oauth":
+        oauth = auth["oauth"]
+        if "client_id" not in oauth and "registration_url" not in oauth:
+            raise ManifestError(
+                f"{label}: oauth needs a public client_id or a registration_url"
+            )
+    names = [scope["name"] for scope in auth["scopes"]]
+    if len(set(names)) != len(names):
+        raise ManifestError(f"{label}: auth scope names must be unique")
+    for scope in auth["scopes"]:
+        for included in scope.get("includes", []):
+            if included not in names or included == scope["name"]:
+                raise ManifestError(
+                    f"{label}: auth scope {scope['name']!r} includes "
+                    f"unknown scope {included!r}"
+                )
+        if kind == "oauth" and not scope.get("provider_scopes"):
+            # An empty request would be granted whatever the provider defaults
+            # to, which the Connect card could not describe.
+            raise ManifestError(
+                f"{label}: oauth scope {scope['name']!r} needs provider_scopes"
+            )
+    effects = [entry["effect"] for entry in auth.get("effects", [])]
+    if len(set(effects)) != len(effects):
+        raise ManifestError(f"{label}: auth effects must be listed once each")
+    for entry in auth.get("effects", []):
+        if entry["scope"] not in names:
+            raise ManifestError(
+                f"{label}: auth effect {entry['effect']!r} needs undeclared "
+                f"scope {entry['scope']!r}"
+            )
 
 
 def parse_package(text: str, *, label: str) -> dict[str, Any]:

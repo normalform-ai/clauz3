@@ -9,6 +9,14 @@ name: Claude Code Review
 
 on:  # yamllint disable-line rule:truthy
   # Run the trusted default-branch workflow, never a PR-modified workflow file.
+  # Public repositories need an Actions event policy that allows
+  # pull_request_target (https://gh.io/securely-using-pull_request_target).
+  # This repository's policy (Settings > Actions > Policies) covers only this
+  # workflow file and allowlists its events: add any new trigger below to the
+  # policy too, or its runs fail at startup. Fork PRs are
+  # skipped by the job gate; review them with workflow_dispatch, which runs
+  # the default-branch workflow only when dispatched without --ref (or with
+  # --ref main).
   pull_request_target:
     types: [opened, synchronize]
   issue_comment:
@@ -77,6 +85,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       head_sha: ${{ steps.review-target.outputs.head_sha }}
+      edits_review_workflow: ${{ steps.review-files.outputs.edits_review_workflow }}
     permissions:
       contents: read
       issues: read
@@ -125,6 +134,42 @@ jobs:
             exit 1
           fi
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+
+      # A PR that changes any workflow, including this one and its inline
+      # validator, must not be approved by the bot: once merged it changes
+      # what runs with the repository's secrets, so a human must approve it.
+      # Such a PR's decision is capped at COMMENT. This check runs from the
+      # default branch, so the PR under review cannot remove it. The submit
+      # job fails closed if this output is missing.
+      - name: Check whether the PR edits the review workflow
+        id: review-files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          total="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" \
+            --jq '.changed_files')"
+          if [[ ! "$total" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not count the PR's changed files."
+            exit 1
+          fi
+          files="$(gh api --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100")"
+          listed="$(jq '[.[][]] | length' <<< "$files")"
+          # Rename sources count too, so moving a workflow is still an edit.
+          changed="$(jq -r '.[][] | .filename, (.previous_filename // empty)' \
+            <<< "$files")"
+          # The files API lists at most 3000 files. A capped or otherwise
+          # incomplete listing cannot rule out a workflow edit.
+          if (( total >= 3000 || listed != total )); then
+            echo "::notice title=No self-approval::Listed ${listed} of ${total} changed files; any approval would be submitted as a comment."
+            echo "edits_review_workflow=true" >> "$GITHUB_OUTPUT"
+          elif grep -Eq '^\.github/workflows/' <<< "$changed"; then
+            echo "::notice title=No self-approval::This PR changes a workflow under .github/workflows/, which can alter this review and its validator; any approval would be submitted as a comment."
+            echo "edits_review_workflow=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "edits_review_workflow=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Run Claude Code Review
         id: claude-review
@@ -423,6 +468,7 @@ jobs:
       - name: Prepare the formal review payload
         id: prepare-review
         env:
+          EDITS_REVIEW_WORKFLOW: ${{ needs.analyze_review.outputs.edits_review_workflow }}
           REVIEW_PAYLOAD: ${{ runner.temp }}/ai4c-review.json
           STRUCTURED_OUTPUT_FILE: ${{ runner.temp }}/claude-review/structured-output.json
         run: |
@@ -643,6 +689,22 @@ jobs:
               decision = "APPROVE"
           else:
               decision = "COMMENT"
+
+          edits_review_workflow = os.environ.get("EDITS_REVIEW_WORKFLOW")
+          if edits_review_workflow not in {"true", "false"}:
+              raise SystemExit("Unknown whether the PR edits the review workflow.")
+          if decision == "APPROVE" and edits_review_workflow == "true":
+              decision = "COMMENT"
+              body = body.rstrip() + (
+                  "\n\nThis PR changes, or may change, a GitHub Actions "
+                  "workflow, which can alter the review that produced this "
+                  "result, so the approval is submitted as a comment. A human "
+                  "must approve it. The analyze job's notice gives the reason."
+              )
+              print(
+                  "::notice title=No self-approval::The PR changes a "
+                  "workflow; submitting COMMENT instead of APPROVE."
+              )
 
           payload = {
               "body": body.rstrip() + "\n\n" + marker,
