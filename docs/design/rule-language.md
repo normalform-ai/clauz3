@@ -483,7 +483,8 @@ inside it.
 
 - **Its events fall under classes in `K`.** It is covered automatically, and
   `C` constrains it, because a contract over a class reads its subclasses
-  too. A `send_newsletter` tool performing `Newsletter(Email)` reuses an email
+  too. This needs `C` to be written over the event class, which the service
+  [checks](#clauses-over-an-authorized-event-class). A `send_newsletter` tool performing `Newsletter(Email)` reuses an email
   grant, and a newsletter to someone other than Pat still fails
   `only_emails([...])`.
 - **It introduces a new event class, or declares no events.** Its calls are
@@ -498,6 +499,53 @@ inside it.
 Subclassing is trusted, like `@performs`: a trusted layer that declares
 `class Wire(Email)` puts wire transfers inside every email grant. Review event
 hierarchies with the effects that perform them.
+
+### Clauses over an authorized event class
+
+A contract over `effect(send_email)` selects calls by function. If `K`
+contains the event class `Email`, a tool installed later that performs `Email`
+is within `K`, but such a contract says nothing about its calls. So:
+
+> If `K` contains an event class `D`, no clause of `C` may read `effect(f)` for
+> a function `f` that performs `D` or a subclass of it, or a
+> [fluent](../reference/fluents.md) that such an `f` updates.
+
+A fluent's value depends on each tool declaring its own updates, and a tool
+installed later need not declare any.
+
+A rule that breaks this does not fire for any program, so the request goes to
+Ask, and the service prints the clause and the fix:
+
+```text
+grant clause mail.only(['pat@example.com']) reads effect(send_email), but
+'within' authorizes the event class Email, which send_email performs. Another
+tool that performs Email would be authorized and not constrained by this
+clause. Write the contract over Email (such as Email.all(...)), or authorize
+effect(send_email) in 'within' instead of Email.
+```
+
+Every part of every clause is checked, so another clause over `Email` does not
+excuse one over `effect(send_email)`, and neither does naming both in
+`within`. These are accepted:
+
+- `effect(f)`, or a fluent `f` updates, when `f` performs no class in `K`, as
+  for `gh.Gh` below;
+- `effect()`, which reads every call, including a later tool's;
+- effect relations in both `within` and the clauses, since then no later tool
+  is covered.
+
+The check needs the trusted layer, so it runs when a request is evaluated
+(`clauz3 policy-check` shows it), not in `policy-compile`. A trusted layer's
+own `ContractSpec` subclass must implement `tools_read`, or a rule that uses it
+with an event class is refused too.
+
+The check does not require the clauses to constrain every class in `K`. These
+load without a diagnostic, and are easy to write by mistake:
+
+- `within [mail.Email]` with clauses only over a subclass such as `Newsletter`
+  leaves every other email unconstrained;
+- `within [mail.Newsletter]` with a clause over `effect(send_email)`, which
+  performs `Email`, says nothing about newsletters: `send_email` is outside `K`.
 
 ### Syntax
 
@@ -544,7 +592,8 @@ policy's imports and passes the names to `prove_text(..., grant=[...])`. The
 prover resolves them in the selected layer and adds one obligation to the
 target's theorem, `grant: no calls outside {...}`, built from
 `outside(*K).empty()`. It is the same prover call that checks `C`, so a grant
-costs no extra call. Deny rules are unchanged.
+costs no extra call. Before proving, it refuses a clause that reads a tool
+where `K` authorizes its event class. Deny rules are unchanged.
 
 ### Permit rules without `within`: kept, with a warning
 
@@ -896,6 +945,7 @@ piece is small, so the link is not built.
 | Undetermined deny falls to Ask | `_evaluate_rules` in `policy.py` |
 | Grants: `within` syntax and compiled form | `_Parser._kinds`, `compile_program` in `rules.py` |
 | Grants: the empty-complement obligation | `Complement`/`outside` in `events.py`; `prove_text(grant=...)` in `prover.py`; `_entails_all` in `policy.py` |
+| Grants: refusing `effect(f)` clauses under an event class | `Complement.check_constraint` in `events.py`; `prove_text(grant_clauses=...)` in `prover.py` |
 | Warning for permits without `within` | `ApprovalPolicy.warnings` in `policy.py`; `policy-compile` |
 | `clauz3 policy-compile FILE.rules` | `src/clauz3/cli.py` |
 | Examples | `examples/tennis/approval.rules`, `examples/email/approval.rules` |

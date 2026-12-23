@@ -121,7 +121,11 @@ $\overline{K}_{T'}\cap\mathit{Id}_T=\overline{K}_T$: installing a tool never
 changes what a grant says about the old ones. If every event class $n'$
 declares lies below a class of $K$, its calls are within $K$, and $\varphi$
 constrains their events, because a relation over an event class selects its
-subclasses. Otherwise, including when $n'$ declares no events, $n'\in\overline{K}_{T'}$:
+subclasses. This needs a condition on the grant: if $K$ contains an event class
+$D$, no conjunct of $\varphi$ selects \code{effect(}$f$\code{)} for a function $f$
+that performs $D$ or a subclass of $D$, since such a conjunct says nothing about
+$n'$. The implementation refuses a rule that breaks it.
+Otherwise, including when $n'$ declares no events, $n'\in\overline{K}_{T'}$:
 a program that can reach a call of $n'$ does not prove
 $\overline{K}_{T'}\code{.empty()}$, the rule does not fire, and the request goes to
 the user. A grant widens only through subclassing of an authorized class,
