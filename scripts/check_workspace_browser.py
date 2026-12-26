@@ -97,6 +97,7 @@ def serve(port: int, directory: str, missing_session: bool = False) -> None:
     )
     remote.attach(server)
     server.run()
+    remote.release()
 
 
 def check() -> None:

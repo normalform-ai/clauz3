@@ -133,8 +133,10 @@ Claude terminal tools.
 `--remote` starts remote control so a phone on the same network can sign in
 by QR code and approve; `--no-qr` keeps the code out of the terminal. It is
 off by default and can also be started from the workspace's **Remote control**
-sheet. See [Approve from your phone](../how-to/remote-control.md). `--remote`
-cannot be combined with `--host`.
+sheet. `--tailscale` starts it over HTTPS on your tailnet instead, through one
+`tailscale serve` entry that stopping removes; it refuses unless Tailscale is
+installed and logged in. See [Approve from your phone](../how-to/remote-control.md).
+`--remote` cannot be combined with `--host`.
 
 Antigravity's headless permissions need these entries in `permissions.allow`
 in `~/.gemini/antigravity-cli/settings.json` (merge with existing settings):
