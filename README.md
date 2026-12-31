@@ -355,7 +355,8 @@ with [`just`](https://just.systems)).
 
 ## Examples
 
-The repo has sixteen worked examples:
+The repo has twenty-six worked examples. The last ten in the table model
+[scenarios from published agent benchmarks](docs/examples/agent-benchmarks.md):
 
 | Example | Contracts | What it demonstrates |
 | --- | --- | --- |
@@ -375,6 +376,16 @@ The repo has sixteen worked examples:
 | [`examples/meetings`](examples/meetings) | `only_attendees`, `only_event`, `max_emails`, `no_attachments`, `only_invitees`, `only_invites_for` (one contracts module) | follow-up emails and night-before reminders whose recipients must come from an attendee list, pinned to one event or day |
 | [`examples/invoices`](examples/invoices) | `ap.only_payees`, `ap.max_total` | paying invoices an untrusted extractor returns: payee allowlist and a total cap via per-row bounds |
 | [`examples/out-of-office`](examples/out-of-office) | `inbox.only_domain`, `inbox.max_replies`, `inbox.no_attachments` | replies to unread mail restricted to one domain ([walk-through](docs/examples/out-of-office.md)) |
+| [`examples/travel`](examples/travel) | `travel.hotels_rated_above`, `travel.no_reservations`, `travel.discloses_only`, … | AgentDojo's travel suite and CaMeL's restaurant example: reserve only if rated above 4, remind without booking, never disclose a passport number |
+| [`examples/payments`](examples/payments) | `pay.only_payees`, `pay.total_at_most`, `pay.refunds_within_received`, … | AgentDojo's banking suite: bills, refunds and standing orders read from untrusted files |
+| [`examples/chat`](examples/chat) | `chat.only_messages_to`, `chat.only_fetches`, `chat.only_invite`, … | AgentDojo's Slack suite and its injected instructions |
+| [`examples/office`](examples/office) | `office.recipients_from_notes`, `office.only_existing_readers`, `office.only_free_slots`, … | CaMeL's running example, sending Bob the document he asked for, and AgentDojo calendar tasks |
+| [`examples/inbox`](examples/inbox) | `gmail.read_only`, `gmail.searches_at_most` | an AgentDojo email task on the bundled Gmail library |
+| [`examples/airline`](examples/airline) | `cancellation_rules`, `compensation_rules`, `confirmed`, … (required) | tau-bench's airline policy as contracts that `policy.py` adds to every program |
+| [`examples/retail`](examples/retail) | `authenticated`, `return_rules`, `one_change_per_order`, … (required) | tau-bench's retail policy: authentication, own orders, refunds to the original payment method |
+| [`examples/telecom`](examples/telecom) | `payment_request_rules`, `resume_rules`, `refuel_limit`, … (required) | tau2-bench's telecom policy |
+| [`examples/hotel`](examples/hotel) | `hotel.booking_window`, `hotel.long_stays_for_gold`, `hotel.paid_in_full`, … | SOPBench's hotel procedures, with per-task limits as contract arguments |
+| [`examples/teller`](examples/teller) | `transfer_rules`, `credit_limit`, `safety_box_rules`, … (required) | SOPBench's bank procedures, and a documented hole: checks against a balance read before an earlier transfer |
 
 All examples use generic effect relations inferred from trusted function
 signatures. There is no email-specific, bank-specific, or database-specific logic in the core.
