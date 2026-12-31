@@ -1,9 +1,9 @@
 # Symbolic Iteration
 
-`clauz3` can now reason about for-loops over trusted query returns and prove
+`clauz3` can reason about for-loops over trusted query returns and prove
 column-binding contracts. See
 [superpowers/specs/2026-05-25-symbolic-iteration-design.md](../superpowers/specs/2026-05-25-symbolic-iteration-design.md)
-for the original design rationale.
+for the design rationale.
 
 ## The agent-facing surface
 
@@ -174,7 +174,7 @@ it. This is not merely an artefact — a loop source is allowed to be empty, so
 
 For these count bounds and nonnegative constant-selector sums, both directions
 err away from proving too much. This relies on the loop-body restrictions
-under [v1 limitations](#v1-limitations), including refusal of loop-carried
+under [limitations](#limitations), including refusal of loop-carried
 state; the encoding does not model an accumulator changing between iterations.
 
 ### Where it is exact and where it is loose
@@ -289,7 +289,7 @@ Also refused:
 An outer loop that breaks may still contain an inner loop that doesn't.
 `tests/test_loop_break.py` pins each of these shapes.
 
-## v1 limitations
+## Limitations
 
 (see [the spec](../superpowers/specs/2026-05-25-symbolic-iteration-design.md) for full list)
 
@@ -303,15 +303,15 @@ An outer loop that breaks may still contain an inner loop that doesn't.
   includes iteration existence, so an empty loop does not interrupt later code.
 - `range(...)` loops are unrolled only for `range(N)` where `N` is a literal
   integer. Symbolic bounds, `enumerate`, `zip`, and dict iteration are not
-  supported in v1.
+  supported.
 - No state accumulators across loop iterations. A quantified loop body that
   assigns to a name bound outside the loop, or to the loop variable, is
   refused, and a name the body binds does not survive the loop. Counters,
   accumulators and post-loop variables are all this shape; the unrolled
   `range(N)` and literal-sequence loops are unaffected, because concrete
-  iteration models the carried state exactly. This was enforced only in the
-  spec until issue #123, so such programs used to prove against a
-  single-iteration trace the program could violate.
+  iteration models the carried state exactly. Without the refusal,
+  such a program could be proved against a single-iteration trace that a real run
+  violates.
 - Row field types are `str`, `int`, `bool` only, and a field may not carry a
   class-level default (`email: str = "x"` is refused at class creation). The
   prover relies on a row field never resolving to a constant.

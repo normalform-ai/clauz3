@@ -236,14 +236,14 @@ the configured files and cached package paths. Ancestor packages may be
 namespaces; an executable parent `__init__.py` must itself lie inside an
 explicit trusted root. An empty initializer outside those roots is also refused.
 
-**Upgrading an existing trusted package:** ancestor `__init__.py` files that
-previously imported successfully now cause a configuration refusal when they
-lie outside the configured trusted root. For `cz3tools/email/trusted`, remove
+**Packages with `__init__.py` files:** an ancestor `__init__.py` causes a
+configuration refusal when it lies outside the configured trusted root. For `cz3tools/email/trusted`, remove
 `cz3tools/__init__.py` and `cz3tools/email/__init__.py` if they serve only as package
 markers; namespace ancestors need neither file. Keep the trusted root at
 `cz3tools/email/trusted`, including any initializer inside it. An ancestor that
 must execute initialization code needs a separately reviewed, explicit trust
-decision; broadening the root merely to bypass this check is not a migration.
+decision; broadening the root merely to bypass this check does not make
+the package trustworthy.
 
 Nontrusted import discovery supports filesystem modules and packages, namespace
 packages, and Python's built-in and frozen modules. It does not run custom
@@ -269,8 +269,8 @@ does not certify that a whole entry file is runnable.
 For Python API callers, `run_source` normalizes source and configuration refusals
 to `RunConfigError`, including `ProverConfigError` raised by trusted-layer loading
 or proof setup (such as invalid condition signatures, relations, or guarantees).
-Callers that previously caught `ProverConfigError` around `run_source` should
-catch `RunConfigError` instead. `prove_path` retains `ProverConfigError`.
+Callers of `run_source` should therefore catch `RunConfigError`; `prove_path`
+raises `ProverConfigError`.
 Failed proof conclusions remain `RunProofError`; modeled program faults during
 approved execution remain `RunProgramError` rather than configuration errors.
 
@@ -520,7 +520,7 @@ U+10FFFF, which is exactly what the domains state. Any other outcome
 (`unknown`, an invalid code point, a query result of more than 1,000 rows)
 falls back to the complete check, so no conclusion depends on the shortcut.
 The relaxed check runs for at most 2 s, so an obligation it cannot decide
-can now take up to 2 s longer than the solver timeout before falling back.
+can take up to 2 s longer than the solver timeout before falling back.
 Only domains that reach the assumptions unchanged are lazy: one added under
 a branch or inside a loop body is rewritten on the way and stays in every
 check.
@@ -635,7 +635,7 @@ reassigned parameter names can therefore also be refused. Cyclic, unsupported,
 or oversized binding dependencies are refused. These restrictions stop `run`
 before approval or execution.
 
-Boolean operands, conditional-expression arms, and chained comparisons now
+Boolean operands, conditional-expression arms, and chained comparisons
 use guarded evaluators: skipped expressions do not contribute effects,
 exceptions, or obligations. Trusted calls can be modeled under those guards;
 mutations remain refused in evaluated non-first Boolean operands and guarded expressions.
@@ -1027,7 +1027,7 @@ on `def f(x: int, dry_run: bool = True)`. deal calls the predicate with the
 caller's arguments, and the prover reads its body in the function's parameter
 scope, so a predicate that omits a defaulted parameter proves clean and then
 raises `TypeError` at run time for the very call the default was there to
-allow (issue #90). The argument-aware form of `ensures` follows the same rule
+allow. The argument-aware form of `ensures` follows the same rule
 with a required `result` parameter added. A trailing positional `result` is
 accepted only when the predicate has no `*args`; otherwise it must be
 keyword-only. The result-only form, `ensures(lambda result: ...)`, instead
@@ -1073,15 +1073,15 @@ believed because the trusted layer is audited. See
 [docs/todos/quantified-postconditions.md](../todos/quantified-postconditions.md).
 
 The prover also reads [deal](../how-to/deal.md)'s own decorators, which is what
-the ClauZ3 ones are built on and what an older trusted layer states directly:
+the ClauZ3 ones are built on and what some trusted layers state directly:
 `@deal.pre`, `@deal.post`, `@deal.ensure`, `@deal.raises(SomeException)`,
 and `@deal.has(...)` as a boundary when it
 carries at least one marker. Prefer the ClauZ3 spelling: deal's own extractor
-matches the literal text `deal.pre`, so an aliased `import deal as d` hid these
+matches the literal text `deal.pre`, so an aliased `import deal as d` hides these
 from it entirely, while ClauZ3 resolves a decorator through the module's import
 bindings.
 
-These supported legacy declarations require a decorator call. In particular,
+These declarations require a decorator call. In particular,
 `@deal.has()` asserts purity, while bare `@deal.has` is refused. Other Deal
 decorators, including `safe`, `pure`, `inv`, `reason`, and `example`, are not
 modelled and are refused on called functions.
@@ -1227,8 +1227,8 @@ an
 unmodelled library decorator such as `@functools.cache`, a locally defined
 decorator, or a name no import binds — is a hard refusal from
 `clauz3 prove` and `clauz3 run` alike. A decorator that cannot be resolved is
-never ignored: silently dropping one is how a stated guarantee stopped being
-load-bearing without the operator seeing anything change (issue #129).
+never ignored: dropping one silently could leave a stated guarantee unchecked
+without the operator seeing it.
 ### The guarantee grammar
 
 A guarantee is the sentence the user consents to, so its text has to mean
@@ -1263,15 +1263,15 @@ lambdas returned by the helper are still compiled symbolically and remain
 subject to their supported expression subset.
 
 Everything else is refused at prove time with a `ProverConfigError`, including
-several shapes that used to report `proved!` over a program that violated the
-claim, because `ProxySort.m_bool` treats a non-boolean value as true:
+several shapes that the solver would otherwise treat as true, because
+`ProxySort.m_bool` counts a non-boolean value as true:
 
 | Written | Why it is refused |
 | --- | --- |
 | `@clauz3.guarantee(emails.only)` | the helper is named, not called |
 | `@clauz3.guarantee("only bob is emailed")` | prose is not a proposition |
 | `@clauz3.guarantee(42)`, `@clauz3.guarantee(lambda: True)` | not a contract call |
-| `@clauz3.guarantee(_predicate=emails.none())` | keyword form; used to be dropped in silence |
+| `@clauz3.guarantee(_predicate=emails.none())` | keyword form; the claim must be the one positional argument |
 | `@clauz3.guarantee(only(["bob@example.com"]))` where `only` is defined in the entry file | not a registered `@contract` |
 | `@clauz3.guarantee(emails.at_most(limit))` | the argument is not a literal the reader can see |
 

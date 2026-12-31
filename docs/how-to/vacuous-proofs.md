@@ -135,8 +135,7 @@ external identifier exists.
 
 **Contradictory assumptions — caught.** Every obligation is discharged as
 `assumptions -> guarantee`, so assumptions that cannot hold make every guarantee
-vacuously true. Since [#105](https://github.com/cmungall/agent-deal/pull/105)
-the prover checks the quantifier-free assumptions for satisfiability first and
+vacuously true. The prover checks the quantifier-free assumptions for satisfiability first and
 reports a non-successful `vacuous` conclusion when they are contradictory
 (`skipped` when undecided). This does not touch the identifier gap above: the
 thermostat program's assumptions are satisfiable and its guarantee really
@@ -152,16 +151,13 @@ before approval. See [The guarantee grammar](../reference/python-subset.md#the-g
 **A `_fail` case that passes on a skip — not caught.** The Justfile idiom
 `if {{prove}} cases/x_fail.py; then exit 1; fi`, and the batched
 `python -m clauz3._prove_cases` the example and bundled-library Justfiles
-now use, accept any non-zero exit, including `skipped`. When two trusted layers share a dotted package name
+use, accept any non-zero exit, including `skipped`. When two trusted layers share a dotted package name
 (`tools.db` from an example and from `stdlib:db`), an import-cache collision
-can cause a configuration error rather than a counterexample. The loader now
-refuses a module cached from a different root; historically, a
-path-traversal `_fail` case passed CI after importing the wrong layer
-([#111](https://github.com/cmungall/agent-deal/issues/111)). A `_fail` recipe
+can cause a configuration error rather than a counterexample. The loader
+refuses a module cached from a different root, and that refusal also exits
+non-zero, so a `_fail` recipe can pass without testing anything. A `_fail` recipe
 proves something only when the output reads `failed`, so assert on that rather
-than on the exit code alone (the same tightening
-[#107](https://github.com/cmungall/agent-deal/issues/107) asks of the pytest
-suite), and keep package names unique across every root a project loads.
+than on the exit code alone, and keep package names unique across every root a project loads.
 
 **A contract over the wrong relation — author responsibility.** A relation
 constrains only the trusted functions it selects. An empty selection can satisfy

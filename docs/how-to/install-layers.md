@@ -197,8 +197,7 @@ Libraries view marks the library, `clauz3 libraries` prints a `Problem:` line
 (and a `problems` list with `--json`), and a new conversation or `clauz3 ui`
 start reports it. Fix or reinstall the library, or deselect it for the
 conversation. A library in the old layout that ended up under
-`.clauz3/cz3tools/` (as older clauz3 versions did when it was selected in the
-Libraries view) is fixed by removing it and installing it again.
+`.clauz3/cz3tools/` is fixed by removing it and installing it again.
 
 ### Installing from a git remote
 

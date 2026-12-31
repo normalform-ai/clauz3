@@ -194,7 +194,7 @@ model there is no leak to state, let alone bound.
 
 ### Where they compose
 
-The pairing is unusually clean, because `clauz3` now owns its interpreter:
+The pairing is unusually clean, because `clauz3` owns its interpreter:
 `clauz3.interp` runs the proved subset directly instead of handing it to CPython
 (see [subset-interpreter](../todos/subset-interpreter.md)). Capabilities are
 metadata on values in exactly that kind of interpreter. A combined system would

@@ -12,8 +12,8 @@ model (`normalform-ai/clauz3-lean`). The user-facing reference is
    `Book.all(lambda b: b.r.name in names)`. It works in `all`, `where`,
    `empty`, `count`, `sum`, `distinct` and `shares_value`. Row fields are
    `str`, `int` or `bool`, so projection is one level below the fact field.
-2. **Bare row returns.** A trusted function may be annotated `-> SomeRow`. It
-   no longer has to return a one-element `list[SomeRow]`.
+2. **Bare row returns.** A trusted function may be annotated `-> SomeRow`,
+   without wrapping the row in a one-element `list[SomeRow]`.
 3. **Sealed rows.** `class Data(clauz3.Row, sealed=True)` declares a
    schema only trusted code may construct. The prover and the interpreter
    both refuse `Data(...)` in an agent-authored program, and refuse a
@@ -46,21 +46,20 @@ that changes.
   `ensures` constrain the result through the existing guarded-postcondition
   path, and the Unicode domain is added for every `str` field, as for one
   element of a `list[S]`.
-- **Row domains share one quantifier.** A row's Unicode domain used to be
-  one `∀` per `str` field; it is now a single `∀ i` whose body bounds every
-  field at `i` (each conjunct guarded by its own field's length). This is
-  equivalent, applies to query rows too, and makes refutations over rows
-  with several text fields cheaper.
+- **Row domains share one quantifier.** A row's Unicode domain is a
+  single `∀ i` whose body bounds every field at `i` (each conjunct guarded by
+  its own field's length). It is equivalent to one `∀` per `str` field, applies
+  to query rows too, and makes refutations over rows with several text fields
+  cheaper.
 - **Unicode domains are checked lazily.** Z3 5.x is slow to satisfy the
   domain quantifier once an `ensures` fixes a row field to a literal (`kind
-  == "released"`). That doubled the data-use library's proof time, from 28 s
-  to 55 s of CPU for its 21 cases; Z3 4.16, which clauz3 locks, shows only
-  32 s. The prover now solves each obligation without the generated domains
+  == "released"`), and Z3 4.16, which clauz3 locks, is slowed by it to a lesser
+  degree. The prover therefore solves each obligation without the generated domains
   of fresh strings, rows and query results. An `unsat` answer holds a
   fortiori. A `sat` model counts only once decoding shows every bounded
   string is valid Unicode; otherwise the complete check runs. This is an
-  implementation strategy, not an encoding change: the formula decided is
-  the same, so the Lean model needs no new obligation.
+  implementation strategy and not part of the encoding: the formula decided is
+  the same, so the Lean model needs no obligation for it.
 - **Sealing and the boundary check** add no solver terms. They are
   admission rules: the symbolic executor refuses the constructor call
   `S(...)` for a sealed `S`, and a trusted call whose Row-annotated

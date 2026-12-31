@@ -117,7 +117,7 @@ at contract-solve time over `ctx.facts`, which symbolic execution has already
 flattened into program order (branch facts are merged into one guarded layer),
 so the executor itself is unchanged.
 
-## Limitations (v1)
+## Limitations
 
 - **No effects inside loops.** A trusted effect reached under a `for`-loop
   quantifier records a single guarded fact with no per-iteration ordering, which

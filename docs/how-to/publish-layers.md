@@ -140,7 +140,7 @@ So treat effect function names as interface:
   do not occupy the shared namespace;
 - if you add `@deal.has(...)` markers for deal's runtime guard and
   `clauz3 lint`, keep them honest about the worst case the body can do. Markers
-  no longer address anything in a contract or policy, but `lint` checks the
+  do not address anything in a contract or policy, but `lint` checks the
   body against them.
 
 ## Packaging: a plain git tree, not a wheel

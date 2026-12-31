@@ -16,15 +16,13 @@ Titles, origins, and mock badges are library declarations; the SHA-256
 fingerprints identify the selected source. A mock badge does not enforce isolation.
 
 For a directory boundary use
-`rules.only_reads_files_under(clauz3.DirectoryPath("data"))`. The legacy
-`only_read_under("test.md")` still permits `test.md.bak`.
+`rules.only_reads_files_under(clauz3.DirectoryPath("data"))`. `only_read_under("test.md")` compares prefixes, so it also permits `test.md.bak`.
 Descriptions name the specific effects they constrain; the coverage panel
 continues to show which other effects have guarantees.
 
 ## Define a trusted description
 
-The existing `@contract` form still works. A trusted library can opt in with
-a `description` argument:
+A trusted library can add a `description` argument to `@contract`:
 
 ```python
 @contract(description="Every filesystem.read_file or filesystem.read_lines path must start with {root}.")
@@ -42,7 +40,7 @@ Python still defines the executable contract semantics. Changing a template
 changes trusted source identity, so remembered approvals cannot silently match
 a modified library.
 
-The first renderer supports parameters annotated as `str`, `int`, `float`, or
+The renderer supports parameters annotated as `str`, `int`, `float`, or
 `bool`, `FilePath`, `DirectoryPath`, or a list of one of these (`list[FilePath]`), including ordinary postponed
 annotations. Typed paths render as quoted path strings while their signature and exported
 LinkML ranges retain the file/directory distinction. A list renders as a JSON array. Every parameter must appear in the

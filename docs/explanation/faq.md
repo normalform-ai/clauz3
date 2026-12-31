@@ -90,11 +90,11 @@ A trusted layer can add a further runtime layer about its *own bodies* —
 which side effects each one may have — with
 [deal](../how-to/deal.md), which is also what `clauz3 lint` checks.
 
-The piece that genuinely is *not* implemented yet is binding the **approval
+The piece that genuinely is *not* implemented is binding the **approval
 receipt** into that runtime boundary, so a trusted effect could refuse to run
-without a valid receipt (see the README "Status" section). The earlier claim
-that "there is no runtime enforcement" was wrong: the contract enforcement is
-real and live. See [Concepts](concepts.md#static-proof-vs-runtime) for how the
+without a valid receipt (see the README "Status" section). The
+trusted layer's conditions are enforced at runtime without it; guarantees are
+checked only by the static proof. See [Concepts](concepts.md#static-proof-vs-runtime) for how the
 two layers relate and [the email example](../examples/email.md#the-runtime-layer)
 for the runtime layer in action.
 

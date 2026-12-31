@@ -227,8 +227,8 @@ servers, or SDK options. In restricted Claude mode, this is harness confinement 
 than an OS sandbox against other processes running as the same user.
 
 Text prompts are supported. Attachments, agent slash commands, model switching
-during a conversation, concurrent agent conversations, and remote hosting are outside
-this first version. See [workspace architecture](../development/workspace-ui.md)
+during a conversation, concurrent agent conversations, and remote hosting are not
+supported. See [workspace architecture](../development/workspace-ui.md)
 for the implementation and verification commands.
 
 ### Stopping the workspace
@@ -271,7 +271,7 @@ clauz3 start claude
 
 Requires an installed, authenticated Claude Code CLI, version **2.1.283 or
 newer**. The launcher checks the version before starting its services because
-older clients may not enforce the native-command restrictions. In an empty
+versions below that may not enforce the native-command restrictions. In an empty
 project, the launcher offers a library chooser before starting the agent. Press Enter
 to install the recommended File work bundle (`filesystem`), choose File
 work + Git/GitHub, select individual bundled or global
@@ -378,7 +378,7 @@ approval request still names the session's complete library selection.
 Effects are found by literal names only: a contract that names another
 library's effect through a computed string refuses, as unsupported, when that
 library is otherwise unused, so name it literally or import it. A broken
-library the program cannot reach no longer refuses it. `clauz3 prove` always
+library the program cannot reach does not cause a refusal. `clauz3 prove` always
 loads every root it is given.
 
 Use `status()` when a harness backgrounds a call. It reports `checking`,
@@ -455,15 +455,14 @@ uvx --no-cache --from /path/to/clauz3 clauz3 start claude
 
 `--refresh-package clauz3` alone can still reuse an older tool environment for
 the same local package version. An already running session also keeps its
-original installation; exit it before relaunching. The current startup check
+original installation; exit it before relaunching. The startup check
 lists `run`, `tools`, `libraries`, `status`, `list_skills`, and `read_skill`.
-A banner listing only the first three indicates an older installation.
+A banner missing any of these means that a different installation is running.
 
 If a run is backgrounded, that does not mean it proved or reached approval.
 Use `status`: only `awaiting_approval` confirms a pending request in the service.
-An older session without `status` can spend a long time proving while the
-approval queue remains empty. Restart with the current code for the default
-30-second proof deadline; resubmitting to the old session can start another
+A session whose tools do not include `status` is running a different installation
+and may have no proof deadline. Restart it; resubmitting can start another
 expensive proof without making an approval appear.
 
 ### Workspace edit
@@ -906,8 +905,6 @@ Proving several entries in one invocation pays interpreter and import start-up
 once instead of per file.
 
 Python callers should use `clauz3.prover.prove_path(entry, trusted_roots=...)`.
-The obsolete `clauz3.prover.prove_paths(...)` compatibility wrapper has been
-removed; it previously accepted only a single-element iterable.
 
 ```
 clauz3 prove [--trusted-root PATH ...] [--trusted-roots PATH ...]

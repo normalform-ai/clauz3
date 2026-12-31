@@ -18,9 +18,8 @@ gestures at.
 
 Three trusted effects, each with a per-call precondition lifted into a
 proof obligation. The volume, hours, and copies bounds are written in
-natural chained-comparison form (`0 < volume_ul <= 200`); see
-[issue #43](https://github.com/cmungall/agent-deal/issues/43) for the
-fix that made this idiomatic form actually enforce both bounds.
+natural chained-comparison form (`0 < volume_ul <= 200`), which enforces both
+bounds.
 
 {{ include_file("examples/lims/tools/lims/trusted/effects.py") }}
 

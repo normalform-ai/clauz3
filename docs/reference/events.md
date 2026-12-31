@@ -97,7 +97,7 @@ def read_only() -> ContractSpec:
     return Write.empty()
 ```
 
-`never_read_under("/repo/PRECIOUS.md")` now refuses `read_file`, `grep` and a
+`never_read_under("/repo/PRECIOUS.md")` refuses `read_file`, `grep` and a
 `copy` or `move` from that file. Moving the file and reading it under a new
 name is refused at the move, because a move reads its source.
 
