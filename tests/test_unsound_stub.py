@@ -60,6 +60,10 @@ def test_no_trusted_layer_uses_a_shell(path: Path) -> None:
         ("subprocess.getoutput(command)", "subprocess.getoutput"),
         ("subprocess.run(['/bin/bash', '-lc', command])", "bash -c"),
         ("subprocess.run(['cmd.exe', '/C', command])", "cmd -c"),
+        ("subprocess.run(['cmd', '/k', command])", "cmd -c"),
+        ("subprocess.run(['env', 'sh', '-c', command])", "sh -c"),
+        ("subprocess.run(['pwsh', '-EncodedCommand', command])", "pwsh -c"),
+        ("subprocess.run(command, **use_shell)", "**options"),
     ],
 )
 def test_lint_finds_each_way_to_reach_a_shell(

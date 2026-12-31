@@ -1,9 +1,18 @@
 """The approval cards point at values that are easy to misread."""
 
+import doctest
+from pathlib import Path
+from types import ModuleType
+from typing import Any, cast
+
 import pytest
 from fastapi.testclient import TestClient
 
+from clauz3 import lint
+from clauz3.approvals import descriptions
+from clauz3.approvals import value_warnings as warnings_module
 from clauz3.approvals.descriptions import render_guarantees
+from clauz3.approvals.profiles.store import ProfileStore
 from clauz3.approvals.service import create_approval_app
 from clauz3.approvals.value_warnings import LONG_VALUE, value_warnings
 from clauz3.sessions.terminal_bridge import render_request
@@ -23,7 +32,8 @@ def _only(*addresses: str) -> str:
         ("a\u00a0b", "hidden characters: U+00A0 NO-BREAK SPACE"),
         ("a\x1b[2J", "hidden characters: U+001B unnamed control character"),
         ("\uff42ob@example.com", "U+FF42 FULLWIDTH LATIN SMALL LETTER B"),
-        ("bob@example.com ", "starts or ends with a space"),
+        ("bob@example.com ", "starts or ends with whitespace"),
+        ("bob@example.com\t", "starts or ends with whitespace"),
         ("a" * (LONG_VALUE + 1), "is 101 characters long"),
     ],
 )
@@ -117,3 +127,20 @@ def test_warning_text_is_escaped_in_the_page() -> None:
     )
     assert "contract-warning" in page
     assert "<b>" not in page
+
+
+def test_saved_history_keeps_the_warnings(tmp_path: Path) -> None:
+    """The profile page draws a past card from the saved record."""
+    guarantee = _only("bob@example.com ")
+    warnings = value_warnings([guarantee])
+    store = ProfileStore(tmp_path / "profile.db", project=tmp_path)
+    store.record({"guarantees": [guarantee], "value_warnings": warnings}, None)
+    [event] = cast(list[dict[str, Any]], store.snapshot()["history"])
+    assert event["record"]["value_warnings"] == warnings
+
+
+@pytest.mark.parametrize("module", [descriptions, warnings_module, lint])
+def test_doctests(module: ModuleType) -> None:
+    result = doctest.testmod(module)
+    assert result.attempted > 0
+    assert result.failed == 0

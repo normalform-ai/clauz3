@@ -73,6 +73,8 @@ _SHELL_CALLS = frozenset(
 _SHELLS = frozenset(
     {"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"}
 )
+#: The option after which each of those takes a command as text.
+_COMMAND_FLAG = re.compile(r"-[a-z]*c|/[ck]|-command|-encodedcommand", re.IGNORECASE)
 
 
 class LintError(Exception):
@@ -187,19 +189,26 @@ def _shell_uses(tree: ast.Module) -> Iterator[tuple[ast.expr, str]]:
                 for keyword in node.keywords
             ):
                 yield node, "shell="
-        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+            # Unpacked options could hold ``shell=True``.
+            elif target.startswith("subprocess.") and any(
+                keyword.arg is None for keyword in node.keywords
+            ):
+                yield node, "**options"
+        elif isinstance(node, (ast.List, ast.Tuple)):
             words = [
-                item.value if isinstance(item, ast.Constant) else None
+                str(item.value) if isinstance(item, ast.Constant) else ""
                 for item in node.elts
             ]
-            shell = re.split(r"[/\\]", str(words[0]))[-1].removesuffix(".exe")
-            command_flag = any(
-                isinstance(word, str)
-                and re.fullmatch(r"-[a-z]*c|/c|-command", word, re.IGNORECASE)
-                for word in words[1:]
-            )
-            if shell in _SHELLS and command_flag:
-                yield node, f"{shell} -c"
+            names = [
+                re.split(r"[/\\]", word)[-1].removesuffix(".exe") for word in words
+            ]
+            # Not only the first word: ``env`` and ``sudo`` run what follows them.
+            for index, name in enumerate(names):
+                if name in _SHELLS and any(
+                    _COMMAND_FLAG.fullmatch(word) for word in words[index + 1 :]
+                ):
+                    yield node, f"{name} -c"
+                    break
 
 
 def _line(lines: Sequence[str], row: int) -> str:

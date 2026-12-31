@@ -133,7 +133,7 @@ def _single_value_warnings(value: str) -> list[str]:
     r"""What is easy to misread in one value.
 
     >>> _single_value_warnings("bob@example.com ")
-    ["'bob@example.com ' starts or ends with a space"]
+    ["'bob@example.com ' starts or ends with whitespace"]
     >>> print(*_single_value_warnings("n\u202eotes"))
     'n\u202eotes' has hidden characters: U+202E RIGHT-TO-LEFT OVERRIDE
     >>> [_single_value_warnings(v) for v in ("Jos\u00e9", "\u8868.pdf", "a\nb")]
@@ -151,8 +151,8 @@ def _single_value_warnings(value: str) -> list[str]:
         ch for word in re.findall(r"[^\W_]+", value) for ch in _disguised(word)
     ]:
         found.append(f"{shown} mixes alphabets: {_names(mixed)}")
-    if value != value.strip(" "):
-        found.append(f"{shown} starts or ends with a space")
+    if value != value.strip():
+        found.append(f"{shown} starts or ends with whitespace")
     if len(value) > LONG_VALUE:
         found.append(
             f"{shown} is {len(value)} characters long: read it to the end in the call"

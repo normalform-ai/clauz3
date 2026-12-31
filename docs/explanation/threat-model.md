@@ -120,7 +120,7 @@ warning beside a guarantee when one of its values:
 - contains invisible, control or right-to-left override characters;
 - mixes alphabets, as in a Latin word with one Cyrillic letter;
 - uses styled forms of ordinary characters, such as full-width letters;
-- starts or ends with a space;
+- starts or ends with a space, tab or line break;
 - is longer than 100 characters;
 - resembles another value in the same request, as `exarnple` resembles `example`.
 

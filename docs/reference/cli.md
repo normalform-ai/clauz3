@@ -1183,7 +1183,9 @@ for ClauZ3's native condition decorators. It can report:
 - `CLZ001 text passed to a shell` for `shell=True` (or any `shell=` that is not
   a literal false value), `os.system`, `os.popen`, `subprocess.getoutput`,
   `asyncio.create_subprocess_shell` and argument lists such as
-  `["sh", "-c", ...]`. This one is clauz3's own check; the
+  `["sh", "-c", ...]`. Options unpacked into a `subprocess` call are reported
+  too, because they may turn the shell on. It does not see `shell` passed by
+  position or a command built elsewhere. This one is clauz3's own check; the
   [threat model](../explanation/threat-model.md#the-event-is-right-and-the-body-does-more)
   shows why it matters.
 
