@@ -1180,6 +1180,12 @@ for ClauZ3's native condition decorators. It can report:
   `@clauz3.ensures(lambda result: result > 0)`.
 - `DEL050 missed marker (syscall)` when a body calls `subprocess.run` but
   its optional `@deal.has(...)` declaration lacks `syscall`.
+- `CLZ001 text passed to a shell` for `shell=True` (or any `shell=` that is not
+  a literal false value), `os.system`, `os.popen`, `subprocess.getoutput`,
+  `asyncio.create_subprocess_shell` and argument lists such as
+  `["sh", "-c", ...]`. This one is clauz3's own check; the
+  [threat model](../explanation/threat-model.md#the-event-is-right-and-the-body-does-more)
+  shows why it matters.
 
 Contract checks do not require `@deal.has`. Adding it opts into marker
 checks; `@clauz3.trusted` alone declares the proof boundary and supplies no

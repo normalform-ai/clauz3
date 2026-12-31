@@ -40,7 +40,9 @@ section in the bundled UI.
 
 The browser opens on **Awaiting approval**. Each card shows the declared
 guarantees and coverage, with approval controls on the same page. Expand the
-source, proofs or request details when needed. **Approved** and **Rejected**
+source, proofs or request details when needed. A "Check this value" warning
+marks a guarantee whose text is
+[easy to misread](../explanation/threat-model.md#values-that-look-like-other-values). **Approved** and **Rejected**
 show decisions from the current service session, including policy decisions
 and requests for more information.
 

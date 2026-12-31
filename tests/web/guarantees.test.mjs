@@ -81,3 +81,15 @@ test("describes a host-attested asker as the service card does", () => {
   assert.equal(describe({ kind: "admin", name: "Mallory" }), null);
   assert.equal(describe(undefined), null);
 });
+
+test("warnings about a guarantee's values follow its expression as inert text", () => {
+  const spoofed = "mail.only(['bob@ex\u0430mple.com'])", plain = "mail.at_most(1)";
+  const list = render({
+    guarantees: [spoofed, plain],
+    value_warnings: { [spoofed]: ["<b>mixes alphabets</b>"] },
+  });
+  const [flagged, ordinary] = list.children;
+  assert.equal(flagged.children[1].className, "contract-warning");
+  assert.equal(flagged.children[1].textContent, "Check this value: <b>mixes alphabets</b>");
+  assert.ok(!ordinary.children.some(node => node.className === "contract-warning"));
+});

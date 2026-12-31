@@ -83,6 +83,7 @@ from clauz3.approvals.remote import (
 )
 from clauz3.approvals.ui import SCRIPT as UI_SCRIPT
 from clauz3.approvals.ui import STYLE as UI_STYLE
+from clauz3.approvals.value_warnings import value_warnings
 from clauz3.approvals.workspace import WEB as APPROVAL_WEB
 from clauz3.approvals.workspace import profile_page as render_profile_page
 from clauz3.libraries.mock_metadata import mock_declarations
@@ -869,6 +870,11 @@ def create_approval_app(
                 # neither, and say the card's notes could not be verified.
                 record["domain_notices"] = []
                 record["domain_notices_unverified"] = True
+            # Computed from the request's own text, so it needs no verified layer
+            # and a submitter can neither forge nor omit a warning.
+            record["value_warnings"] = value_warnings(
+                [str(item) for item in _list(payload.get("guarantees"))]
+            )
             if presentation is not None:
                 for field in (
                     "contract_documentation",

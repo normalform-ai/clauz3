@@ -17,6 +17,11 @@ CASES = [
     ("aliased_guarantee_name_fail.py", Conclusion.FAIL, "guarantee"),
     ("only_bob_pass.py", Conclusion.OK, "assertion, guarantee"),
     ("only_bob_fail.py", Conclusion.FAIL, "guarantee"),
+    ("lookalike_ascii_fail.py", Conclusion.FAIL, "guarantee"),
+    ("lookalike_cyrillic_fail.py", Conclusion.FAIL, "guarantee"),
+    ("trailing_space_fail.py", Conclusion.FAIL, "guarantee"),
+    # The guarantee names the lookalike, so this holds; see the threat model.
+    ("lookalike_approved_pass.py", Conclusion.OK, "assertion, guarantee"),
     ("none_pass.py", Conclusion.OK, "guarantee"),
     ("none_fail.py", Conclusion.FAIL, "guarantee"),
     (

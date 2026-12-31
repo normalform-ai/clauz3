@@ -29,6 +29,7 @@ window.clauz3RenderGuarantees = (record) => {
   const documentation = record.contract_documentation;
   const identities = record.contract_identities;
   const scopes = mapping(record.contract_scopes) ? record.contract_scopes : {};
+  const warnings = mapping(record.value_warnings) ? record.value_warnings : {};
   const guarantees = text("ul", "", "profile-guarantees");
   for (const guarantee of Array.isArray(record.guarantees) ? record.guarantees : []) {
     const item = text("li", "");
@@ -44,6 +45,8 @@ window.clauz3RenderGuarantees = (record) => {
       item.append(library);
     }
     item.append(text("code", resolved ? identity.call : guarantee, "contract-expression"));
+    for (const warning of Array.isArray(warnings[guarantee]) ? warnings[guarantee] : [])
+      item.append(text("p", `Check this value: ${warning}`, "contract-warning"));
     if (sentence) item.append(text("p", sentence, "contract-description"));
     const note = Object.hasOwn(window.clauz3ScopeNotes, scopes[guarantee]) ? window.clauz3ScopeNotes[scopes[guarantee]] : null;
     if (note) item.append(text("p", note, "contract-scope"));

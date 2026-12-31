@@ -139,7 +139,9 @@ What remains open:
   further.
 - **The trusted layer must be honest.** Every bound above assumes the trusted
   effects declare what they actually do. See the
-  [environment contract](background.md#environment-contract).
+  [environment contract](background.md#environment-contract), and
+  [When a proof does not mean what it seems](threat-model.md) for how this
+  fails and how a true contract can still mislead.
 
 ## Where this leaves instructions
 

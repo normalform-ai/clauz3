@@ -30,7 +30,9 @@ two compare, and
 [Defend against malicious repos](../how-to/malware-repo-defense.md) for the
 data-flow contracts that come closest here.
 [Instructions are not controls](instructions-and-contracts.md) walks through
-the research on indirect injection and where a contract bounds it.
+the research on indirect injection and where a contract bounds it, and
+[When a proof does not mean what it seems](threat-model.md) covers what an
+attacker can still try against the person approving.
 
 ### Does it sandbox the code or stop it doing arbitrary things?
 
@@ -67,6 +69,9 @@ is what you rely on.
 Then the proof is only as good as that stub. The trusted layer is the root of
 trust by design; keeping it small and audited is the whole job. `clauz3` moves
 trust from the agent to a small audited layer — it does not abolish trust.
+[When a proof does not mean what it seems](threat-model.md#the-trusted-layer-is-wrong)
+shows an honest-looking stub that voids its own proof, and lists the rules that
+prevent it.
 
 ### Can the agent just give a weak contract?
 

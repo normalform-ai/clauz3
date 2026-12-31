@@ -133,6 +133,9 @@ STYLE = """
 
 .contract-description { margin: .3rem 0 0; color: #53635c; }
 .contract-expression { display: block; overflow-wrap: anywhere; }
+.contract-warning { margin: .3rem 0 0; padding: .35rem .6rem; color: #7c4d15;
+  background: #fdf0de; border-left: 4px solid #c2410c; font-weight: 600;
+  overflow-wrap: anywhere; }
 .contract-list > li, .profile-guarantees > li { margin-bottom: 1rem; }
 .request-card .contract-details, .profile-guarantees .contract-details {
   margin: .15rem 0 .65rem;

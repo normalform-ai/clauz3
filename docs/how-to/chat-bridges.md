@@ -327,7 +327,8 @@ terminal.
 (off the event loop, because it takes the approval service's lock) and
 `print_requests` prints each new pending request with `render_request`. The
 card has what the web UI shows before a decision: the guarantees with their
-descriptions and the contract each resolved to; the fixed notices of the
+descriptions, the contract each resolved to and any `value_warnings` about
+values that are easy to misread; the fixed notices of the
 domains the program uses, under `Beyond this approval` (for example that an
 agent the program hands work to acts under its own permissions; the
 heading is marked `stated by the request, not verified` when the service
