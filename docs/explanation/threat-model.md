@@ -130,7 +130,8 @@ ends, because the end of a host name decides where it leads.
 
 What it cannot do is recognise `bob@exarnple.com` on its own. That is a valid
 address, and `clauz3` does not know who you meant. It also knows only the common
-Cyrillic and Greek lookalikes, not every pair in Unicode. Compare names, addresses
+Cyrillic and Greek lookalikes, not every pair in Unicode: a dotless `ı` in place
+of `i` gets no warning. Compare names, addresses
 and amounts with a source other than the agent.
 
 ### True guarantees about the wrong thing
