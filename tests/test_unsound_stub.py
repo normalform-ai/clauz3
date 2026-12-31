@@ -39,6 +39,12 @@ def test_the_proof_holds_but_the_effect_writes_a_second_file(
     assert {path.name for path in tmp_path.iterdir()} == {"note.txt", "extra.txt"}
 
 
+def test_the_shell_check_covers_examples_and_bundled_libraries() -> None:
+    """An empty glob would skip the check below instead of failing it."""
+    for folder in ("examples", "src/clauz3/stdlib", "src/clauz3/tutorials"):
+        assert any(path.is_relative_to(ROOT / folder) for path in TRUSTED), folder
+
+
 def test_lint_reports_the_unsound_stub() -> None:
     assert SHELL_CODE in [violation.code for violation in lint_file(EFFECTS)]
 
@@ -60,7 +66,7 @@ def test_no_trusted_layer_uses_a_shell(path: Path) -> None:
         ("subprocess.getoutput(command)", "subprocess.getoutput"),
         ("subprocess.run(['/bin/bash', '-lc', command])", "bash -c"),
         ("subprocess.run(['cmd.exe', '/C', command])", "cmd -c"),
-        ("subprocess.run(['cmd', '/k', command])", "cmd -c"),
+        ("subprocess.run(['CMD.EXE', '/k', command])", "cmd -c"),
         ("subprocess.run(['env', 'sh', '-c', command])", "sh -c"),
         ("subprocess.run(['pwsh', '-EncodedCommand', command])", "pwsh -c"),
         ("subprocess.run(command, **use_shell)", "**options"),

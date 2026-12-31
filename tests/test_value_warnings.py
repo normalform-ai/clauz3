@@ -27,6 +27,7 @@ def _only(*addresses: str) -> str:
     [
         ("bob@ex\u0430mple.com", "mixes alphabets: U+0430 CYRILLIC SMALL LETTER A"),
         ("\u0430\u0440\u0440\u04cf\u0435.com", "U+04CF CYRILLIC SMALL LETTER PALOCHKA"),
+        ("\u0430.txt", "mixes alphabets: U+0430 CYRILLIC SMALL LETTER A"),
         ("notes\u202egpj.exe", "hidden characters: U+202E RIGHT-TO-LEFT OVERRIDE"),
         ("bob\u200b@example.com", "hidden characters: U+200B ZERO WIDTH SPACE"),
         ("a\u00a0b", "hidden characters: U+00A0 NO-BREAK SPACE"),
@@ -50,6 +51,7 @@ def test_a_misleading_value_is_flagged(value: str, expected: str) -> None:
         "bob@example.com",
         "Jos\u00e9@example.com",
         "\u043e\u0442\u0447\u0451\u0442.pdf",  # an ordinary Russian word
+        "\u043e \u043f\u0440\u043e\u0435\u043a\u0442\u0435.txt",  # "about the project"
         "\u8868report.pdf",
         "line one\n\tline two",
         "a" * LONG_VALUE,

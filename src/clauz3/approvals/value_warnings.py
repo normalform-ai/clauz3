@@ -147,9 +147,7 @@ def _single_value_warnings(value: str) -> list[str]:
         found.append(
             f"{shown} has styled versions of ordinary characters: {_names(styled)}"
         )
-    if mixed := [
-        ch for word in re.findall(r"[^\W_]+", value) for ch in _disguised(word)
-    ]:
+    if mixed := _disguised(value):
         found.append(f"{shown} mixes alphabets: {_names(mixed)}")
     if value != value.strip():
         found.append(f"{shown} starts or ends with whitespace")
@@ -171,26 +169,32 @@ def _is_styled_ascii(ch: str) -> bool:
     )
 
 
-def _disguised(word: str) -> list[str]:
-    r"""The letters of ``word`` that pass for Latin ones.
+def _disguised(value: str) -> list[str]:
+    r"""The letters of ``value`` that pass for Latin ones.
 
-    Either the word mixes Latin with a script that has lookalikes, or every
-    letter in it has a Latin twin. Ordinary words in those scripts have neither.
+    Either every letter from a script with lookalikes has a Latin twin, or a
+    word mixes such a script with Latin. An ordinary name in those scripts, even
+    with a Latin file extension, does neither.
 
-    >>> [len(_disguised(w)) for w in ("p\u0430ypal", "\u0430\u0440\u0440\u04cf\u0435")]
-    [1, 5]
-    >>> _disguised("\u043e\u0442\u0447\u0451\u0442")
+    >>> [len(_disguised(v)) for v in ("p\u0430ypal", "\u0430.txt")]
+    [1, 1]
+    >>> _disguised("\u043e \u043f\u0440\u043e\u0435\u043a\u0442\u0435.txt")
     []
     """
-    letters = [ch for ch in word if ch.isalpha()]
-    foreign = [
+    foreign = [ch for ch in value if _script(ch) in _LOOKALIKE_SCRIPTS]
+    if all(ch in _LATIN_TWINS for ch in foreign) and sum(map(str.isalpha, value)) > 1:
+        return foreign
+    return [
         ch
-        for ch in letters
-        if unicodedata.name(ch, "").split(" ", 1)[0] in _LOOKALIKE_SCRIPTS
+        for word in re.findall(r"[^\W_]+", value)
+        if "LATIN" in map(_script, word)
+        for ch in word
+        if _script(ch) in _LOOKALIKE_SCRIPTS
     ]
-    has_latin = any(unicodedata.name(ch, "").startswith("LATIN") for ch in letters)
-    all_twins = len(letters) > 1 and all(ch in _LATIN_TWINS for ch in letters)
-    return foreign if has_latin or all_twins else []
+
+
+def _script(ch: str) -> str:
+    return unicodedata.name(ch, "").split(" ", 1)[0] if ch.isalpha() else ""
 
 
 def _skeleton(value: str) -> str:

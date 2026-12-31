@@ -51,7 +51,9 @@ from clauz3.approvals.descriptions import (
     coverage_severity,
     notice_lines,
     scope_note,
-    warning_lines,
+)
+from clauz3.approvals.descriptions import (
+    warning_lines as value_warning_lines,
 )
 from clauz3.sessions.bridges import BridgeHost, DecisionRefused
 
@@ -170,7 +172,9 @@ def _guarantee_lines(record: Mapping[str, Any]) -> list[str]:
             identities.get(str(expression)) if isinstance(identities, dict) else None
         )
         lines.append(f"  - {plain(expression)}")
-        lines += [f"    ! {plain(text)}" for text in warning_lines(record, expression)]
+        lines += [
+            f"    ! {plain(text)}" for text in value_warning_lines(record, expression)
+        ]
         if sentence:
             lines.append(f"    {plain(sentence)}")
         if (note := scope_note(scopes, expression)) is not None:

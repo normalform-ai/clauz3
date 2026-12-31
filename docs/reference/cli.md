@@ -1185,7 +1185,8 @@ for ClauZ3's native condition decorators. It can report:
   `asyncio.create_subprocess_shell` and argument lists such as
   `["sh", "-c", ...]`. Options unpacked into a `subprocess` call are reported
   too, because they may turn the shell on. It does not see `shell` passed by
-  position or a command built elsewhere. This one is clauz3's own check; the
+  position, a command built elsewhere, or a Windows command written as one string
+  (`"cmd /c ..."`), and there is no way to silence it for one line. This one is clauz3's own check; the
   [threat model](../explanation/threat-model.md#the-event-is-right-and-the-body-does-more)
   shows why it matters.
 

@@ -200,7 +200,8 @@ def _shell_uses(tree: ast.Module) -> Iterator[tuple[ast.expr, str]]:
                 for item in node.elts
             ]
             names = [
-                re.split(r"[/\\]", word)[-1].removesuffix(".exe") for word in words
+                re.split(r"[/\\]", word.lower())[-1].removesuffix(".exe")
+                for word in words
             ]
             # Not only the first word: ``env`` and ``sudo`` run what follows them.
             for index, name in enumerate(names):
