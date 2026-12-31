@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS_TIMEOUT_SECONDS = 30 * 60
+#: One program per core, capped so that Z3's wall-clock limits stay meaningful
+#: on a shared machine. CI runners have four cores.
+JOBS = min(os.cpu_count() or 1, 4)
 
 
 @pytest.mark.differential_corpus
@@ -30,6 +34,8 @@ def test_corpus_differential_sweep(tmp_path: Path) -> None:
         "2",
         "--timeout-ms",
         "10000",
+        "--jobs",
+        str(JOBS),
         "--verbose",
         "--json",
         str(report_path),
