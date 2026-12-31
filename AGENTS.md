@@ -49,7 +49,7 @@ documented in `docs/development/workspace-ui.md`.
   bundled-library case once, pinning its exact conclusion
   (`tests/test_example_provers.py`, `tests/test_email_prover.py`,
   `tests/test_bank_prover.py`, `tests/test_stdlib_case_conclusions.py`,
-  `tests/test_text_library.py`), and runs the Justfiles' other checks (effects
+  `tests/test_text_library.py`, `tests/test_agent_benchmark_examples.py`), and runs the Justfiles' other checks (effects
   lint, the `db` and `google_workspace` runtime suites) in
   `tests/test_bundled_suites.py`. A new case needs a row in its table.
 - `just check`: run ruff formatting/linting and strict mypy.

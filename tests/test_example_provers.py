@@ -35,10 +35,27 @@ PINNED_EXAMPLES = (
 )
 # Bank, email, notes-service (which also needs stdlib:auth's root) and
 # meeting-notes (which uses stdlib:google_workspace's Docs root) have
-# dedicated proof tables. Name them so adding a new example
-# requires an explicit decision about exact conclusion coverage: ``just test``
-# no longer runs the example Justfiles, so these tables are where cases prove.
-SEPARATELY_PINNED_EXAMPLES = {"bank", "email", "meeting-notes", "notes-service"}
+# dedicated proof tables. So do the examples modelled on published agent
+# benchmarks, in tests/test_agent_benchmark_examples.py. Name them so adding
+# a new example requires an explicit decision about exact conclusion coverage:
+# ``just test`` no longer runs the example Justfiles, so these tables are where
+# cases prove.
+SEPARATELY_PINNED_EXAMPLES = {
+    "bank",
+    "email",
+    "meeting-notes",
+    "notes-service",
+    "airline",
+    "chat",
+    "hotel",
+    "inbox",
+    "office",
+    "payments",
+    "retail",
+    "telecom",
+    "teller",
+    "travel",
+}
 
 CASES = [
     # cloud: hard spend caps on deploys, plus a cap-restored-at-end fluent.

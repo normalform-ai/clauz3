@@ -556,7 +556,7 @@ def corpus_cases(root: Path) -> list[Path]:
 
 #: Examples with no trusted layer of their own, and the bundled library each
 #: one's programs use.
-STDLIB_EXAMPLES = {"meeting-notes": "google_workspace"}
+STDLIB_EXAMPLES = {"inbox": "google_workspace", "meeting-notes": "google_workspace"}
 
 
 def corpus_roots(case: Path) -> tuple[list[Path], list[Path]]:
