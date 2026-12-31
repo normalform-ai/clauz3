@@ -1186,7 +1186,7 @@ for ClauZ3's native condition decorators. It can report:
   `["sh", "-c", ...]`. Options unpacked into a `subprocess` call are reported
   too, because they may turn the shell on. It does not see `shell` passed by
   position, `os.exec*` and `os.spawn*`, a command built elsewhere, or a Windows command written as one string
-  (`"cmd /c ..."`), and there is no way to silence it for one line. This one is clauz3's own check; the
+  (`"cmd /c ..."`) or with a shortened PowerShell option (`-e`), and there is no way to silence it for one line. This one is clauz3's own check; the
   [threat model](../explanation/threat-model.md#the-event-is-right-and-the-body-does-more)
   shows why it matters.
 

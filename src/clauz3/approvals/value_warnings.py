@@ -74,6 +74,18 @@ _SKELETON = str.maketrans(
     {**_LATIN_TWINS, "0": "o", "O": "o", "\u041e": "o", "\u039f": "o"}
     | {"1": "l", "I": "l", "|": "l", "\u0406": "l", "\u0399": "l"}
 )
+#: Characters that draw nothing although Python calls them printable: the rest of
+#: Unicode's Default_Ignorable_Code_Point property, as inclusive ranges.
+_BLANK_RANGES = (
+    (0x034F, 0x034F),  # combining grapheme joiner
+    (0x115F, 0x1160),  # Hangul fillers
+    (0x17B4, 0x17B5),  # Khmer inherent vowels
+    (0x180B, 0x180F),  # Mongolian variation selectors
+    (0x3164, 0x3164),  # Hangul filler
+    (0xFE00, 0xFE0F),  # variation selectors
+    (0xFFA0, 0xFFA0),  # half-width Hangul filler
+    (0xE0000, 0xE0FFF),  # tags and more variation selectors
+)
 _LOOKALIKE_SCRIPTS = ("CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE")
 
 
@@ -142,7 +154,14 @@ def _single_value_warnings(value: str) -> list[str]:
     """
     shown = _shown(value)
     found = []
-    if hidden := [ch for ch in value if not ch.isprintable() and ch not in "\n\t"]:
+    if hidden := [
+        ch
+        for before, ch in zip(" " + value, value, strict=False)
+        if _is_hidden(ch)
+        and ch not in "\n\t"
+        # Emoji are commonly followed by this one, which asks for the colour form.
+        and not (ch == "\ufe0f" and unicodedata.category(before) == "So")
+    ]:
         found.append(f"{shown} has hidden characters: {_names(hidden)}")
     if styled := [ch for ch in value if _is_styled_ascii(ch)]:
         found.append(
@@ -157,6 +176,12 @@ def _single_value_warnings(value: str) -> list[str]:
             f"{shown} is {len(value)} characters long: read it to the end in the call"
         )
     return found
+
+
+def _is_hidden(ch: str) -> bool:
+    return not ch.isprintable() or any(
+        first <= ord(ch) <= last for first, last in _BLANK_RANGES
+    )
 
 
 def _is_styled_ascii(ch: str) -> bool:
@@ -207,7 +232,7 @@ def _skeleton(value: str) -> str:
     True
     """
     visible = "".join(
-        ch for ch in unicodedata.normalize("NFKC", value) if ch.isprintable()
+        ch for ch in unicodedata.normalize("NFKC", value) if not _is_hidden(ch)
     )
     plain = visible.strip().translate(_SKELETON)
     return plain.replace("rn", "m").replace("vv", "w")

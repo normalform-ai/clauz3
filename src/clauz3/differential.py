@@ -633,10 +633,12 @@ def check_paths(
     if jobs == 1:
         yield from map(check, paths)
         return
-    with ProcessPoolExecutor(
-        jobs, mp_context=multiprocessing.get_context("spawn")
-    ) as pool:
+    pool = ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"))
+    try:
         yield from pool.map(check, paths)
+    finally:
+        # A caller that stops early should not wait for the programs still queued.
+        pool.shutdown(cancel_futures=True)
 
 
 def summarize(reports: Sequence[CaseReport]) -> dict[str, Any]:

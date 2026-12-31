@@ -30,6 +30,10 @@ def _only(*addresses: str) -> str:
         ("\u0430.txt", "mixes alphabets: U+0430 CYRILLIC SMALL LETTER A"),
         ("notes\u202egpj.exe", "hidden characters: U+202E RIGHT-TO-LEFT OVERRIDE"),
         ("bob\u200b@example.com", "hidden characters: U+200B ZERO WIDTH SPACE"),
+        ("bob@example\ufe0f.com", "hidden characters: U+FE0F VARIATION SELECTOR-16"),
+        ("bob@example\u034f.com", "U+034F COMBINING GRAPHEME JOINER"),
+        ("bob\u3164@example.com", "hidden characters: U+3164 HANGUL FILLER"),
+        ("bob\U000e0101@example.com", "U+E0101 VARIATION SELECTOR-18"),
         ("a\u00a0b", "hidden characters: U+00A0 NO-BREAK SPACE"),
         ("a\x1b[2J", "hidden characters: U+001B unnamed control character"),
         ("\uff42ob@example.com", "U+FF42 FULLWIDTH LATIN SMALL LETTER B"),
@@ -50,6 +54,7 @@ def test_a_misleading_value_is_flagged(value: str, expected: str) -> None:
     [
         "bob@example.com",
         "Jos\u00e9@example.com",
+        "thanks \u2764\ufe0f",
         "\u043e\u0442\u0447\u0451\u0442.pdf",  # an ordinary Russian word
         "\u043e \u043f\u0440\u043e\u0435\u043a\u0442\u0435.txt",  # "about the project"
         "\u8868report.pdf",
@@ -78,6 +83,13 @@ def test_ascii_lookalikes_are_flagged_only_beside_what_they_imitate(twin: str) -
         assert value_warnings([_only(first, second)]) == {
             _only(first, second): expected
         }
+
+
+def test_a_value_with_an_invisible_character_looks_like_the_plain_one() -> None:
+    guarantee = _only("bob@example.com", "bob@example\ufe0f.com")
+    hidden, twin = value_warnings([guarantee])[guarantee]
+    assert "U+FE0F" in hidden
+    assert twin.endswith("look alike but are different")
 
 
 def test_a_long_value_warning_shows_both_ends() -> None:
