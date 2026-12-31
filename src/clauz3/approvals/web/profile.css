@@ -167,6 +167,15 @@
   color: var(--muted);
 }
 .contract-expression { display: block; overflow-wrap: anywhere; }
+.contract-warning {
+  margin: 0.3rem 0 0;
+  padding: 0.35rem 0.6rem;
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border-left: 4px solid var(--warning-strong);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 .contract-list > li, .profile-guarantees > li { margin-bottom: 1rem; }
 .request-card .contract-details,
 .profile-guarantees .contract-details {

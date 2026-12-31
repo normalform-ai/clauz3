@@ -22,6 +22,12 @@ through the import bindings; this module gives the linter the same reach by
 running it a second time over a *copy of the source* in which every contract is
 spelled the one way it recognises.
 
+One check is clauz3's own. ``CLZ001`` reports a body that hands text to a shell,
+where a file name such as ``x; rm -rf ~`` becomes a second command that no
+declared event mentions. deal sees only that a ``syscall`` happened. The check
+reads the call as written, so a command string assembled elsewhere and passed
+to a helper is not found.
+
 A copy of the source, rather than a rewritten AST, because deal re-reads the
 file with astroid whenever it is given a real filename, and that inference is
 the whole of some checks: ``DEL011`` fires on a call whose argument the
@@ -35,6 +41,7 @@ wrote, and columns move only within a rewritten decorator's own line.
 from __future__ import annotations
 
 import ast
+import re
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -49,6 +56,25 @@ from clauz3 import decorators as decorators_mod
 #: unless it is the one it knows -- so the rewrite renames it. The two words are
 #: the same length, which is why this edit cannot move anything.
 _DEAL_PREDICATE_KEYWORD = "validator"
+
+
+SHELL_CODE = "CLZ001"
+#: Standard-library calls that always run their argument through a shell.
+_SHELL_CALLS = frozenset(
+    {
+        "os.system",
+        "os.popen",
+        "subprocess.getoutput",
+        "subprocess.getstatusoutput",
+        "asyncio.create_subprocess_shell",
+        "asyncio.subprocess.create_subprocess_shell",
+    }
+)
+_SHELLS = frozenset(
+    {"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"}
+)
+#: The option after which each of those takes a command as text.
+_COMMAND_FLAG = re.compile(r"-[a-z]*c|/[ck]|-command|-encodedcommand", re.IGNORECASE)
 
 
 class LintError(Exception):
@@ -113,7 +139,77 @@ def lint_file(path: Path) -> list[Violation]:
                     content=_line(lines, error.row),
                 )
             )
+    for node, value in _shell_uses(tree):
+        violations.append(
+            Violation(
+                path=path,
+                row=node.lineno,
+                col=node.col_offset,
+                code=SHELL_CODE,
+                text="text passed to a shell; use an argument list",
+                value=value,
+                content=_line(lines, node.lineno),
+            )
+        )
     return sorted(violations, key=lambda v: (v.row, v.col, v.code))
+
+
+def _shell_uses(tree: ast.Module) -> Iterator[tuple[ast.expr, str]]:
+    """Every expression that hands text to a shell, and what does so.
+
+    >>> def uses(source):
+    ...     return [value for _, value in _shell_uses(ast.parse(source))]
+    >>> uses("import subprocess as sp; sp.run(command, shell=True)")
+    ['shell=']
+    >>> uses("subprocess.run(['sh', '-c', command])")
+    ['sh -c']
+    >>> uses("subprocess.run(['ls', path], shell=False)")
+    []
+    """
+    imports: list[ast.stmt] = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+    ]
+    # Imports inside a body count too, so look at all of them as one module.
+    aliases = decorators_mod.import_aliases(ast.Module(body=imports, type_ignores=[]))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            target = decorators_mod.canonical_target(
+                decorators_mod.dotted_name(node.func), aliases
+            )
+            if target in _SHELL_CALLS:
+                yield node, target
+            # Anything but a literal false value may turn the shell on.
+            elif any(
+                keyword.arg == "shell"
+                and not (
+                    isinstance(keyword.value, ast.Constant) and not keyword.value.value
+                )
+                for keyword in node.keywords
+            ):
+                yield node, "shell="
+            # Unpacked options could hold ``shell=True``.
+            elif target.startswith("subprocess.") and any(
+                keyword.arg is None for keyword in node.keywords
+            ):
+                yield node, "**options"
+        elif isinstance(node, (ast.List, ast.Tuple)):
+            words = [
+                str(item.value) if isinstance(item, ast.Constant) else ""
+                for item in node.elts
+            ]
+            names = [
+                re.split(r"[/\\]", word.lower())[-1].removesuffix(".exe")
+                for word in words
+            ]
+            # Not only the first word: ``env`` and ``sudo`` run what follows them.
+            for index, name in enumerate(names):
+                if name in _SHELLS and any(
+                    _COMMAND_FLAG.fullmatch(word) for word in words[index + 1 :]
+                ):
+                    yield node, f"{name} -c"
+                    break
 
 
 def _line(lines: Sequence[str], row: int) -> str:

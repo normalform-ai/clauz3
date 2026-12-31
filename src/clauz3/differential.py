@@ -12,10 +12,13 @@ import ast
 import inspect
 import json
 import math
+import multiprocessing
 import sys
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -616,6 +619,28 @@ def check_path(path: Path, **options: Any) -> CaseReport:
     )
 
 
+def check_paths(
+    paths: Sequence[Path], *, jobs: int, **options: Any
+) -> Iterator[CaseReport]:
+    """Check each program, in up to ``jobs`` processes, yielding in input order.
+
+    Programs are independent, and nearly all of a check is single-threaded
+    Python, so processes shorten a sweep without checking any less. Workers
+    start fresh rather than forked: Z3 and the layer caches hold state that must
+    not be shared. A worker that dies raises ``BrokenProcessPool``.
+    """
+    check = partial(check_path, **options)
+    if jobs == 1:
+        yield from map(check, paths)
+        return
+    pool = ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"))
+    try:
+        yield from pool.map(check, paths)
+    finally:
+        # A caller that stops early should not wait for the programs still queued.
+        pool.shutdown(cancel_futures=True)
+
+
 def summarize(reports: Sequence[CaseReport]) -> dict[str, Any]:
     statuses: dict[str, int] = defaultdict(int)
     findings: dict[str, int] = defaultdict(int)
@@ -643,25 +668,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-rows", type=int, default=3)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--timeout-ms", type=int, default=2000)
+    parser.add_argument("--jobs", type=int, default=1, help="programs to check at once")
     parser.add_argument("--json", type=Path, dest="json_path")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
-    if args.runs < 1 or args.max_rows < 0 or args.timeout_ms < 1:
+    if min(args.runs, args.timeout_ms, args.jobs) < 1 or args.max_rows < 0:
         parser.error(
-            "runs and timeout-ms must be positive; max-rows must be nonnegative"
+            "runs, timeout-ms and jobs must be positive; max-rows must be nonnegative"
         )
     cases = args.cases or corpus_cases(args.root)
     if not cases:
         parser.error("no corpus programs found")
     reports = []
-    for index, path in enumerate(cases, 1):
-        report = check_path(
-            path,
-            runs=args.runs,
-            max_rows=args.max_rows,
-            seed=args.seed,
-            timeout_ms=args.timeout_ms,
-        )
+    checks = check_paths(
+        cases,
+        jobs=args.jobs,
+        runs=args.runs,
+        max_rows=args.max_rows,
+        seed=args.seed,
+        timeout_ms=args.timeout_ms,
+    )
+    for index, (path, report) in enumerate(zip(cases, checks, strict=True), 1):
         reports.append(report)
         if args.verbose:
             print(

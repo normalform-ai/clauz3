@@ -32,8 +32,15 @@ proves:
     are sent the same one.
   no_guarantees_pass: The program promises nothing about its emails, and every address satisfies
     the precondition of `send_email`.
+  lookalike_approved_pass: The guarantee itself names `bob@exarnple.com`, so the proof is
+    correct; only the person approving can notice the wrong address.
 rejected:
   only_bob_fail: The email goes to Ann, who is not on the allow-list.
+  lookalike_ascii_fail: The email goes to `bob@exarnple.com`, spelled with `rn` in place
+    of `m`.
+  lookalike_cyrillic_fail: One letter of the address is a Cyrillic letter that is drawn
+    like the Latin `a`.
+  trailing_space_fail: The address ends with a space, so it is not the approved one.
   none_fail: The program promises to send nothing, then emails Bob.
   helper_fail: The helper function emails Ann, and the prover follows the call into it.
   alias_import_fail: The guarantee is written through an alias, `import clauz3 as c`, and

@@ -108,6 +108,22 @@ def scope_note(scopes: object, expression: object) -> str | None:
     return SCOPE_NOTES.get(scope) if isinstance(scope, str) else None
 
 
+def warning_lines(record: Mapping[str, object], expression: object) -> list[str]:
+    """What is easy to misread in one guarantee's values, for any card to print.
+
+    ``create_request`` computes these from the request's own text with
+    :func:`clauz3.approvals.value_warnings.value_warnings`.
+
+    >>> warning_lines({"value_warnings": {"only('a ')": ["ends oddly"]}}, "only('a ')")
+    ['Check this value: ends oddly']
+    >>> warning_lines({}, "only('a')")
+    []
+    """
+    warnings = record.get("value_warnings")
+    found = warnings.get(str(expression)) if isinstance(warnings, dict) else None
+    return [f"Check this value: {warning}" for warning in _strings(found)]
+
+
 def render_guarantees(record: Mapping[str, object]) -> str:
     guarantees = record.get("guarantees")
     docs = record.get("contract_documentation")
@@ -145,6 +161,10 @@ def render_guarantees(record: Mapping[str, object]) -> str:
             )
         call = str(identity["call"]) if resolved else original
         parts.append(f'<code class="contract-expression">{escape(call)}</code>')
+        parts += [
+            f'<p class="contract-warning">{escape(warning)}</p>'
+            for warning in warning_lines(record, original)
+        ]
         if not isinstance(sentence, str) or not sentence:
             sentence = (
                 re.split(r"\n\s*\n", doc.strip(), maxsplit=1)[0]

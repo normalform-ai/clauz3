@@ -112,6 +112,7 @@ nav:
     - Service auth security model: explanation/auth-security.md
     - Background: explanation/background.md
     - Instructions and contracts: explanation/instructions-and-contracts.md
+    - When a proof misleads (threat model): explanation/threat-model.md
     - Cedar: explanation/cedar.md
     - Distributed trusted layers: explanation/distributed-trusted-layers.md
     - FAQ: explanation/faq.md

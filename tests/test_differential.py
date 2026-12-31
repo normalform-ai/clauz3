@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from clauz3.differential import check_source
+from clauz3.differential import check_paths, check_source
 from clauz3.interp import interpreter
 
 
@@ -226,3 +226,19 @@ def main() -> None:
             if name.endswith("emit_text"):
                 emitted.add(args["tuple"][0])
     assert emitted >= {"\U00030000", "\U0010ffff", "\ud800"}
+
+
+def test_parallel_checks_match_serial_ones_in_order() -> None:
+    root = Path(__file__).resolve().parents[1]
+    cases = [
+        root / "examples/email/cases" / name
+        for name in ("only_bob_pass.py", "only_bob_fail.py", "none_pass.py")
+    ]
+    options = {"runs": 2, "max_rows": 1, "timeout_ms": 10000}
+    parallel = list(check_paths(cases, jobs=2, **options))
+    assert parallel == list(check_paths(cases, jobs=1, **options))
+    assert [report.status for report in parallel] == [
+        "checked",
+        "not_proved",
+        "checked",
+    ]

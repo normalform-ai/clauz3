@@ -552,6 +552,9 @@ For working examples in increasing order of complexity:
 - All `_fail.py` cases are correctly rejected (non-zero exit from
   `clauz3 prove`).
 - `clauz3 lint cz3tools/<domain>/trusted/effects.py` is clean.
+- No effect body passes text to a shell or pastes a value into SQL, a URL or
+  a command option. A proof covers the declared event only, so
+  `f"cat > {path}"` with `shell=True` lets a proved path run a second command.
 - Every identifier parameter either raises on no-match at run time
   (covered by a runtime smoke test), or its quiet semantics are
   documented so guarantees over it read as intent-only.

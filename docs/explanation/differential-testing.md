@@ -61,7 +61,8 @@ locally, or `uv run pytest -m differential_corpus tests/test_differential_corpus
 The default `pytest` and `just test` commands exclude this slow test while still
 running the focused harness tests. The sweep runs the CLI in a fresh process
 with a smaller fixed budget on every shipped case, avoiding accumulated state
-from other tests. Each solver check gets a 10-second budget in this sweep,
+from other tests, and checks up to four programs at once (`--jobs`), each in its
+own worker process. Each solver check gets a 10-second budget in this sweep,
 compared with the CLI's 2-second default. Unknown results remain incomplete,
 never successful checks. Its subprocess has a 30-minute timeout and the CI step
 has a 35-minute limit. The recipe streams per-case progress and the CLI output;
