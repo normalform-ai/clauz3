@@ -105,13 +105,13 @@ class Outcome(NamedTuple):
     admonition: str
     suffix: str
     exit_code: int
-    printed: str
+    printed: tuple[str, ...]
 
 
 #: Expected outcomes, by the key that lists their cases in the YAML file.
 OUTCOMES = {
     "proves": Outcome(
-        "Cases that prove", "Expected: proves", "success", "_pass", 0, ": proved!"
+        "Cases that prove", "Expected: proves", "success", "_pass", 0, (": proved!",)
     ),
     "rejected": Outcome(
         "Cases that are rejected",
@@ -119,7 +119,8 @@ OUTCOMES = {
         "failure",
         "_fail",
         1,
-        ": failed ",
+        # A guarantee can be refuted, or refused because it cannot be checked.
+        (": failed ", ": partially proved "),
     ),
     "unsupported": Outcome(
         "Cases outside the supported subset",
@@ -127,7 +128,7 @@ OUTCOMES = {
         "warning",
         "_skip",
         1,
-        ": skipped ",
+        (": skipped ",),
     ),
 }
 
@@ -191,9 +192,8 @@ def run_checker(catalog: CaseCatalog, name: str) -> str:
         check=False,
     )
     expected = OUTCOMES[catalog.outcome_of(name)]
-    if (
-        completed.returncode != expected.exit_code
-        or expected.printed not in completed.stdout
+    if completed.returncode != expected.exit_code or not any(
+        text in completed.stdout for text in expected.printed
     ):
         raise ValueError(
             f"macros: {name} should be {expected.label!r}, but clauz3 exited "

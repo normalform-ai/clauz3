@@ -15,6 +15,10 @@ tool's precondition can be.
 After `Example:` is a counterexample: values the tools could return for which the
 program does the wrong thing.
 
+`partially proved` means that the checker could not check a guarantee, which also counts
+as a rejection. That happens to one case, `dry_run_only_default_fail`, because the
+program leaves out an argument that the guarantee is about.
+
 The [walk-through](google_workspace.md) explains the trusted module and the contracts.
 
 {{ all_cases("google_workspace") }}

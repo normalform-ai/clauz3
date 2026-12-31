@@ -10,6 +10,7 @@ prove:
 output:
 - docs_only_new_docs_helper_pass
 - docs_only_new_docs_branch_fail
+- dry_run_only_default_fail
 proves:
   campaign_pass: Two dry-run emails go to two different people on the list, with the `[DRAFT]`
     marker and no private key.
