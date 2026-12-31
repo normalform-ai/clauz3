@@ -2,3 +2,9 @@
 [data-md-color-scheme="slate"] img[src$="#only-light"] {
   display: none;
 }
+
+/* Checker output is one long line per proof; wrap it so the counterexample shows. */
+.checker-output code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

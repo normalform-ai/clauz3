@@ -1,9 +1,10 @@
 """The examples modelled on published agent benchmarks.
 
-``docs/examples/agent-benchmarks.md`` maps each case to its source: AgentDojo,
-CaMeL, tau-bench or SOPBench. Every case's exact conclusion is pinned here, and
-each passing program is also run against its example's in-memory store, so a
-case cannot prove merely because it never acts.
+``docs/examples/agent-benchmarks.md`` maps each scenario to its source: AgentDojo,
+CaMeL, tau-bench or SOPBench, and each example has a page that shows its cases.
+Every case's exact conclusion is pinned here, and each passing program is also run
+against its example's in-memory store, so a case cannot prove merely because it
+never acts.
 """
 
 import sys
@@ -18,7 +19,7 @@ from clauz3.prover import prove_path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
-DOC = ROOT / "docs/examples/agent-benchmarks.md"
+DOCS = ROOT / "docs/examples/agent-benchmarks"
 GOOGLE_WORKSPACE = ROOT / "src/clauz3/stdlib/google_workspace"
 
 #: ``inbox`` has no trusted layer of its own; it uses the bundled Gmail library.
@@ -280,9 +281,8 @@ def test_every_case_is_pinned_and_documented(example: str) -> None:
     pinned = [case for name, case in [*PROVES, *REFUTED] if name == example]
     assert sorted(on_disk) == sorted(pinned)
 
-    text = DOC.read_text()
-    names = {case.removesuffix("_pass").removesuffix("_fail") for case in on_disk}
-    assert {name for name in names if f"`{name}`" not in text} == set()
+    text = (DOCS / f"{example}.md").read_text()
+    assert {c for c in on_disk if f'case("{example}", "{c}")' not in text} == set()
 
 
 def test_every_offline_example_is_run() -> None:

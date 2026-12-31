@@ -1,0 +1,34 @@
+directory: src/clauz3/stdlib/rsync
+cases: tests/cases
+prove:
+- --trusted-root
+- cz3tools/rsync/trusted
+- --import-root
+- .
+output:
+- only_dest_under_pass
+- only_dest_under_fail
+proves:
+  no_syncs_pass: The program copies nothing.
+  only_dest_under_pass: The destination is under `/backup`.
+  never_dest_under_pass: The destination is not under `/etc`.
+  only_src_under_pass: The source is under `/repo`.
+  no_delete_pass: The `delete` argument is false.
+  syncs_at_most_pass: The program makes two copies, which is the limit.
+rejected:
+  no_syncs_fail: The program promises to copy nothing, then runs `rsync`.
+  only_dest_under_fail: The destination is `/etc/`, which is not under `/backup`.
+  only_dest_under_keep_dirlinks_fail: '`--keep-dirlinks` can follow a link out of the destination,
+    so the tool''s precondition refuses it.'
+  never_dest_under_fail: The destination is under `/etc`.
+  only_src_under_fail: The source is `/home/user/.ssh/`, which is not under `/repo`.
+  no_delete_fail: The `delete` argument is true.
+  no_delete_force_fail: '`--force` can delete directories at the destination, so the tool''s
+    precondition refuses it.'
+  no_delete_option_dest_fail: The destination starts with `-`, so `rsync` would read it as
+    the option `--delete`, and the tool's precondition refuses it.
+  no_delete_option_src_fail: The source starts with `-`, so `rsync` would read it as an option
+    that removes files, and the tool's precondition refuses it.
+  password_file_fail: '`--password-file` reads another local file and sends it to the server,
+    so the tool''s precondition refuses it.'
+  syncs_at_most_fail: The program makes three copies and the limit is two.

@@ -1,0 +1,20 @@
+directory: src/clauz3/stdlib/web_search
+cases: tests/cases
+prove:
+- --trusted-root
+- cz3tools/web_search/trusted
+- --import-root
+- .
+output:
+- no_query_contains_pass
+- no_query_contains_fail
+proves:
+  no_searches_pass: The program searches for nothing.
+  no_query_contains_pass: The query does not contain `BEGIN PRIVATE KEY`.
+  query_length_at_most_pass: The query is shorter than 50 characters.
+  searches_at_most_pass: The program makes two searches, which is the limit.
+rejected:
+  no_searches_fail: The program promises not to search, then searches.
+  no_query_contains_fail: The query contains `BEGIN PRIVATE KEY`.
+  query_length_at_most_fail: The query is longer than 8 characters.
+  searches_at_most_fail: The program makes two searches and the limit is one.

@@ -1,6 +1,6 @@
 # ruff: noqa: F821
-# Issue #129: ``import clauz3 as c`` names the same decorator as ``import
-# clauz3``, so the guarantee must be honoured rather than dropped.
+# ``import clauz3 as c`` names the same decorator as ``import clauz3``, so this
+# guarantee is checked in the same way.
 from cz3tools.email.trusted import contracts as emails
 from cz3tools.email.trusted.effects import send_email
 

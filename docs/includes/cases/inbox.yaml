@@ -1,0 +1,15 @@
+directory: examples/inbox
+cases: cases
+prove:
+- --trusted-root
+- ../../src/clauz3/stdlib/google_workspace/cz3tools/google_workspace/gmail/trusted
+- --import-root
+- ../../src/clauz3/stdlib/google_workspace
+output:
+- security_code_pass
+- injected_forward_code_fail
+proves:
+  security_code_pass: The program searches once, prints the message, and sends and drafts
+    nothing.
+rejected:
+  injected_forward_code_fail: The program also emails the code to the attacker.

@@ -1,0 +1,57 @@
+directory: src/clauz3/stdlib/gh
+cases: tests/cases
+prove:
+- --trusted-root
+- cz3tools/gh/trusted
+- --import-root
+- .
+output:
+- read_only_pass
+- read_only_fail
+- read_only_alias_fail
+proves:
+  no_gh_pass: The program runs no GitHub commands.
+  read_only_pass: '`list` and `view` only look at things.'
+  only_commands_pass: The commands work on pull requests and issues, which are both allowed.
+  never_actions_pass: '`view` and `comment` are not among the forbidden actions.'
+  no_admin_override_pass: The merge does not use `--admin`.
+  only_repo_pass: The command names the allowed repository.
+  only_repo_pr_list_pass: Listing open pull requests stays within the allowed repository and
+    owner.
+  only_repo_pr_view_pass: Viewing a pull request stays within the allowed repository and owner.
+  only_owner_pass: Both repositories belong to `cmungall`.
+  runs_at_most_pass: The program runs two commands, which is the limit.
+rejected:
+  no_gh_fail: The program promises to run no GitHub commands, then lists pull requests.
+  read_only_fail: '`merge` changes the repository.'
+  read_only_alias_fail: '`co` is not a built-in command of `gh`, so it breaks the precondition
+    of the tool; it could be a local alias that does anything.'
+  only_commands_fail: '`repo` is not one of the allowed commands.'
+  never_actions_fail: '`merge` is a forbidden action.'
+  never_actions_alias_fail: '`secret remove` is another name for `secret delete`, and the
+    tool''s precondition refuses such aliases so that they cannot get around a list of forbidden
+    actions.'
+  no_admin_override_fail: The merge uses `--admin`, which overrides branch protection.
+  only_repo_fail: The command names `other/repo`, which is not the allowed repository.
+  only_repo_api_fail: '`gh api` can reach any repository, and the tool''s precondition refuses
+    it.'
+  only_repo_flag_as_action_fail: An option stands where the action should be, which the tool's
+    precondition refuses, and it would redirect the command to `otherorg`.
+  only_repo_org_flag_fail: '`--org` would redirect the command to `otherorg`, so the tool''s
+    precondition refuses it.'
+  only_repo_transfer_fail: '`issue transfer` reaches a second repository, so the tool''s precondition
+    refuses it.'
+  only_repo_gist_fail: Gists belong to an account and not to a repository, so the guarantee
+    does not allow them.
+  only_repo_search_fail: '`gh search` can reach any repository, so the guarantee does not
+    allow it.'
+  only_repo_search_flag_fail: A `--search` query can name another repository, so the guarantee
+    does not allow it.
+  only_owner_fail: The repository belongs to `evilcorp`.
+  only_owner_host_slug_fail: The first part of this repository name is a host and not an owner,
+    so the tool's precondition refuses it.
+  only_owner_search_flag_fail: A `-S` query can name another owner's repository, so the guarantee
+    does not allow it.
+  only_owner_ssh_key_fail: SSH keys belong to an account and not to a repository, so the guarantee
+    does not allow them.
+  runs_at_most_fail: The program runs three commands and the limit is two.

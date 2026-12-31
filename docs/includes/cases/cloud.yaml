@@ -1,0 +1,28 @@
+directory: examples/cloud
+cases: cases
+prove:
+- --trusted-root
+- tools/cloud/trusted
+output:
+- estimate_clamped_pass
+- estimate_unclamped_fail
+proves:
+  capped_deploy_pass: Both services are on the list, and both caps are under 100.
+  estimate_clamped_pass: The cap is computed from an estimate and then clamped to between
+    1 and 100, whatever the estimate is.
+  total_caps_pass: Three caps of 50 add up to the limit of 150.
+  capped_at_end_pass: The cap is removed for a while, but the last deploy restores it.
+  cap_bounds_then_removed_pass: The guarantees only limit the caps set by deploys, so they
+    still hold after the cap is removed, and `api` ends up with no cap at all.
+rejected:
+  cap_too_high_fail: The cap of 5000 on `worker` is above the limit of 100.
+  estimate_unclamped_fail: The cap follows the estimate with no upper limit, so a large estimate
+    pushes it past 100.
+  only_services_fail: '`crypto-miner` is not one of the allowed services.'
+  total_caps_fail: Four caps of 50 add up to 200 and the total limit is 150.
+  remove_cap_fail: The cap is removed, and restoring it afterwards does not undo that.
+  capped_at_end_fail: '`worker` has no cap when the program ends.'
+  cap_bounds_then_removed_fail: The caps are within their limits, but `api` has no cap when
+    the program ends.
+  zero_cap_precondition_fail: A cap of 0 breaks the precondition of `deploy`, which needs
+    a positive cap.

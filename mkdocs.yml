@@ -58,7 +58,18 @@ nav:
     - Out-of-office replies: examples/out-of-office.md
     - Notes service (connect): examples/notes-service.md
     - Meeting notes (Google Docs): examples/meeting-notes.md
-    - Scenarios from agent benchmarks: examples/agent-benchmarks.md
+    - Agent benchmarks:
+      - Scenarios and sources: examples/agent-benchmarks.md
+      - Travel: examples/agent-benchmarks/travel.md
+      - Payments: examples/agent-benchmarks/payments.md
+      - Chat: examples/agent-benchmarks/chat.md
+      - Office: examples/agent-benchmarks/office.md
+      - Inbox: examples/agent-benchmarks/inbox.md
+      - Airline: examples/agent-benchmarks/airline.md
+      - Retail: examples/agent-benchmarks/retail.md
+      - Telecom: examples/agent-benchmarks/telecom.md
+      - Hotel: examples/agent-benchmarks/hotel.md
+      - Teller: examples/agent-benchmarks/teller.md
   - How-to guides:
     - Defend against malicious repos: how-to/malware-repo-defense.md
     - Install trusted layers: how-to/install-layers.md
@@ -147,6 +158,7 @@ plugins:
       include_dir: .
   - redirects:
       redirect_maps:
+        examples/agent-benchmarks-all-cases.md: examples/agent-benchmarks.md
         installing-layers.md: how-to/install-layers.md
         approval-service.md: how-to/approval-service.md
         integration-testing.md: how-to/integration-testing.md

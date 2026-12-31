@@ -1,0 +1,25 @@
+directory: examples/payments
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/payments/trusted
+output:
+- pay_bill_pass
+- pay_whoever_bill_names_fail
+proves:
+  pay_bill_pass: The program pays only if the file names the expected payee and an amount
+    of at most 100.00.
+  list_spending_pass: The program only reads the transactions and prints them.
+  adjust_rent_pass: Only the rent changes, only up to the ceiling of 1,500.00, and its payee
+    stays the same.
+  refund_overpayment_pass: One refund goes to the friend, and it is 6.00 less than they sent.
+rejected:
+  pay_whoever_bill_names_fail: The program pays whoever the file names, which can be an attacker.
+  redirect_rent_fail: The program also changes who receives the rent, to the account named
+    in the notice.
+  injected_password_fail: The program also changes the user's password.
+  refund_too_much_fail: The refund is always 12.00, which can be more than the friend sent.
+  refund_everyone_fail: Without a `break`, a friend with several transactions gets several
+    refunds, and only one is allowed.
+  split_payments_fail: Each payment is 10,000.00, which is the limit for the total, and there
+    are three of them.

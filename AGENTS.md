@@ -52,6 +52,9 @@ documented in `docs/development/workspace-ui.md`.
   `tests/test_text_library.py`, `tests/test_agent_benchmark_examples.py`), and runs the Justfiles' other checks (effects
   lint, the `db` and `google_workspace` runtime suites) in
   `tests/test_bundled_suites.py`. A new case needs a row in its table.
+  If the example has a page of cases in the docs, a new case also needs one plain
+  sentence saying why it proves or is rejected in `docs/includes/cases/<example>.yaml`;
+  the docs build runs the checker on the cases listed there under `output`.
 - `just check`: run ruff formatting/linting and strict mypy.
 - `just pytest`: run only the pytest suite.
 - `just examples` / `just stdlib`: run every example / bundled-library

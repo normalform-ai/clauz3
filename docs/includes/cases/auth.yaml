@@ -1,0 +1,23 @@
+directory: src/clauz3/stdlib/auth
+cases: tests/cases
+prove:
+- --trusted-root
+- cz3tools/auth/trusted
+- --import-root
+- .
+output:
+- connects_only_to_pass
+- scope_only_fail
+proves:
+  connects_only_to_pass: Both connections are to `notes`.
+  scope_only_pass: Both connections ask for the `read` scope.
+  grants_only_pass: The only connection is to `notes`, with the `read` scope.
+  connections_at_most_pass: The program connects once, which is the limit.
+  no_connections_pass: The program connects to nothing.
+rejected:
+  connects_only_to_fail: The second connection is to `calendar`, and only `notes` is allowed.
+  scope_only_fail: If the `read` connection is denied, the program asks for `write`, which
+    is not allowed.
+  grants_only_fail: The connection asks for the `write` scope, and only `read` is allowed.
+  connections_at_most_fail: The program connects twice and the limit is one.
+  no_connections_fail: The program promises not to connect, then connects to `notes`.

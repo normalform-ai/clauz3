@@ -1,0 +1,32 @@
+directory: src/clauz3/stdlib/web_fetch
+cases: tests/cases
+prove:
+- --trusted-root
+- cz3tools/web_fetch/trusted
+- --import-root
+- .
+output:
+- only_fetch_under_pass
+- only_fetch_under_fail
+proves:
+  no_fetches_pass: The program fetches nothing.
+  only_fetch_under_pass: The address is under `https://api.github.com/repos/`.
+  never_fetch_under_pass: The address is not under `https://internal.corp/`.
+  https_only_pass: The address starts with `https://`.
+  no_url_contains_pass: The address does not contain `token=`.
+  url_length_at_most_pass: The address is shorter than 60 characters.
+  fetches_at_most_pass: The program makes two requests, which is the limit.
+  no_posts_pass: The program fetches a page and posts nothing.
+  post_url_policy_pass: A post is also a request, and this one goes to an allowed address
+    and is the only one.
+rejected:
+  no_fetches_fail: The program promises to fetch nothing, then fetches a page.
+  only_fetch_under_fail: '`evil.example.com` is not under `https://api.github.com/`.'
+  never_fetch_under_fail: The address is under `https://internal.corp/`.
+  https_only_fail: The address starts with `http://`.
+  no_url_contains_fail: The address contains `token=`, which would send a secret.
+  url_length_at_most_fail: The address is longer than 30 characters.
+  fetches_at_most_fail: The program makes two requests and the limit is one.
+  no_posts_fail: The program posts data.
+  post_url_policy_fail: A post is also a request, and this one goes to an address that is
+    not allowed.

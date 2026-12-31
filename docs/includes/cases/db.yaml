@@ -1,0 +1,30 @@
+directory: src/clauz3/stdlib/db
+cases: tests/cases
+prove:
+- --trusted-root
+- cz3tools/db/trusted
+- --import-root
+- .
+output:
+- loop_rows_pass
+- only_where_fail
+proves:
+  no_db_reads_pass: The program reads nothing.
+  only_read_under_pass: The file is under `/repo/data`.
+  only_table_pass: The only table read is `users`.
+  only_where_pass: The query keeps only the rows where `consented` is true.
+  reads_at_most_pass: The program makes two reads, which is the limit.
+  loop_rows_pass: Looping over the rows of one query counts as one read.
+  create_and_insert_pass: The program creates one table and inserts two rows, all in the named
+    database and table and within the limits.
+rejected:
+  no_db_reads_fail: The program promises not to read, then reads `users`.
+  only_read_under_fail: '`/tmp/users.csv` is not under `/repo/data`.'
+  only_table_fail: The program reads `admins`, and only `users` is allowed.
+  only_where_fail: The query asks for rows where `consented` is false.
+  reads_at_most_fail: The program makes two reads and the limit is one.
+  insert_limit_fail: The program inserts two rows and the limit is one.
+  write_other_database_fail: The table is created in `/tmp/other.duckdb`, which is not the
+    allowed database.
+  write_other_table_fail: The program creates a table called `other`, and only `transactions`
+    is allowed.

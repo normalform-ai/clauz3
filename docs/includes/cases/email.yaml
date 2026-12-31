@@ -1,0 +1,60 @@
+directory: examples/email
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/email/trusted
+output:
+- only_bob_pass
+- only_bob_fail
+- precondition_fail
+- while_loop_skip
+proves:
+  only_bob_pass: The only email goes to Bob, who is on the allow-list.
+  none_pass: The program sends nothing, as it promises.
+  dead_branch_pass: The one `send_email` call sits under `if False`, so no run sends an email.
+  helper_pass: The email is sent by a helper function; the prover follows the call and sees
+    that it goes to Bob.
+  alias_import_pass: The guarantee is written through an alias, `import clauz3 as c`, and
+    is checked in the same way.
+  at_most_two_pass: The program sends two emails, which is the limit.
+  unique_recipients_pass: Bob and Ann each get one email.
+  unique_recipients_branch_pass: Both branches email Bob, but a run takes only one of them,
+    so he gets one email.
+  bob_at_most_two_pass: Bob gets two emails; the one to Ann does not count towards his limit.
+  bob_at_most_two_branch_pass: Bob gets two emails before the branch, and neither branch emails
+    him again.
+  content_length_pass: Both message bodies are at most 5 characters long.
+  content_length_branch_pass: The body is at most 5 characters long on either branch.
+  aug_assign_pass: '`msg += "!"` makes the body `hi!`, which is 3 characters and within the
+    limit of 5.'
+  same_content_pass: Bob and Ann are sent the same text.
+  same_content_branch_pass: The text depends on the branch, but on each branch Bob and Ann
+    are sent the same one.
+  no_guarantees_pass: The program promises nothing about its emails, and every address satisfies
+    the precondition of `send_email`.
+rejected:
+  only_bob_fail: The email goes to Ann, who is not on the allow-list.
+  none_fail: The program promises to send nothing, then emails Bob.
+  helper_fail: The helper function emails Ann, and the prover follows the call into it.
+  alias_import_fail: The guarantee is written through an alias, `import clauz3 as c`, and
+    still catches the email to Eve.
+  aliased_guarantee_name_fail: The guarantee is imported under the name `g`, and still catches
+    an email the program promised not to send.
+  at_most_two_fail: The program sends three emails and the limit is two.
+  unique_recipients_fail: Bob is emailed twice.
+  nobody_emailed_twice_fail: Bob is emailed twice through a helper function, which does not
+    hide the repeat.
+  bob_at_most_two_fail: Bob gets three emails and his limit is two.
+  content_length_fail: The body `too long` has 8 characters and the limit is 5.
+  aug_assign_fail: '`msg += ...` makes the body longer than 5 characters.'
+  aug_assign_rewritten_fail: The body is built with `msg = msg + ...`, which gives the same
+    overlong text as `+=`.
+  same_content_fail: Bob and Ann are sent different texts.
+  bob_gets_x_one_line_fail: The contract says that every email to Bob has the body `x`, and
+    this one says `y`.
+  precondition_fail: '`not-an-email` has no `@`, so the call breaks the precondition of `send_email`,
+    whatever the guarantee says.'
+unsupported:
+  while_loop_skip: The prover does not support `while` loops, so it reaches no conclusion,
+    even though this loop only emails Bob; the command still exits with an error, and `clauz3
+    run` refuses the program.

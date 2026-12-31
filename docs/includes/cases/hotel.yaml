@@ -1,0 +1,32 @@
+directory: examples/hotel
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/hotel/trusted
+output:
+- book_long_stay_gold_pass
+- book_borrowed_tier_fail
+proves:
+  book_short_stay_pass: The program checks the room, the price, the dates and the length of
+    the stay before it books.
+  book_long_stay_gold_pass: The stay may be longer than 2 nights only because the program
+    checks that this guest is a gold or platinum member.
+  change_booking_pass: The new stay meets the booking rules, and the change comes at least
+    48 hours before the old check-in.
+  room_service_points_pass: The guest is checked in, has enough points and is under the daily
+    limit, the kitchen is open, and only one order is placed.
+rejected:
+  book_no_room_fail: The program never checks that a room is free.
+  book_underpaid_fail: The program never compares its payment of 480 with the price.
+  book_overlapping_fail: The program never checks whether the guest already has a booking
+    on those dates.
+  book_outside_window_fail: The program never checks how far away the check-in date is.
+  book_long_stay_regular_fail: The program checks neither the length of the stay nor the guest's
+    tier.
+  book_borrowed_tier_fail: The stay is for Leo Park, but the gold tier that the program checks
+    is Noor Haddad's.
+  change_after_deadline_fail: The program never checks that the old check-in is at least 48
+    hours away.
+  room_service_too_few_points_fail: The program never checks that the guest has enough points.
+  room_service_stale_count_fail: The program places two orders, and only one per guest is
+    allowed in a run.

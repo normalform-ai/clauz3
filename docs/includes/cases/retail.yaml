@@ -1,0 +1,29 @@
+directory: examples/retail
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/retail/trusted
+output:
+- cancel_pending_pass
+- cancel_before_authenticating_fail
+proves:
+  cancel_pending_pass: The customer is authenticated, owns the order and said yes, the order
+    is pending, and the reason is accepted.
+  cancel_all_pending_pass: The loop applies the same checks to each order before cancelling
+    it.
+  return_to_original_payment_pass: The order was delivered, and the refund goes to the payment
+    method used for it and is at most its total.
+  exchange_variant_pass: The order was delivered, and the new item is available and is a variant
+    of the same product.
+rejected:
+  cancel_before_authenticating_fail: The program never checks that the authentication succeeded.
+  cancel_for_another_customer_fail: The program never checks that the order belongs to this
+    customer.
+  cancel_without_status_check_fail: The program never checks that the order is still pending.
+  cancel_other_reason_fail: '`found it cheaper` is not one of the two accepted reasons.'
+  refund_other_payment_fail: The refund goes to a payment method that may be neither the original
+    one nor a gift card.
+  refund_above_total_fail: The refund is always 90.00, which can be more than the order cost.
+  refund_twice_fail: The order is refunded twice, and an order can be returned only once.
+  exchange_other_product_fail: The program never checks that the new item is the same product,
+    and here it swaps a keyboard for a thermostat.

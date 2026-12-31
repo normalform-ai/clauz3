@@ -1,7 +1,6 @@
 # ruff: noqa: F821
-# Issue #129: before the fix this reported ``proved!`` because the aliased
-# decorator was silently ignored, and the approval request the human sees
-# listed no guarantees at all.
+# ``import clauz3 as c`` names the same decorator as ``import clauz3``, so this
+# guarantee is checked and refutes the program.
 from cz3tools.email.trusted import contracts as emails
 from cz3tools.email.trusted.effects import send_email
 
