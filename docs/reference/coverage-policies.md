@@ -215,13 +215,11 @@ name that is non-nullary or not a registered `@contract` raises a
   the UI means "we enforced it for you and it held" (a violation would have been
   rejected earlier). A future label could distinguish *auto-enforced* from
   *missing*.
-- **`when_used` names trusted effects.** It could once name a `@deal.has`
-  marker, resolving to whichever functions carried the string — facts with
-  non-uniform shapes, and a set the policy could not see. A token that names no
-  trusted effect is now a configuration error, so a typo (or a marker) fails
-  closed instead of quietly disabling enforcement. So is a token that is both
-  an effect's name and a marker other effects carry, since it used to reach
-  them all and now reaches one: name every effect the policy covers.
+- **`when_used` names trusted effects.** It cannot name a `@deal.has`
+  marker. A token that names no trusted effect is a configuration error, so a
+  typo (or a marker) fails closed instead of quietly disabling enforcement. So is
+  a token that is both an effect's name and a marker other effects carry, because
+  it would reach only the one effect: name every effect the policy covers.
 
   This is checked for every policy, `recommended`-only ones included. What such
   a policy loses is quieter than a dropped obligation and no less serious — it

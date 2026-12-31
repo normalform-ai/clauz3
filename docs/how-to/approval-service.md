@@ -297,8 +297,9 @@ Python hosts can configure several exact layers with
 `serve_approval_service(..., authorized_layers=(...))`. Each entry is an
 `ApprovedLayer` from `clauz3.approvals.authority`:
 
-The earlier `clauz3.approval_authority`, `clauz3.approval_policy`, and
-`clauz3.approval_service` imports remain available for existing hosts.
+`clauz3.approval_authority`, `clauz3.approval_policy`, and
+`clauz3.approval_service` re-export the same names, so
+either spelling works.
 
 ```python
 from pathlib import Path
@@ -351,9 +352,9 @@ unknown decision is never recorded as a denial or as an approval. `clauz3 run`
 applies the same rule to the service's response and exits 2 with
 `error: invalid approval response: ...` rather than reporting a denial.
 
-Profile histories written by earlier versions may still contain such strings.
-They are kept as recorded, shown on the profile page as an unknown decision
-that is not approved, and cannot be remembered as a rule.
+If a stored profile history contains such a string, it is kept as recorded,
+shown on the profile page as an unknown decision that is not approved, and
+cannot be remembered as a rule.
 
 The optional reason field is stored as `feedback` in the JSON response. It is
 user-authored decision text, not startup config.

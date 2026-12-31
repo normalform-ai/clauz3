@@ -72,18 +72,13 @@ into an all-excluded or all-empty sweep. Mutation tests deliberately introduce
 an interpreter arithmetic error in several syntactic positions and require the
 harness to detect the resulting contract and effect disagreement.
 
-At introduction, the corpus contained 270 programs: 128 runnable OK proofs,
-134 non-OK proofs, and 8 parameterized OK entries. With at most 4 distinct models
-per program and a row bound of 2, the sweep completed **314 runs**, including
-**42 nonempty query results**, with **zero findings** (contract violations,
-effect mismatches, execution errors, or invalid generated inputs). Programs
-without variable inputs ran once. Reproduce that budget with
-`just differential 4 2`; these are bounded observations, not exhaustive coverage.
-The zero-findings baseline applies to the shipped corpus. A separate focused
-regression exposed the prover's use of `False` for a trusted `None` return:
-the harness detected an extra effect and a contract violation. That false proof
-is now refused. Void returns retain false truthiness, while unsupported value
-operations fail closed; the regression requires a non-OK proof. Helpers with a
+The sweep passes only with zero findings on the shipped corpus: no contract
+violations, effect mismatches, execution errors or invalid generated inputs.
+Programs without variable inputs run once. Run it with at most 4 distinct models
+per program and a row bound of 2 using `just differential 4 2`; the JSON report
+gives the counts. These are bounded observations, not exhaustive coverage. Void
+returns retain false truthiness, while unsupported value
+operations fail closed. Helpers with a
 possible implicit `None` fallthrough are refused until mixed return values can
 be modelled soundly.
 

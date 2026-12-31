@@ -72,7 +72,7 @@ lives in the package manifest; each service keeps its own trusted root,
 contracts, and generated skill. The Libraries UI selects services independently
 for conversations. Installing or updating a bundle does not enable additional
 services in existing selections. See [Google Workspace](../stdlib/google_workspace.md)
-for migration from the old `email` domain and the new import paths.
+for setup and import paths.
 
 ## Composition
 

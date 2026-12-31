@@ -9,8 +9,8 @@ for both agent access and trusted wrappers around upstream tools:
 | **clauz3 as an MCP service.** An MCP server that exposes the prove → approve → execute flow so an MCP host (Claude Code/Desktop, Cursor, ...) can drive clauz3 directly. | A separate `clauz3-mcp` package. | Add to your harness config — `uvx clauz3-mcp`. There is nothing to "install". |
 | **Wrap an untrusted MCP server in a trusted layer.** A TLE writes a small shim whose `@clauz3.trusted` functions forward into an upstream MCP server, so an agent's program can still be proved before any side effect runs. | `clauz3.mcp.MCPClient` in this package. | Import `MCPClient` in your trusted `effects.py`. |
 
-The MCP SDK is now included in the base installation so `start` needs no extra
-setup. The `[mcp]` extra remains accepted for compatibility. The rest of this
+The MCP SDK is included in the base installation, so `start` needs no extra
+setup. The `[mcp]` extra is accepted and adds nothing. The rest of this
 page covers trusted wrappers around upstream servers.
 
 ## Why a trusted shim?

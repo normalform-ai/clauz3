@@ -8,9 +8,8 @@ This page is the inverse of the [Standard library tools](reference/stdlib.md)
 page: stdlib lives inside the `clauz3` wheel and is always available;
 registry entries are externally-hosted and installed on demand.
 
-Gmail drafts and sending through gog now ship as [stdlib:google_workspace](stdlib/google_workspace.md).
-The former assistant repository's `email` domain is superseded by it and cannot
-be installed beside it.
+Gmail drafts and sending through gog ship as [stdlib:google_workspace](stdlib/google_workspace.md).
+The separate assistant repository's `email` domain cannot be installed beside it.
 
 ## The shared registry
 

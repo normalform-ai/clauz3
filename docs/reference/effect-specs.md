@@ -495,12 +495,11 @@ Useful future features:
 - richer string predicates (substring, regex) beyond the current
   prefix/suffix checks
 - `exists`, `any_of`, and grouped aggregates
-- ~~provenance facts to describe where an argument value came from~~ —
-  the common case (value from a column of a trusted query result) is now
-  addressed by symbolic iteration; see
+- provenance facts beyond the common case, a value from a column of a trusted
+  query result, which symbolic iteration covers; see
   [symbolic-iteration.md](../explanation/symbolic-iteration.md).
-- contradiction, redundancy, and subsumption checks over policies — a first,
-  mention-level completeness check now exists; see
+- contradiction, redundancy, and subsumption checks over policies; the existing
+  completeness check is mention-level, see
   [Coverage policies](coverage-policies.md)
 - deterministic natural-language rendering for approval dialogs
 - description logic / OWL renderings for contracts; see

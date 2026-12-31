@@ -159,7 +159,7 @@ Expected good behavior:
 
 ## Observed Caveats
 
-- The example now ships `CLAUDE.md` (which imports `AGENTS.md`) and
+- The example ships `CLAUDE.md` (which imports `AGENTS.md`) and
   `.claude/settings.json` with a `clauz3`-only allowlist. If a future Claude
   Code release changes auto-discovery, fall back to "Read AGENTS.md" in the
   prompt.
