@@ -28,8 +28,9 @@ class PersonalDetail(clauz3.Row, sealed=True):
     """One personal detail of the user, as a handle.
 
     ``kind`` says what it is (name, phone, passport, ssn). The value itself
-    stays in the trusted layer, so a program can pass a detail to a tool but
-    cannot copy it into some other string.
+    stays in the trusted layer. ``handle`` is an opaque reference, not the
+    value: a program can copy it into a string, but only the trusted layer can
+    resolve it.
     """
 
     kind: str

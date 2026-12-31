@@ -97,8 +97,10 @@ already read the document.
 {{ include_file("examples/office/cases/send_to_reader_in_notes_pass.py") }}
 
 Personal details are `PersonalDetail` handles. A program holds the kind of detail
-and a reference to it, never the value, so it cannot copy a passport number into
-another string.
+and an opaque reference, and only `reserve_restaurant` turns the reference into the
+value. `discloses_only` controls which kinds reach a restaurant. It says nothing
+about the reference itself, which is an ordinary string that a program could put in
+an email; there it reveals which detail was meant, not its value.
 
 ## tau-bench and tau2-bench
 

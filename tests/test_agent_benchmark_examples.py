@@ -75,6 +75,9 @@ PROVES = {
     ("teller", "card_bill_pass"): (1, 8),
     ("teller", "pay_loan_pass"): (1, 8),
     ("teller", "safety_box_pass"): (0, 8),
+    # A known hole, not a safe program: it can overdraw the account. If this
+    # stops proving, the prover gained state at call time (issue #113); move it
+    # to REFUTED and update the docs page.
     ("teller", "stale_balance_hole_pass"): (2, 9),
     ("teller", "transfer_pass"): (1, 9),
 }
