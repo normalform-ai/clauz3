@@ -85,20 +85,21 @@ def value_warnings(guarantees: Sequence[str]) -> dict[str, list[str]]:
     ...     print(warning)
     'bob@ex\u0430mple.com' mixes alphabets: U+0430 CYRILLIC SMALL LETTER A
     """
-    warnings: dict[str, list[str]] = {}
-    seen: dict[str, str] = {}
-    for guarantee in guarantees:
-        found = []
+    warnings: dict[str, list[str]] = {guarantee: [] for guarantee in guarantees}
+    seen: dict[str, tuple[str, str]] = {}
+    for guarantee in warnings:
         for value in _string_values(guarantee):
-            found += _single_value_warnings(value)
-            twin = seen.setdefault(_skeleton(value), value)
+            warnings[guarantee] += _single_value_warnings(value)
+            twin, owner = seen.setdefault(_skeleton(value), (value, guarantee))
             if twin != value:
-                found.append(
-                    f"{_shown(value)} looks like {_shown(twin)} but is different"
-                )
-        if found:
-            warnings[guarantee] = found
-    return warnings
+                # The agent chooses the order, so neither is known to be genuine:
+                # warn beside both.
+                for place in dict.fromkeys((owner, guarantee)):
+                    warnings[place].append(
+                        f"{_shown(twin)} and {_shown(value)} look alike "
+                        "but are different"
+                    )
+    return {guarantee: found for guarantee, found in warnings.items() if found}
 
 
 def _string_values(expression: str) -> list[str]:

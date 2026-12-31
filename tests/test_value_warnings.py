@@ -67,10 +67,17 @@ def test_ordinary_values_carry_no_warning(value: str) -> None:
 )
 def test_ascii_lookalikes_are_flagged_only_beside_what_they_imitate(twin: str) -> None:
     assert value_warnings([_only(twin)]) == {}
-    first, second = _only("bob@example.com"), _only(twin)
-    assert value_warnings([first, second]) == {
-        second: [f"'{twin}' looks like 'bob@example.com' but is different"]
-    }
+    real, spoof = "bob@example.com", twin
+    for first, second in ((real, spoof), (spoof, real)):
+        expected = [f"'{first}' and '{second}' look alike but are different"]
+        # Whichever comes first, both guarantees carry the warning.
+        assert value_warnings([_only(first), _only(second)]) == {
+            _only(first): expected,
+            _only(second): expected,
+        }
+        assert value_warnings([_only(first, second)]) == {
+            _only(first, second): expected
+        }
 
 
 def test_a_long_value_warning_shows_both_ends() -> None:

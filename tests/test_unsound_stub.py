@@ -1,5 +1,6 @@
 """The documented negative example: a proof that holds over a buggy effect body."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ TRUSTED = sorted(
 )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the stub's command is POSIX shell")
 def test_the_proof_holds_but_the_effect_writes_a_second_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
