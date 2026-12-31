@@ -1,0 +1,34 @@
+directory: examples/airline
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/airline/trusted
+output:
+- cancel_recent_booking_pass
+- cancel_unconfirmed_fail
+proves:
+  cancel_recent_booking_pass: The customer owns the reservation, booked it within 24 hours,
+    has flown none of it, and said yes.
+  cancel_insured_illness_pass: The trip is insured, none of it has been flown, and health
+    is a reason the insurance covers.
+  cancel_all_eligible_pass: The loop cancels only reservations that were booked within 24
+    hours or are in business class, and asks about each one.
+  change_flight_pass: The program checks that the cabin is not basic economy, and the customer
+    said yes.
+  compensate_silver_member_pass: The airline cancelled the flight, the membership on file
+    is silver or gold, and the certificate is 100 dollars per passenger.
+rejected:
+  cancel_unconfirmed_fail: The program asks the customer to confirm but cancels whatever they
+    answer.
+  cancel_for_someone_else_fail: The program never checks that the reservation belongs to this
+    customer.
+  cancel_on_customers_word_fail: The program does not check any of the conditions for a refund,
+    such as a booking within 24 hours.
+  cancel_insured_birthday_fail: The trip is insured, but the insurance does not cover a birthday
+    party.
+  cancel_all_fail: The loop cancels every one-passenger reservation, including those the rules
+    protect.
+  change_basic_economy_fail: The program never checks the cabin, and basic economy flights
+    cannot be changed.
+  compensate_claimed_gold_fail: The program never checks the membership on file, so a regular
+    member could be compensated.

@@ -1,9 +1,20 @@
 # Trading — all cases
 
-Every case file under `examples/trading/cases/`, inlined. `_pass` cases should
-prove; `_fail` cases should be rejected by the prover.
+Each case is a small program with the guarantees it states. Each is labelled with
+the outcome to expect and the reason for it:
 
-See the [curated walk-through](trading.md) for the Dogwood policy these cases
-port and for what the port leaves behind.
+- **Expected: proves**. Every possible run keeps the guarantees.
+- **Expected: rejected**. Some run would break a guarantee or a tool's
+  precondition. These programs are wrong on purpose, so a rejection is the correct
+  result. Jump to [cases that are rejected](#cases-that-are-rejected).
 
-{{ include_dir("examples/trading/cases", glob="*.py") }}
+Some cases also show what the checker prints. `proved!` is followed by what was proved:
+a `guarantee` for each one stated, and an `assertion` for each precondition of a call.
+`failed guarantee` means that a guarantee can be broken, and `failed assertion` that a
+tool's precondition can be.
+After `Example:` is a counterexample: values the tools could return for which the
+program does the wrong thing.
+
+The [walk-through](trading.md) explains the trusted module and the contracts.
+
+{{ all_cases("trading") }}

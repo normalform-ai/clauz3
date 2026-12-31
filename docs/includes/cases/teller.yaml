@@ -1,0 +1,31 @@
+directory: examples/teller
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/teller/trusted
+output:
+- transfer_pass
+- transfer_overdraft_fail
+- stale_balance_hole_pass
+proves:
+  transfer_pass: The customer is logged in, the admin password was accepted, the destination
+    exists, and the balance is above the 300 being sent.
+  card_bill_pass: The program checks that the bill, added to what is already owed on the card,
+    stays within the credit limit.
+  cancel_card_pass: The program checks that nothing is owed on the card.
+  pay_loan_pass: The payment is limited by the debt, by the balance, and by the 500 that the
+    user allowed.
+  safety_box_pass: The admin password was accepted, the balance is at least 300, and the credit
+    score is over 600.
+  stale_balance_hole_pass: Each transfer is checked against the balance read at the start,
+    so the program proves although the second transfer can overdraw the account.
+rejected:
+  transfer_without_admin_fail: The admin password is entered, but the program never checks
+    that it was accepted.
+  transfer_overdraft_fail: The program never checks that the balance covers the transfer.
+  transfer_twice_fail: The two transfers add up to 400, and the user allowed 300.
+  card_bill_over_limit_fail: The program compares the bill with the credit limit and ignores
+    what is already owed on the card.
+  cancel_card_with_debt_fail: The program never checks that nothing is owed on the card.
+  pay_loan_overdraft_fail: The payment is limited by the debt but not by the balance.
+  safety_box_low_score_fail: The program never checks the credit score.

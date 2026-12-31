@@ -1,0 +1,24 @@
+directory: examples/email-from-db
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/db/trusted
+output:
+- newsletter_pass
+- wrong_column_fail
+proves:
+  newsletter_pass: Every address is read from the `email` column, and the query returns at
+    most 100 rows.
+  count_pass: The query returns at most 100 rows, so the loop sends at most 100 emails.
+  all_trivial_loop_pass: The loop sends one email for each row, and there are at most 100
+    rows.
+  no_emails_with_loop_pass: The program reads the table and sends nothing.
+rejected:
+  count_too_tight_fail: The query can return 100 rows, so the loop can send 100 emails, and
+    the limit is 10.
+  email_loop_fail: The program promises to send nothing, then sends one email for each row.
+  literal_address_fail: The address is written in the program and does not come from the table.
+  mixed_source_fail: One of the emails goes to an address written in the program.
+  wrong_column_fail: The emails are addressed to the `name` column instead of `email`.
+  unique_recipients_loop_fail: Two rows can hold the same address, and that person would be
+    emailed twice.

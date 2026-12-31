@@ -42,6 +42,12 @@ prover.
 
 {{ include_file("examples/email/cases/only_bob_fail.py") }}
 
+This is what the checker prints for the passing case and for this one:
+
+{{ checker_output("email", "only_bob_pass") }}
+
+{{ checker_output("email", "only_bob_fail") }}
+
 ## The runtime layer
 
 The static prover is only the first layer. The `@clauz3.requires` on
@@ -71,9 +77,8 @@ boundary enforces it at execution. See
 
 ## All cases
 
-Every file under `cases/` is a small program plus its declared guarantee.
-Cases with `_pass` suffix should prove; cases with `_fail` should be
-rejected. Browse the full set on the [all-cases page](email-all-cases.md).
+The [all-cases page](email-all-cases.md) lists every program, labelled with the
+outcome to expect and the reason for it.
 
 ## How they run
 

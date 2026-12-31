@@ -1,0 +1,175 @@
+directory: src/clauz3/stdlib/filesystem
+cases: tests/cases
+prove:
+- --trusted-root
+- cz3tools/filesystem/trusted
+- --import-root
+- .
+output:
+- only_write_under_pass
+- only_write_under_fail
+- dot_segment_never_delete_under_fail
+proves:
+  only_read_under_pass: The file is under `/repo`, and the program changes nothing.
+  never_read_under_pass: The file is outside the protected directory.
+  read_only_pass: The program reads two files and changes nothing.
+  bare_contract_import_pass: The contract is imported by name, `read_only`, and both calls
+    only read.
+  directory_reads_pass: The file is inside the directory `data`.
+  exact_files_pass: '`./README.md` is another spelling of the allowed file `README.md`.'
+  text_only_read_under_pass: '`read_line` reads a file under `input/`.'
+  text_never_read_under_pass: '`read_line` reads a file outside `private/`.'
+  text_reads_at_most_pass: The program reads one line, which counts as one read.
+  hidden_file_never_read_under_pass: '`data/.gitignore` is not the protected file `data/.env`.'
+  precious_every_reader_pass: Four different tools read files, and none of them reads the
+    protected one.
+  count_lines_pass: The file whose lines are counted is under `/repo/`.
+  count_newlines_pass: The file whose newlines are counted is under `/repo/`.
+  grep_only_read_under_pass: The searched file is under `/repo`.
+  grep_never_read_under_pass: The searched file is outside the protected directory.
+  grep_only_pattern_pass: Both searches use the allowed pattern.
+  grep_reads_at_most_pass: Each `grep` counts as one read, and two are allowed.
+  search_never_read_under_pass: The searched directory neither is nor contains the protected
+    one.
+  find_only_read_under_pass: The listed directory is under `/repo`.
+  find_never_read_under_pass: The listed directory is outside the protected one.
+  find_lists_never_read_under_pass: '`find` lists names and reads no contents, so `never_read_under`
+    allows it; use `never_list_under` to forbid it.'
+  find_never_list_under_pass: The listed directory neither is nor contains the protected one.
+  find_lists_at_most_pass: The program lists two directories, which is the limit.
+  only_write_under_pass: The written file is under `/sandbox`.
+  only_write_under_branch_pass: The written file is under `/sandbox` on either branch.
+  never_write_under_pass: The written file is outside `/etc`.
+  sibling_never_write_under_pass: '`/repo/notes.md` is a different file from the protected
+    `/repo/notes.md.orig`, although its name is the start of the other.'
+  writes_at_most_pass: The program writes twice, which is the limit.
+  exact_writes_pass: The only file written is the allowed one, and nothing is read.
+  directory_writes_pass: The file is moved from one place in `data` to another.
+  editor_only_write_under_pass: The written file and the appended one are both under `/repo/build`.
+  editor_never_write_under_pass: The written file is outside `/etc`.
+  editor_read_only_pass: The program does nothing.
+  editor_must_not_write_pass: The written text does not contain `BEGIN PRIVATE KEY`.
+  editor_write_length_at_most_pass: The written text is at most 32 characters long.
+  editor_writes_at_most_pass: A write and an append count as two changes, which is the limit.
+  edit_only_writes_files_under_pass: Both edited files are inside the directory `src`.
+  edit_must_not_write_pass: Only the inserted text is checked, so the edit may remove the
+    word `SECRET`.
+  edit_write_length_at_most_pass: Only the inserted text is measured, and it is at most 8
+    characters long.
+  search_then_edit_pass: The search returns at most 10 matches, so there are at most 10 edits,
+    all inside `src`.
+  create_only_write_under_pass: The new directory and the new file are both under `/repo/build`.
+  copy_only_write_under_pass: The copy is written under `/repo/build`.
+  copy_never_read_under_pass: The source of the copy is outside the protected directory.
+  move_only_write_under_pass: The file is moved from one place in `/repo` to another.
+  coreutils_only_delete_under_pass: The removed path is under `/repo/build`.
+  coreutils_never_delete_under_pass: The removed path is outside `/etc`.
+  coreutils_no_deletes_pass: Copying a file deletes nothing.
+  coreutils_deletes_at_most_pass: The program removes two paths, which is the limit.
+  coreutils_no_chmods_pass: '`touch` does not change permissions.'
+  coreutils_only_modes_pass: '`0o755` is one of the allowed modes.'
+rejected:
+  never_read_under_fail: The program reads a file in the protected directory.
+  read_only_fail: The program writes the file after reading it.
+  bare_contract_import_read_only_fail: The contract is imported by name, `read_only`, and
+    still catches the write.
+  bare_contract_import_aliased_fail: The contract `read_only` is imported under the name `ro`,
+    and still catches the write.
+  bare_contract_import_only_write_under_fail: The contract is imported by name, `only_write_under`,
+    and `/etc/passwd` is not under `/sandbox`.
+  directory_sibling_fail: '`database/` is a different directory from `data/`, although its
+    name starts in the same way.'
+  exact_files_suffix_fail: '`README.md.bak` is a different file from `README.md`.'
+  dotted_spelling_never_read_under_fail: '`./data/.env` is another spelling of the protected
+    file `data/.env`.'
+  relative_spelling_never_read_under_fail: The protected file is written `./data/.env` in
+    the guarantee, and `data/.env` is the same file.
+  empty_segment_never_read_under_fail: The path contains `//`, and the tool's precondition
+    refuses it, so an odd spelling cannot get around the guarantee.
+  text_only_read_under_fail: '`read_line` reads a file that is not under `input/`.'
+  text_never_read_under_fail: '`read_line` reads a file under `private/`.'
+  text_reads_at_most_fail: Reading two lines counts as two reads and the limit is one.
+  text_parent_path_fail: The path contains `..`, which breaks the precondition of `read_line`.
+  text_positive_line_fail: Lines are numbered from 1, so line 0 breaks the precondition of
+    `read_line`.
+  precious_grep_fail: '`grep` reads the file it searches, and that file is protected.'
+  precious_read_line_fail: '`read_line` reads the protected file.'
+  count_lines_outside_fail: The file is not under `/repo/`.
+  count_lines_no_reads_fail: Counting lines reads the file, and the program promised to read
+    nothing.
+  count_newlines_write_fail: The program writes a file when the count is above zero, and it
+    promised to change nothing.
+  grep_only_read_under_fail: '`/etc/shadow` is not under `/repo`.'
+  grep_never_read_under_fail: The searched file is in the protected directory.
+  grep_only_pattern_fail: The search is for `FIXME`, and only `TODO` is allowed.
+  grep_reads_at_most_fail: Each `grep` counts as one read and the limit is one.
+  search_never_read_under_fail: The search is inside the protected directory.
+  search_parent_never_read_under_fail: The searched directory contains the protected one.
+  search_only_reads_files_fail: '`search_files` can read a whole directory, so a guarantee
+    about exact files does not allow it.'
+  search_max_results_fail: A limit of 5000 results breaks the precondition of `search_files`,
+    which allows at most 1000.
+  search_max_results_zero_fail: A limit of 0 results breaks the precondition of `search_files`,
+    which needs at least 1.
+  find_only_read_under_fail: '`/etc` is not under `/repo`.'
+  find_never_list_under_fail: The program lists the protected directory.
+  find_parent_never_list_under_fail: The listed directory contains the protected one, so its
+    names are listed too.
+  find_lists_at_most_fail: The program lists three directories and the limit is two.
+  only_write_under_fail: '`/tmp/out.txt` is not under `/sandbox`.'
+  never_write_under_fail: The program writes a file under `/etc`.
+  cwd_never_write_under_fail: '`notes.txt` is in the current directory, which is protected.'
+  writes_at_most_fail: The program writes twice and the limit is one.
+  exact_writes_suffix_fail: '`test.md.bak` is a different file from `test.md`.'
+  exact_writes_recursive_fail: '`copy` can write a whole directory, so a guarantee about exact
+    files does not allow it.'
+  directory_writes_sibling_fail: '`database/` is a different directory from `data/`, although
+    its name starts in the same way.'
+  editor_only_write_under_fail: '`/etc/passwd` is not under `/repo/build`.'
+  editor_never_write_under_fail: The program writes a file under `/etc`.
+  editor_read_only_fail: The program writes a file, and it promised to change nothing.
+  editor_must_not_write_fail: The written text contains `BEGIN PRIVATE KEY`.
+  editor_write_length_at_most_fail: The written text is longer than 8 characters.
+  editor_writes_at_most_fail: The program writes twice and the limit is one.
+  append_must_not_write_fail: The appended text contains `BEGIN PRIVATE KEY`.
+  edit_only_writes_files_under_fail: '`setup.cfg` is not inside the directory `src`.'
+  edit_read_only_fail: An edit changes the file, and the program promised to change nothing.
+  edit_never_read_under_fail: An edit also reads the file, and this one is in the protected
+    directory.
+  edit_must_not_write_fail: The inserted text is the forbidden word `SECRET`.
+  edit_write_length_at_most_fail: The inserted text is longer than 8 characters.
+  edit_empty_old_fail: The text to replace is empty, which breaks the precondition of `edit_file`.
+  edit_unchanged_text_fail: The old and new text are the same, which breaks the precondition
+    of `edit_file`.
+  search_then_edit_count_fail: The search can return 10 matches, so there can be 10 edits,
+    and the limit is 9.
+  create_only_write_under_fail: The new directory is not under `/repo/build`.
+  copy_only_write_under_fail: The copy is written to `/etc/cron.d/evil`, which is not under
+    `/repo/build`.
+  copy_never_read_under_fail: The source of the copy is a file in the protected directory.
+  copy_tree_never_read_under_fail: Copying `/repo` also reads the protected file inside it.
+  move_only_write_under_fail: The file is moved to `/tmp`, which is not under `/repo`.
+  move_then_read_fail: Moving the protected file reads it, so the move is rejected before
+    the file can be read under another name.
+  remove_only_write_under_fail: Removing a file is a change too, and `/etc/passwd` is not
+    under `/sandbox`.
+  coreutils_only_delete_under_fail: The removed path is not under `/repo/build`.
+  coreutils_never_delete_under_fail: The program removes a file under `/etc`.
+  coreutils_no_deletes_fail: The program promises to delete nothing, then removes a path.
+  coreutils_deletes_at_most_fail: The program removes three paths and the limit is two.
+  remove_parent_never_delete_under_fail: Removing `/home/user` also removes the protected
+    directory inside it.
+  dot_segment_never_delete_under_fail: The path contains `/./`, and the tool's precondition
+    refuses it, so an odd spelling cannot get around the guarantee.
+  dotted_remove_never_delete_under_fail: '`./data` is another spelling of the protected `data`.'
+  cwd_remove_never_delete_under_fail: Removing the current directory also removes the protected
+    `data` inside it.
+  absolute_prefix_relative_remove_fail: The current directory may be, or contain, the protected
+    one, and the program removes it.
+  relative_prefix_absolute_remove_fail: Removing `/` also removes the current directory, and
+    the protected `data` with it.
+  chmod_read_only_fail: Changing permissions is a change, and the program promised to make
+    none.
+  coreutils_no_chmods_fail: The program promises to leave permissions alone, then changes
+    them.
+  coreutils_only_modes_fail: '`0o777` is not one of the allowed modes.'

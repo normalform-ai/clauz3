@@ -1,0 +1,17 @@
+directory: examples/out-of-office
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/inbox/trusted
+output:
+- auto_reply_pass
+- no_domain_check_fail
+proves:
+  auto_reply_pass: Only senders at `lbl.gov` get a reply, with no attachment, and there are
+    at most 20 unread messages.
+rejected:
+  no_domain_check_fail: The program never checks the sender's domain, so someone outside `lbl.gov`
+    can get a reply.
+  attaches_calendar_fail: Each reply carries a calendar file, and attachments are forbidden.
+  replies_twice_fail: Each message gets two replies, so 20 messages can produce 40, over the
+    limit of 20.

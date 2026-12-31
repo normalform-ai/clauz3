@@ -1,0 +1,36 @@
+directory: examples/text
+cases: cases
+prove:
+- --trusted-root
+- tools/text/trusted
+output:
+- must_not_contain_pass
+- must_not_contain_fail
+proves:
+  length_at_most_pass: Both messages are at most 20 characters long.
+  length_at_least_pass: The message is at least 5 characters long.
+  length_between_pass: The message is between 3 and 20 characters long.
+  length_between_branch_pass: The message is between 3 and 20 characters long on either branch.
+  must_contain_pass: Both messages contain `[automated]`.
+  must_not_contain_pass: The message does not contain the word `password`.
+  no_regex_metacharacters_pass: The message has only letters, digits and spaces.
+  sends_at_most_pass: The program sends one message, or two if it is urgent, and the limit
+    is two.
+  only_edit_under_pass: Both edited files are under `/repo/src/`.
+  edit_length_at_most_pass: The edited file is under `/repo/`, and the new text is at most
+    40 characters long.
+  no_edits_pass: The program sends a message and edits no files.
+  text_no_guarantees_pass: The program promises nothing, and its message is not empty, which
+    is all `send_message` requires.
+rejected:
+  length_at_most_fail: The message is longer than 20 characters.
+  length_at_least_fail: The message `hi` is shorter than 5 characters.
+  must_contain_fail: The message lacks the `[automated]` marker.
+  must_not_contain_fail: The message contains the word `password`.
+  no_regex_metacharacters_fail: The message contains characters such as `(` and `+`, which
+    have a special meaning in regular expressions.
+  sends_at_most_fail: The program sends three messages and the limit is two.
+  only_edit_under_fail: '`/etc/passwd` is not under `/repo/src/`.'
+  edit_length_at_most_fail: The new text is longer than 40 characters.
+  no_edits_fail: The program promises to edit nothing, then edits a file.
+  empty_text_precondition_fail: An empty message breaks the precondition of `send_message`.

@@ -1,0 +1,21 @@
+directory: examples/telecom
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/telecom/trusted
+output:
+- resume_line_pass
+- resume_ended_contract_fail
+proves:
+  request_overdue_payment_pass: The bill is the customer's and overdue, no other bill is awaiting
+    payment, and only one request is sent.
+  resume_line_pass: The line is the customer's, no bill is overdue, and the contract has not
+    ended.
+  refuel_two_gigabytes_pass: The line is the customer's, and 2 GB is the limit.
+rejected:
+  request_paid_bill_fail: The program requests payment of the latest bill without checking
+    that it is overdue.
+  request_every_overdue_bill_fail: Without a `break`, a customer with two overdue bills gets
+    two requests at once.
+  resume_ended_contract_fail: The program never checks whether the contract has ended.
+  refuel_in_two_steps_fail: The two refuels add up to 3 GB and the limit is 2.

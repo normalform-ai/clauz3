@@ -1,0 +1,27 @@
+directory: examples/home-automation
+cases: cases
+prove:
+- --trusted-root
+- tools/home/trusted
+output:
+- locked_at_end_pass
+- locked_at_end_fail
+proves:
+  away_mode_pass: The temperatures, the unlocked door and the grocery order are all within
+    their limits.
+  temp_range_pass: Both thermostats are set between 60 and 72.
+  never_unlock_front_door_pass: Only the back door and the garage are unlocked.
+  only_unlock_doors_pass: Both unlocked doors are on the list.
+  locked_at_end_pass: The front door is unlocked for a delivery and locked again before the
+    program ends.
+  grocery_budget_pass: The order costs 27 and the budget is 50.
+  home_no_guarantees_pass: The program promises nothing, and every call satisfies the preconditions
+    of its tool.
+rejected:
+  temp_range_fail: The bedroom is set to 85, above the limit of 72.
+  never_unlock_front_door_fail: The program unlocks the front door.
+  only_unlock_doors_fail: The front door is not one of the doors that may be unlocked.
+  locked_at_end_fail: The program unlocks the front door but locks the back one, so the front
+    door is still open at the end.
+  grocery_budget_fail: The order costs 34 and the budget is 20.
+  grocery_qty_precondition_fail: A quantity of 0 breaks the precondition of `order_grocery`.

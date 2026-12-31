@@ -1,0 +1,29 @@
+directory: examples/lims
+cases: cases
+prove:
+- --trusted-root
+- tools/lims/trusted
+output:
+- dbtl_campaign_pass
+- reagent_budget_fail
+proves:
+  dbtl_campaign_pass: The run stays on one plate and one instrument, uses 400 of its 500 units
+    of ATP, and takes 4 of its 10 hours.
+  only_plate_pass: Both transfers are on `plate_42`.
+  reagent_budget_pass: The two ATP transfers add up to 160, under the limit of 200, and the
+    tRNA transfer does not count.
+  only_instruments_pass: Both protocols run on allowed instruments.
+  total_runtime_pass: The protocols take 3 and 4 hours, under the limit of 8.
+  no_hazard_sequence_pass: The ordered sequence does not contain `GATTACA` and is shorter
+    than 60 bases.
+  lims_no_guarantees_pass: The program promises nothing, and every call satisfies the preconditions
+    of its tool.
+rejected:
+  only_plate_fail: The second transfer is on `plate_99`.
+  reagent_budget_fail: Each ATP transfer is within the limit of 100, but together they use
+    160.
+  only_instruments_fail: '`MassSpec-7` is not one of the allowed instruments.'
+  total_runtime_fail: The two protocols take 10 hours and the limit is 8.
+  no_hazard_sequence_fail: The ordered sequence contains `GATTACA`.
+  pipette_volume_precondition_fail: A volume of 500 breaks the precondition of `pipette`,
+    which limits a single transfer.

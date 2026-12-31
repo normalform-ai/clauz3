@@ -1,0 +1,27 @@
+directory: examples/trading
+cases: cases
+prove:
+- --trusted-root
+- tools/trading/trusted
+output:
+- approved_sale_pass
+- quantity_mismatch_fail
+proves:
+  approved_sale_pass: Every stock and quantity sold is read from an approved request at the
+    equities desk, and there are at most 50 of those.
+  no_sales_pass: The program reads the approvals and sells nothing.
+  trading_no_guarantees_pass: The program openly promises nothing, so an unapproved sale does
+    not contradict it.
+  row_mixing_hole_pass: Every stock and every quantity comes from some approval, but the guarantees
+    do not require the same one, so this wrong program proves; see [Row mixing](trading.md)
+    for the gap.
+rejected:
+  literal_sale_fail: The stock is written in the program and does not come from an approval.
+  quantity_mismatch_fail: The stock is approved, but the quantity of 500 is the program's
+    own.
+  unapproved_source_fail: The query does not ask for approved requests, so it also returns
+    the ones that were turned down.
+  wrong_desk_fail: The approvals come from the derivatives desk instead of equities.
+  orders_too_tight_fail: There can be 50 approvals, so the loop can place 50 orders, and the
+    limit is 10.
+  sells_with_none_fail: The program promises to sell nothing, then sells once for every approval.

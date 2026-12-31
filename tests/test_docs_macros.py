@@ -58,3 +58,56 @@ def test_include_lines_rejects_unmatched_prefix(
     (tmp_path / "case.py").write_text("import x\n")
     with pytest.raises(ValueError, match="no line"):
         macros["include_lines"]("case.py", "@g(")
+
+
+CATALOGS = sorted(path.stem for path in (ROOT / "docs/includes/cases").glob("*.yaml"))
+
+
+@pytest.mark.parametrize("example", CATALOGS)
+def test_docs_catalog_lists_every_case(example: str) -> None:
+    """Each case has one expected outcome, which its name agrees with."""
+    module = _load_macros()
+    catalog = module.load_catalog(ROOT, example)
+    listed = [name for cases in catalog.reasons.values() for name in cases]
+    on_disk = [
+        case.stem
+        for case in (catalog.directory / catalog.cases).glob("*.py")
+        # Fixtures for the approval policy, not proof cases.
+        if not case.stem.startswith("policy_")
+    ]
+    assert sorted(listed) == sorted(on_disk)
+    assert set(catalog.output) <= set(listed)
+    for key, cases in catalog.reasons.items():
+        suffix = module.OUTCOMES[key].suffix
+        assert [name for name in cases if not name.endswith(suffix)] == []
+
+
+def _write_catalog(root: Path, expected: str) -> None:
+    (root / "docs/includes/cases").mkdir(parents=True)
+    (root / "docs/includes/cases/email.yaml").write_text(
+        f"directory: {ROOT / 'examples/email'}\n"
+        "cases: cases\n"
+        "prove: [--trusted-root, cz3tools/email/trusted]\n"
+        "output: [only_bob_fail]\n"
+        f"{expected}: {{only_bob_fail: Ann is not allowed.}}\n"
+    )
+
+
+def test_case_shows_outcome_reason_program_and_output(
+    tmp_path: Path, macros: dict[str, Any]
+) -> None:
+    _write_catalog(tmp_path, "rejected")
+    page = macros["all_cases"]("email")
+    assert page.startswith("## Cases that are rejected\n\n### `only_bob_fail`")
+    assert '!!! failure "Expected: rejected"\n\n    Ann is not allowed.' in page
+    assert 'send_email("ann@example.com", "hi")' in page
+    assert "ruff" not in page
+    assert "cases/only_bob_fail.py\nmain: failed guarantee\n```" in page
+
+
+def test_checker_output_refuses_an_unexpected_outcome(
+    tmp_path: Path, macros: dict[str, Any]
+) -> None:
+    _write_catalog(tmp_path, "proves")
+    with pytest.raises(ValueError, match="only_bob_fail should be 'Expected: proves'"):
+        macros["checker_output"]("email", "only_bob_fail")

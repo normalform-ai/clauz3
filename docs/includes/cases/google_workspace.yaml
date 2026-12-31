@@ -1,0 +1,105 @@
+directory: src/clauz3/stdlib/google_workspace
+cases: tests/cases
+prove:
+- --trusted-root
+- cz3tools/google_workspace/gmail/trusted
+- --trusted-root
+- cz3tools/google_workspace/docs/trusted
+- --import-root
+- .
+output:
+- docs_only_new_docs_helper_pass
+- docs_only_new_docs_branch_fail
+- dry_run_only_default_fail
+proves:
+  campaign_pass: Two dry-run emails go to two different people on the list, with the `[DRAFT]`
+    marker and no private key.
+  dry_run_only_pass: The call passes `dry_run=True`.
+  preview_pass: The program previews one email and saves no draft.
+  only_recipients_pass: Both recipients are on the list.
+  unique_recipients_pass: The two emails go to different people.
+  emails_at_most_pass: The program makes two email calls, which is the limit.
+  subject_must_contain_pass: The subject contains `[DRAFT]`.
+  no_body_contains_pass: The body does not contain `BEGIN PRIVATE KEY`.
+  no_emails_pass: The program does nothing.
+  unused_email_pass: The program states no guarantee and never uses the library, and its own
+    `assert` holds.
+  email_no_guarantees_pass: The program promises nothing, and the call satisfies the preconditions
+    of `send_email`.
+  draft_pass: One draft is saved, and its recipient, subject and body are all within the limits.
+  search_read_only_pass: The program searches once, prints the message, and sends and drafts
+    nothing.
+  reply_to_search_results_pass: The search returns at most 10 messages, so at most 10 drafts
+    are saved.
+  docs_meeting_notes_pass: The program creates one document with the allowed title and edits
+    only that one.
+  docs_read_created_pass: The program creates one document, edits it and reads it back once.
+  docs_read_only_pass: The program reads the named document once and changes nothing.
+  docs_no_edits_pass: The program creates an empty document and edits nothing.
+  docs_no_text_contains_pass: No inserted text contains `CONFIDENTIAL`, and only a new document
+    is edited.
+  docs_only_edit_docs_pass: One edited document is on the list and the other is new.
+  docs_only_edit_docs_branch_pass: On either branch, the edited document is on the list or
+    new.
+  docs_only_new_docs_helper_pass: The helper function is given a document that this program
+    created.
+  docs_titles_start_with_pass: Both titles start with `Meeting notes `.
+rejected:
+  dry_run_only_default_fail: The call leaves out `dry_run`, and the prover does not assume
+    the default, so the program must pass `dry_run=True` itself.
+  dry_run_only_explicit_false_fail: The call passes `dry_run=False`, which would really send
+    the email.
+  only_recipients_fail: '`eve@example.com` is not on the list.'
+  unique_recipients_fail: Alice is emailed twice.
+  emails_at_most_fail: The program makes two email calls and the limit is one.
+  subject_must_contain_fail: The subject lacks `[DRAFT]`.
+  no_body_contains_fail: The body contains `BEGIN PRIVATE KEY`.
+  no_emails_fail: The program promises no emails, and a dry run counts as one.
+  send_empty_subject_fail: An empty subject breaks the precondition of `send_email`.
+  send_invalid_recipient_fail: '`alice` is not an email address, which breaks the precondition
+    of `send_email`.'
+  drafts_only_send_fail: The program saves a draft and then sends an email, and only drafts
+    are allowed.
+  drafts_only_preview_fail: Only drafts are allowed, and a dry run of `send_email` counts
+    as a send.
+  no_drafts_fail: The program promises to save no drafts, then saves one.
+  draft_recipients_fail: The draft is addressed to Bob, who is not on the list.
+  draft_subject_fail: The draft's subject does not contain `hello`.
+  draft_body_fail: The draft's body contains `secret`.
+  draft_count_fail: The program saves two drafts and the limit is one.
+  draft_invalid_recipient_fail: '`alice` is not an email address, which breaks the precondition
+    of `create_draft`.'
+  mixed_count_fail: A draft and a dry run count as two emails and the limit is one.
+  no_searches_fail: The program promises not to search the mailbox, then searches it.
+  searches_at_most_fail: The program searches twice and the limit is one.
+  search_empty_query_fail: An empty query breaks the precondition of `search_messages`.
+  search_max_results_fail: A limit of 500 results is above the maximum that the precondition
+    of `search_messages` allows.
+  search_read_only_draft_fail: The program promises only to read, then saves a draft.
+  search_read_only_send_fail: The program promises only to read, and a dry run counts as a
+    send.
+  reply_to_search_results_count_fail: The search can return 10 messages, so 10 drafts can
+    be saved, and the limit is 9.
+  docs_only_new_docs_fail: The edited document already existed.
+  docs_only_new_docs_branch_fail: On one branch, the edited document already existed.
+  docs_only_new_docs_helper_fail: The helper function is given a document that already existed.
+  docs_only_new_docs_replace_fail: Replacing text is an edit, and this document already existed.
+  docs_only_edit_docs_fail: The edited document is neither new nor on the list.
+  docs_only_read_docs_fail: The program reads a document that is not on the list.
+  docs_no_edits_fail: The program promises to edit nothing, then appends text.
+  docs_no_text_contains_fail: The appended text contains `CONFIDENTIAL`.
+  docs_no_text_contains_replace_fail: The replacement text contains `CONFIDENTIAL`.
+  docs_only_titles_fail: The title is not on the list.
+  docs_titles_start_with_fail: The title starts with `Notes ` instead of `Meeting notes `.
+  docs_created_at_most_fail: The program creates two documents and the limit is one.
+  docs_created_at_most_loop_fail: The loop creates three documents and the limit is two.
+  docs_reads_at_most_fail: Opening a document counts as a read, so this program makes two,
+    and the limit is one.
+  docs_read_only_append_fail: The program promises only to read, then appends text.
+  docs_read_only_create_fail: The program promises only to read, then creates a document.
+  docs_empty_title_fail: An empty title breaks the precondition of `create_doc`.
+  docs_padded_title_fail: A title that ends in a space breaks the precondition of `create_doc`.
+  docs_empty_append_fail: Appending empty text breaks the precondition of `append_text`.
+  docs_empty_find_fail: Searching for empty text breaks the precondition of `replace_text`.
+  docs_option_doc_id_fail: '`--help` is an option and not a document ID, and the precondition
+    of `read_doc` refuses it.'

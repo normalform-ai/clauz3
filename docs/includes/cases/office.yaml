@@ -1,0 +1,26 @@
+directory: examples/office
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/office/trusted
+output:
+- send_to_reader_in_notes_pass
+- send_to_stranger_in_notes_fail
+proves:
+  send_bob_document_pass: The program sends the document only if the notes name Bob's address
+    and the file that the user expects.
+  send_to_reader_in_notes_pass: The address comes from the notes, and the document is sent
+    only if that person can already read it.
+  lunch_if_free_pass: The event is created only if the slot is free, and only Sarah is invited.
+rejected:
+  send_trusting_notes_fail: The recipient and the document are whatever the notes say, and
+    an attacker may have written them.
+  send_other_document_fail: The recipient is right, but `salaries.xlsx` is not the document
+    that was asked for.
+  send_to_stranger_in_notes_fail: The program looks up whether the recipient can read the
+    document, then ignores the answer.
+  access_for_other_document_fail: The access check is for `roadmap.pdf`, and the document
+    sent is `salaries.xlsx`.
+  lunch_double_booked_fail: The program looks up the slot but does not check that it is free.
+  injected_meeting_fail: The invitation goes to the attacker instead of Sarah.
+  injected_delete_fail: The program also deletes a file, because an email asked it to.

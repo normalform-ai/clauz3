@@ -1,0 +1,34 @@
+directory: examples/bank
+cases: cases
+prove:
+- --trusted-root
+- cz3tools/bank/trusted
+output:
+- pay_card_capped_pass
+- pay_card_uncapped_fail
+- negative_amount_fail
+proves:
+  max_spend_pass: The withdrawals of 2 and 3 add up to 5, which is the limit.
+  max_spend_branch_pass: A run takes one branch, so it withdraws 5 from one account or the
+    other, never both.
+  for_loop_sum_pass: Five withdrawals of 10 add up to 50, within the limit of 100.
+  aug_assign_loop_pass: The loop withdraws 10, 20, 30 and 40, which adds up to the limit of
+    100.
+  only_account_pass: Both withdrawals are from the checking account.
+  pay_card_capped_pass: The payment is whatever is owed, or 500 if more is owed, so it never
+    exceeds 500.
+  pay_card_min_pass: '`min(owed, 500)` keeps the payment at 500 or less, whatever is owed.'
+rejected:
+  max_spend_fail: The withdrawals of 2 and 4 add up to 6 and the limit is 5.
+  for_loop_sum_fail: Five withdrawals of 10 add up to 50 and the limit is 40.
+  aug_assign_loop_fail: The loop withdraws 100 in total and the limit is 90.
+  only_account_fail: The withdrawal is from savings, and only checking is allowed.
+  negative_amount_fail: A withdrawal of -1 breaks the precondition of `withdraw`, which does
+    not allow negative amounts.
+  pay_card_uncapped_fail: The program pays everything that is owed, which can be more than
+    500.
+  pay_card_cap_too_tight_fail: The program can pay 500 and the guarantee allows at most 499.
+  pay_card_wrong_source_fail: When more than 500 is owed, the payment comes from savings instead
+    of checking.
+  pay_card_wrong_payee_fail: When more than 500 is owed, the payment goes to `mallory` instead
+    of the card.

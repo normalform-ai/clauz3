@@ -1,0 +1,36 @@
+directory: src/clauz3/stdlib/git
+cases: tests/cases
+prove:
+- --trusted-root
+- cz3tools/git/trusted
+- --import-root
+- .
+output:
+- read_only_pass
+- no_push_fail
+proves:
+  no_git_pass: '`no_git` covers the `git` tool and not `git_push`, so this push does not break
+    it; add `no_push` to forbid both.'
+  read_only_pass: '`status` and `log` only look at the repository.'
+  only_subcommands_pass: '`add` and `commit` are both on the list.'
+  never_subcommands_pass: '`status` and `commit` are not among the forbidden subcommands.'
+  no_push_pass: The program pushes nothing.
+  only_push_to_branch_pass: The push is to `main`.
+  only_push_to_remote_pass: The push is to `origin`.
+  only_in_pass: '`/repo/subdir` is inside `/repo`.'
+  runs_at_most_pass: The program runs two commands, which is the limit.
+rejected:
+  no_git_fail: The program promises to run no git commands, then runs `status`.
+  read_only_fail: '`commit` changes the repository.'
+  read_only_branch_fail: '`branch -D` deletes a branch, so `branch` does not count as read-only.'
+  only_subcommands_fail: '`reset` is not on the list.'
+  never_subcommands_fail: '`clean` is a forbidden subcommand.'
+  no_push_fail: The program pushes to `origin`.
+  no_push_general_git_fail: The general `git` tool refuses `push` in its precondition, so
+    it cannot be used to get around `no_push`.
+  no_push_for_each_repo_fail: '`for-each-repo` can run a push, so the precondition of the
+    `git` tool refuses it.'
+  only_push_to_branch_fail: The push is to `wip`, and only `main` is allowed.
+  only_push_to_remote_fail: The push is to `upstream`, and only `origin` is allowed.
+  only_in_fail: The command runs in `/etc`, which is not inside `/repo`.
+  runs_at_most_fail: The program runs three commands and the limit is two.
