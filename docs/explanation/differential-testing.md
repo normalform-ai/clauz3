@@ -76,9 +76,10 @@ The sweep passes only with zero findings on the shipped corpus: no contract
 violations, effect mismatches, execution errors or invalid generated inputs.
 Programs without variable inputs run once. Run it with at most 4 distinct models
 per program and a row bound of 2 using `just differential 4 2`; the JSON report
-gives the counts. These are bounded observations, not exhaustive coverage. Void
-returns retain false truthiness, while unsupported value
-operations fail closed. Helpers with a
+gives the counts. These are bounded observations, not exhaustive coverage.
+
+The result of a trusted effect annotated `-> None` counts as false, as in Python;
+other operations on it are refused. Helpers with a
 possible implicit `None` fallthrough are refused until mixed return values can
 be modelled soundly.
 

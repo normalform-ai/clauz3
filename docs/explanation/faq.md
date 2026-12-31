@@ -92,8 +92,9 @@ which side effects each one may have — with
 
 The piece that genuinely is *not* implemented is binding the **approval
 receipt** into that runtime boundary, so a trusted effect could refuse to run
-without a valid receipt (see the README "Status" section). Contracts
-are enforced at runtime without it. See [Concepts](concepts.md#static-proof-vs-runtime) for how the
+without a valid receipt (see the README "Status" section). The
+trusted layer's conditions are enforced at runtime without it; guarantees are
+checked only by the static proof. See [Concepts](concepts.md#static-proof-vs-runtime) for how the
 two layers relate and [the email example](../examples/email.md#the-runtime-layer)
 for the runtime layer in action.
 
